@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -13,286 +13,264 @@ import {
   Platform,
   RefreshControl,
   ActivityIndicator,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { router } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import BottomNav from '@/components/BottomNav';
 import { useChat } from '@/features/chat/ChatContext';
+import BookRentalModal from '@/features/rentals/components/BookRentalModal';
 import bookingService from '@/services/bookingService';
+import marketplaceService from '@/services/marketplaceService';
 
-// UniMart Project Theme Colors
 const COLORS = {
-  primary: '#2563EB',        // UniMart Blue
-  primaryLight: '#EFF6FF',   // Tinted Blue Background
+  primary: '#2563EB',
+  primaryLight: '#EFF6FF',
   primaryDark: '#1D4ED8',
-  background: '#F8FAFC',     // Clean slate background
-  surface: '#FFFFFF',        // Card white
-  border: '#E2E8F0',         // Subtle border
-  text: '#0F172A',           // Dark slate text
-  textSecondary: '#64748B',  // Slate gray
-  textMuted: '#94A3B8',      // Muted gray
-  success: '#16A34A',        // Green
+  background: '#F8FAFC',
+  surface: '#FFFFFF',
+  border: '#E2E8F0',
+  text: '#0F172A',
+  textSecondary: '#64748B',
+  textMuted: '#94A3B8',
+  success: '#16A34A',
   successBg: '#F0FDF4',
   successBorder: '#BBF7D0',
-  warning: '#D97706',        // Amber
+  warning: '#D97706',
   warningBg: '#FEF3C7',
   warningBorder: '#FDE68A',
-  danger: '#DC2626',         // Red
+  danger: '#DC2626',
   dangerBg: '#FEE2E2',
   dangerBorder: '#FECACA',
-  purple: '#8B5CF6',
-  purpleBg: '#F5F3FF',
 };
 
-// Realistic mock data reflecting UniMart's RentalBooking Prisma model and Sri Lankan campus life
-const INITIAL_BOOKINGS = [
-  {
-    id: '1',
-    bookingNumber: 'UB-2026-8492',
-    title: 'Honda Dio 110cc Scooter',
-    category: 'Vehicle',
-    vehicleType: 'Scooter / Motorcycle',
-    image: 'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=600&q=80',
-    startDate: '2026-10-24',
-    endDate: '2026-10-26',
-    formattedDates: '24 Oct - 26 Oct 2026',
-    duration: '2 Days',
-    pricePerDay: 2500,
-    totalPrice: 5000,
-    securityDeposit: 2000,
-    status: 'ACCEPTED', // Confirmed / Ongoing
-    pickupLocation: 'Main Campus Gate, Sabaragamuwa University',
-    host: {
-      name: 'Kavindu Perera',
-      role: 'Verified Campus Provider',
-      phone: '+94 77 123 4567',
-      rating: '4.9 ★ (42 reviews)',
-      avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&q=80',
-    },
-    pickupInstructions: 'Collect vehicle key and helmet at the security gate office. Please present your student ID card.',
-    paymentStatus: 'Paid Online',
-  },
-  {
-    id: '2',
-    bookingNumber: 'UB-2026-7731',
-    title: 'Canon EOS 200D DSLR Camera Kit',
-    category: 'Equipment',
-    vehicleType: null,
-    image: 'https://images.unsplash.com/photo-1516035069371-29a1b244cc32?w=600&q=80',
-    startDate: '2026-10-28',
-    endDate: '2026-10-29',
-    formattedDates: '28 Oct - 29 Oct 2026',
-    duration: '1 Day',
-    pricePerDay: 1800,
-    totalPrice: 1800,
-    securityDeposit: 3000,
-    status: 'PENDING', // Awaiting Provider Confirmation
-    pickupLocation: 'Faculty of Applied Sciences, Media Lab',
-    host: {
-      name: 'Media Club Sabra',
-      role: 'Student Club Host',
-      phone: '+94 71 987 6543',
-      rating: '4.8 ★ (19 reviews)',
-      avatar: 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=150&q=80',
-    },
-    pickupInstructions: 'Meet with lab coordinator outside Lab 2. Camera includes 18-55mm lens and 64GB high-speed SD card.',
-    paymentStatus: 'Pay on Pickup',
-  },
-  {
-    id: '3',
-    bookingNumber: 'UB-2026-6120',
-    title: 'Trek Marlin 5 Mountain Bike',
-    category: 'Vehicle',
-    vehicleType: 'Bicycle',
-    image: 'https://images.unsplash.com/photo-1485965120184-e220f721d03e?w=600&q=80',
-    startDate: '2026-10-14',
-    endDate: '2026-10-16',
-    formattedDates: '14 Oct - 16 Oct 2026',
-    duration: '2 Days',
-    pricePerDay: 800,
-    totalPrice: 1600,
-    securityDeposit: 1000,
-    status: 'COMPLETED',
-    pickupLocation: 'Hostel Block C Bicycle Stand',
-    host: {
-      name: 'Nuwan Bandara',
-      role: 'Student Host (3rd Year)',
-      phone: '+94 76 555 4321',
-      rating: '5.0 ★ (8 reviews)',
-      avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&q=80',
-    },
-    pickupInstructions: 'Returned in excellent condition. Security deposit refunded.',
-    paymentStatus: 'Completed',
-  },
-  {
-    id: '4',
-    bookingNumber: 'UB-2026-5389',
-    title: 'Texas Instruments TI-84 Plus CE Calculator',
-    category: 'Equipment',
-    vehicleType: null,
-    image: 'https://images.unsplash.com/photo-1574607383476-f517f260d30b?w=600&q=80',
-    startDate: '2026-10-02',
-    endDate: '2026-10-05',
-    formattedDates: '02 Oct - 05 Oct 2026',
-    duration: '3 Days',
-    pricePerDay: 300,
-    totalPrice: 900,
-    securityDeposit: 1500,
-    status: 'COMPLETED',
-    pickupLocation: 'Main Library 1st Floor Study Area',
-    host: {
-      name: 'Engineering Faculty Society',
-      role: 'Student Society',
-      phone: '+94 70 333 2211',
-      rating: '4.9 ★ (55 reviews)',
-      avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&q=80',
-    },
-    pickupInstructions: 'Returned on schedule. Battery and accessories inspected.',
-    paymentStatus: 'Completed',
-  },
-  {
-    id: '5',
-    bookingNumber: 'UB-2026-4911',
-    title: '4-Person Waterproof Camping Tent & Mat',
-    category: 'Equipment',
-    vehicleType: null,
-    image: 'https://images.unsplash.com/photo-1504280390367-361c6d9f38f4?w=600&q=80',
-    startDate: '2026-09-20',
-    endDate: '2026-09-22',
-    formattedDates: '20 Sep - 22 Sep 2026',
-    duration: '2 Days',
-    pricePerDay: 1200,
-    totalPrice: 2400,
-    securityDeposit: 2500,
-    status: 'CANCELLED',
-    cancellationReason: 'Cancelled by user due to exam timetable clash.',
-    pickupLocation: 'Belihuloya Town Center, near Bus Stand',
-    host: {
-      name: 'Outdoor Adventure Club',
-      role: 'Campus Club',
-      phone: '+94 72 444 8899',
-      rating: '4.7 ★ (31 reviews)',
-      avatar: 'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?w=150&q=80',
-    },
-    pickupInstructions: 'Cancelled before scheduled start date. No cancellation fee charged.',
-    paymentStatus: 'Refunded',
-  },
-];
-
-// Student's own listings (Marketplace items & Rentals they offer)
-const INITIAL_MY_LISTINGS = [
-  {
-    id: 'L1',
-    title: 'Calculus Early Transcendentals Textbook',
-    type: 'Marketplace',
-    price: 1500,
-    status: 'Active',
-    views: 45,
-    inquiries: 3,
-    image: 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=600&q=80',
-    date: 'Listed 3 days ago',
-  },
-  {
-    id: 'L2',
-    title: 'Solid Teak Study Table with Drawer',
-    type: 'Marketplace',
-    price: 8500,
-    status: 'Active',
-    views: 112,
-    inquiries: 7,
-    image: 'https://images.unsplash.com/photo-1518455027359-f3f8164ba6bd?w=600&q=80',
-    date: 'Listed 5 days ago',
-  },
-  {
-    id: 'L3',
-    title: 'Yamaha Ray ZR 125 Scooter for Daily Rent',
-    type: 'Rental',
-    price: 2200,
-    status: 'Active',
-    views: 184,
-    inquiries: 12,
-    image: 'https://images.unsplash.com/photo-1568772585407-9361f9bf3a87?w=600&q=80',
-    date: 'Listed 1 week ago',
-  },
-  {
-    id: 'L4',
-    title: 'Rechargeable LED Desk Lamp',
-    type: 'Marketplace',
-    price: 2200,
-    status: 'Sold',
-    views: 89,
-    inquiries: 4,
-    image: 'https://images.unsplash.com/photo-1507473885765-e6ed057f782c?w=600&q=80',
-    date: 'Sold 2 weeks ago',
-  },
-];
-
-const BOOKING_TABS = ['All', 'Active', 'Pending', 'Completed', 'Cancelled'];
+const BOOKING_TABS = ['All', 'Active', 'Pending', 'Completed', 'Rejected', 'Cancelled'];
 const LISTING_TABS = ['All', 'Active', 'Sold'];
+const CANCEL_REASONS = [
+  'Change of plans',
+  'Found alternative rental',
+  'Timetable / Exam conflict',
+  'Other',
+];
+
+const FALLBACK_IMAGE =
+  'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=600&q=80';
+const FALLBACK_AVATAR =
+  'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&q=80';
+
+function formatDateTimeShort(isoValue) {
+  if (!isoValue) return 'Not scheduled';
+  const date = new Date(isoValue);
+  if (Number.isNaN(date.getTime())) return 'Not scheduled';
+  return date.toLocaleDateString('en-US', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatDateRangeShort(startIso, endIso) {
+  const start = new Date(startIso);
+  const end = new Date(endIso);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return 'Dates scheduled';
+  }
+  const startStr = start.toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
+  const endStr = end.toLocaleDateString('en-US', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+  return `${startStr} - ${endStr}`;
+}
+
+function getPaymentStatusLabel(status) {
+  switch (status) {
+    case 'ACCEPTED':
+      return 'Confirmed';
+    case 'COMPLETED':
+      return 'Completed';
+    case 'REJECTED':
+      return 'Declined / Slot Released';
+    case 'CANCELLED':
+      return 'Cancelled / Slot Released';
+    default:
+      return 'Pay on Pickup';
+  }
+}
 
 // Normalizes backend RentalBooking records to the screen's UI data format
 function normalizeBooking(b) {
-  if (!b) return null;
-  const listing = b.rentalListing || {};
-  const provider = listing.provider || {};
+  if (!b || typeof b !== 'object') return null;
+
+  const listing = b.rentalListing || b.listing || {};
+  const provider = listing.provider || b.provider || {};
+  const providerProfile = provider.userProfile || {};
+  const status = String(b.status || 'PENDING').toUpperCase();
+
   const start = new Date(b.startDate);
   const end = new Date(b.endDate);
+  const validDates = !Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime());
 
-  const formattedDates =
-    !isNaN(start.getTime()) && !isNaN(end.getTime())
-      ? `${start.toLocaleDateString('en-US', { day: 'numeric', month: 'short' })} - ${end.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })}`
-      : 'Dates scheduled';
+  const diffDays = validDates
+    ? Math.max(1, Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)))
+    : 1;
 
-  const diffDays = Math.max(1, Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)));
-  const duration = isNaN(diffDays) ? '1 Day' : `${diffDays} Day${diffDays > 1 ? 's' : ''}`;
+  const totalPrice = Number(b.totalPrice ?? listing.rentalPrice ?? 0);
+  const securityDeposit =
+    b.securityDeposit !== undefined && b.securityDeposit !== null
+      ? Number(b.securityDeposit)
+      : Math.max(1500, Math.round(totalPrice * 0.25));
+
+  const providerName =
+    provider.displayName ||
+    providerProfile.fullName ||
+    provider.fullName ||
+    provider.name ||
+    b.host?.name ||
+    'Verified Campus Provider';
+
+  const providerRating = provider.rating
+    ? `${provider.rating} ★`
+    : b.host?.rating || 'Verified Provider';
+
+  const rentalListingId = listing.id ?? b.rentalListingId ?? null;
+  const image =
+    listing.primaryImageUrl ||
+    listing.images?.[0] ||
+    b.image ||
+    FALLBACK_IMAGE;
+
+  const pickupLocation =
+    listing.pickupLocationName ||
+    listing.vehicleDetail?.pickupLocationName ||
+    b.pickupLocation ||
+    'Campus Pickup Point';
 
   return {
     id: String(b.id),
-    bookingNumber: b.bookingNumber || `UB-2026-${b.id}`,
+    rentalListingId,
+    rentalListing: rentalListingId
+      ? {
+          id: rentalListingId,
+          title: listing.title || b.title || 'Rental Item',
+          rentalPrice: Number(listing.rentalPrice ?? b.pricePerDay ?? totalPrice),
+          rentalPeriod: listing.rentalPeriod || 'DAILY',
+          pickupLocationName: pickupLocation,
+          primaryImageUrl: image,
+          vehicleDetail: listing.vehicleDetail || null,
+        }
+      : null,
+    bookingNumber: b.bookingNumber || `UB-${b.id}`,
     title: listing.title || b.title || 'Rental Item',
     category: listing.itemType || b.category || 'Rental',
     vehicleType: listing.vehicleDetail?.vehicleType || b.vehicleType || null,
-    image:
-      listing.primaryImageUrl ||
-      listing.images?.[0] ||
-      b.image ||
-      'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=600&q=80',
-    startDate: b.startDate ? String(b.startDate).split('T')[0] : '2026-11-26',
-    endDate: b.endDate ? String(b.endDate).split('T')[0] : '2026-11-28',
-    formattedDates,
-    duration,
-    pricePerDay: Number(listing.rentalPrice || b.pricePerDay || b.totalPrice || 0),
-    totalPrice: Number(b.totalPrice || 0),
-    securityDeposit: Math.max(1500, Math.round(Number(b.totalPrice || 0) * 0.25)),
-    status: b.status || 'PENDING',
-    pickupLocation:
-      listing.pickupLocationName ||
-      listing.vehicleDetail?.pickupLocationName ||
-      b.pickupLocation ||
-      'Main Campus Gate, Sabaragamuwa University',
+    image,
+    startDate: b.startDate || null,
+    endDate: b.endDate || null,
+    formattedStart: formatDateTimeShort(b.startDate),
+    formattedEnd: formatDateTimeShort(b.endDate),
+    formattedDates: formatDateRangeShort(b.startDate, b.endDate),
+    duration: `${diffDays} Day${diffDays > 1 ? 's' : ''}`,
+    pricePerDay: Number(listing.rentalPrice ?? b.pricePerDay ?? totalPrice),
+    totalPrice,
+    securityDeposit,
+    status,
+    pickupLocation,
     host: {
-      name: provider.displayName || provider.fullName || b.host?.name || 'Verified Campus Provider',
+      name: providerName,
       role: 'Verified Campus Provider',
-      phone: provider.contactNumber || b.host?.phone || '+94 77 123 4567',
-      rating: provider.rating ? `${provider.rating} ★` : (b.host?.rating || '4.9 ★'),
-      avatar:
-        provider.avatar ||
-        b.host?.avatar ||
-        'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&q=80',
+      phone: provider.contactNumber || providerProfile.contactNumber || b.host?.phone || '',
+      rating: providerRating,
+      avatar: provider.avatar || providerProfile.avatarUrl || b.host?.avatar || FALLBACK_AVATAR,
     },
     pickupInstructions:
       b.pickupInstructions ||
-      'Collect vehicle key/item at the campus security gate or designated pickup point. Please present your student ID card.',
-    paymentStatus:
-      b.status === 'ACCEPTED'
-        ? 'Paid / Confirmed'
-        : b.status === 'CANCELLED'
-        ? 'Cancelled / Slot Released'
-        : 'Pay on Pickup',
+      listing.pickupInstructions ||
+      'Collect vehicle key/item at the designated campus pickup point. Please present your student ID card.',
+    paymentStatus: getPaymentStatusLabel(status),
     cancellationReason: b.cancellationReason || null,
+    rejectionReason: b.rejectionReason || null,
     userDetailsPdfUrl: b.userDetailsPdfUrl || null,
   };
+}
+
+function normalizeUserListing(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+
+  const rawStatus = String(raw.status || 'active').toLowerCase();
+  const displayStatus = rawStatus === 'sold' ? 'Sold' : 'Active';
+
+  return {
+    id: String(raw.id),
+    title: raw.title || 'Untitled Listing',
+    type: raw.type || (raw.rentalPrice ? 'Rental' : 'Marketplace'),
+    price: Number(raw.price ?? raw.rentalPrice ?? 0),
+    status: displayStatus,
+    views: Number(raw.viewsCount ?? raw.views ?? 0),
+    inquiries: Number(raw.inquiriesCount ?? raw.inquiries ?? 0),
+    image: raw.primaryImageUrl || raw.images?.[0] || raw.image || FALLBACK_IMAGE,
+    date: raw.createdAt
+      ? `Listed ${new Date(raw.createdAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short' })}`
+      : raw.date || 'Active listing',
+  };
+}
+
+function getStatusBadge(status) {
+  switch (status) {
+    case 'ACCEPTED':
+      return {
+        label: 'Active / Confirmed',
+        icon: 'checkmark-circle',
+        bg: COLORS.successBg,
+        text: COLORS.success,
+        border: COLORS.successBorder,
+      };
+    case 'PENDING':
+      return {
+        label: 'Pending Approval',
+        icon: 'time',
+        bg: COLORS.warningBg,
+        text: COLORS.warning,
+        border: COLORS.warningBorder,
+      };
+    case 'COMPLETED':
+      return {
+        label: 'Completed',
+        icon: 'checkmark-done-circle',
+        bg: COLORS.primaryLight,
+        text: COLORS.primary,
+        border: '#BFDBFE',
+      };
+    case 'REJECTED':
+      return {
+        label: 'Rejected',
+        icon: 'close-circle',
+        bg: COLORS.dangerBg,
+        text: COLORS.danger,
+        border: COLORS.dangerBorder,
+      };
+    case 'CANCELLED':
+      return {
+        label: 'Cancelled',
+        icon: 'ban-outline',
+        bg: '#F1F5F9',
+        text: COLORS.textSecondary,
+        border: COLORS.border,
+      };
+    default:
+      return {
+        label: status,
+        icon: 'information-circle',
+        bg: '#F1F5F9',
+        text: COLORS.textSecondary,
+        border: COLORS.border,
+      };
+  }
 }
 
 export default function MyBookingsScreen({
@@ -300,94 +278,175 @@ export default function MyBookingsScreen({
   onNavigate,
   initialSection = 'bookings',
 }) {
+  const router = useRouter();
   const { createOrGetConversation } = useChat();
+
   // Main section toggle: 'bookings' (items I booked) vs 'listings' (my published items)
   const [activeSection, setActiveSection] = useState(initialSection);
 
-  // Filter tabs
+  // Filter tabs & search
   const [bookingFilter, setBookingFilter] = useState('All');
   const [listingFilter, setListingFilter] = useState('All');
-
-  // Search query
   const [searchQuery, setSearchQuery] = useState('');
   const [showSearchBar, setShowSearchBar] = useState(false);
 
-  // Data states
-  const [bookings, setListingsData] = useState(INITIAL_BOOKINGS);
-  const [myListings] = useState(INITIAL_MY_LISTINGS);
+  // Bookings live state
+  const [bookings, setBookings] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState(null);
+  const [loadError, setLoadError] = useState(null);
 
-  // Modal states
+  // My Listings live state
+  const [myListings, setMyListings] = useState([]);
+  const [listingsLoading, setListingsLoading] = useState(false);
+  const [listingsRefreshing, setListingsRefreshing] = useState(false);
+
+  // Action & modal states
+  const [cancelling, setCancelling] = useState(false);
   const [selectedBooking, setSelectedBooking] = useState(null);
   const [isCancelModalVisible, setIsCancelModalVisible] = useState(false);
   const [bookingToCancel, setBookingToCancel] = useState(null);
-  const [cancelReason, setCancelReason] = useState('Change of plans');
+  const [cancelReason, setCancelReason] = useState(CANCEL_REASONS[0]);
+  const [customCancelNote, setCustomCancelNote] = useState('');
+  const [rebookRental, setRebookRental] = useState(null);
 
-  // Load live bookings for pull-to-refresh
-  const loadMyBookings = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
+  const isLoadingMoreRef = useRef(false);
+
+  const loadMyBookings = useCallback(async ({ refresh = false } = {}) => {
+    if (refresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+    setLoadError(null);
 
     try {
-      const res = await bookingService.getMyBookings();
-      if (res.data?.bookings && Array.isArray(res.data.bookings) && res.data.bookings.length > 0) {
-        const normalized = res.data.bookings.map(normalizeBooking);
-        setListingsData(normalized);
-      }
-    } catch (err) {
-      console.warn('Could not fetch live bookings, keeping current list:', err?.message);
+      const response = await bookingService.getMyBookings({ limit: 20 });
+      const rawList = Array.isArray(response?.data?.bookings)
+        ? response.data.bookings
+        : Array.isArray(response?.data)
+          ? response.data
+          : [];
+
+      const normalized = rawList.map(normalizeBooking).filter(Boolean);
+      setBookings(normalized);
+      setNextCursor(response?.data?.nextCursor ?? null);
+    } catch (error) {
+      console.warn('Could not fetch live bookings:', error?.message);
+      setLoadError(error?.message || 'Could not load your bookings.');
     } finally {
-      if (isRefresh) setRefreshing(false);
+      setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
-  useEffect(() => {
-    let isMounted = true;
+  const loadMoreBookings = useCallback(async () => {
+    if (loading || refreshing || isLoadingMoreRef.current || nextCursor === null) {
+      return;
+    }
 
-    bookingService
-      .getMyBookings()
-      .then((res) => {
-        if (isMounted && res.data?.bookings && Array.isArray(res.data.bookings) && res.data.bookings.length > 0) {
-          const normalized = res.data.bookings.map(normalizeBooking);
-          setListingsData(normalized);
-        }
-      })
-      .catch((err) => {
-        console.warn('Could not fetch live bookings, keeping current list:', err?.message);
+    isLoadingMoreRef.current = true;
+    setLoadingMore(true);
+
+    try {
+      const response = await bookingService.getMyBookings({
+        limit: 20,
+        cursor: nextCursor,
       });
+      const rawList = Array.isArray(response?.data?.bookings) ? response.data.bookings : [];
+      const normalized = rawList.map(normalizeBooking).filter(Boolean);
 
-    return () => {
-      isMounted = false;
-    };
+      setBookings((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        const additions = normalized.filter((item) => !seen.has(item.id));
+        return [...prev, ...additions];
+      });
+      setNextCursor(response?.data?.nextCursor ?? null);
+    } catch (error) {
+      console.warn('Could not load more bookings:', error?.message);
+    } finally {
+      isLoadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [loading, refreshing, nextCursor]);
+
+  const loadMyListings = useCallback(async ({ refresh = false } = {}) => {
+    if (refresh) {
+      setListingsRefreshing(true);
+    } else {
+      setListingsLoading(true);
+    }
+
+    try {
+      const data = await marketplaceService.getMyListings();
+      const normalized = Array.isArray(data)
+        ? data.map(normalizeUserListing).filter(Boolean)
+        : [];
+      setMyListings(normalized);
+    } catch (error) {
+      console.warn('Could not fetch my listings:', error?.message);
+    } finally {
+      setListingsLoading(false);
+      setListingsRefreshing(false);
+    }
   }, []);
 
-  // Active bottom navigation item
-  const [currentNav, setCurrentNav] = useState('Rentals');
+  useFocusEffect(
+    useCallback(() => {
+      loadMyBookings();
+      loadMyListings();
+    }, [loadMyBookings, loadMyListings])
+  );
 
-  // Filtered Bookings calculation
+  const bookingCounts = useMemo(() => {
+    let active = 0;
+    let pending = 0;
+    let completed = 0;
+    let rejected = 0;
+    let cancelled = 0;
+
+    bookings.forEach((b) => {
+      if (b.status === 'ACCEPTED') active += 1;
+      else if (b.status === 'PENDING') pending += 1;
+      else if (b.status === 'COMPLETED') completed += 1;
+      else if (b.status === 'REJECTED') rejected += 1;
+      else if (b.status === 'CANCELLED') cancelled += 1;
+    });
+
+    return {
+      All: bookings.length,
+      Active: active,
+      Pending: pending,
+      Completed: completed,
+      Rejected: rejected,
+      Cancelled: cancelled,
+    };
+  }, [bookings]);
+
   const filteredBookings = useMemo(() => {
     return bookings.filter((item) => {
-      // Status tab filter
       if (bookingFilter === 'Active' && item.status !== 'ACCEPTED') return false;
       if (bookingFilter === 'Pending' && item.status !== 'PENDING') return false;
       if (bookingFilter === 'Completed' && item.status !== 'COMPLETED') return false;
+      if (bookingFilter === 'Rejected' && item.status !== 'REJECTED') return false;
       if (bookingFilter === 'Cancelled' && item.status !== 'CANCELLED') return false;
 
-      // Search filter
       if (searchQuery.trim()) {
         const query = searchQuery.toLowerCase().trim();
-        const matchTitle = item.title.toLowerCase().includes(query);
-        const matchNumber = item.bookingNumber.toLowerCase().includes(query);
-        const matchHost = item.host.name.toLowerCase().includes(query);
-        const matchLocation = item.pickupLocation.toLowerCase().includes(query);
-        return matchTitle || matchNumber || matchHost || matchLocation;
+        return (
+          item.title.toLowerCase().includes(query) ||
+          item.bookingNumber.toLowerCase().includes(query) ||
+          item.host.name.toLowerCase().includes(query) ||
+          item.pickupLocation.toLowerCase().includes(query)
+        );
       }
 
       return true;
     });
   }, [bookings, bookingFilter, searchQuery]);
 
-  // Filtered Listings calculation
   const filteredListings = useMemo(() => {
     return myListings.filter((item) => {
       if (listingFilter !== 'All' && item.status !== listingFilter) return false;
@@ -399,7 +458,6 @@ export default function MyBookingsScreen({
     });
   }, [myListings, listingFilter, searchQuery]);
 
-  // Handle back navigation
   const handleBack = () => {
     if (onBack) return onBack();
     if (router.canGoBack()) {
@@ -409,33 +467,6 @@ export default function MyBookingsScreen({
     }
   };
 
-  // Handle bottom navigation
-  const handleNavPress = (label) => {
-    setCurrentNav(label);
-    if (onNavigate) return onNavigate(label);
-
-    switch (label) {
-      case 'Home':
-        router.push('/home');
-        break;
-      case 'Marketplace':
-        router.push('/marketplace');
-        break;
-      case 'Rentals':
-        // Already on bookings / rentals
-        break;
-      case 'Messages':
-        router.push('/chat');
-        break;
-      case 'Profile':
-        router.push('/home');
-        break;
-      default:
-        break;
-    }
-  };
-
-  // Open Chat with Provider
   const handleContactHost = (hostName, booking) => {
     const target = booking || selectedBooking;
     if (selectedBooking) {
@@ -446,11 +477,12 @@ export default function MyBookingsScreen({
       role: 'seller',
       badge: 'Rental Provider',
       isVerified: true,
+      avatar: target?.host?.avatar,
       item: target
         ? {
-            id: target.id,
+            id: target.rentalListingId || target.id,
             title: target.title,
-            price: `LKR ${target.pricePerDay} / day`,
+            price: `LKR ${target.pricePerDay.toLocaleString('en-US')} / day`,
             category: 'Rental',
             image: target.image,
             location: target.pickupLocation,
@@ -460,52 +492,56 @@ export default function MyBookingsScreen({
     router.push({ pathname: '/chat/[id]', params: { id: convId } });
   };
 
-  // Call Provider
-  const handleCallHost = (phoneNumber) => {
-    Alert.alert('Call Provider', `Dial ${phoneNumber}?`, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Call', onPress: () => {} },
-    ]);
+  const handleCallHost = async (phoneNumber) => {
+    if (!phoneNumber) {
+      Alert.alert('Phone Unavailable', 'This provider has not shared a contact number.');
+      return;
+    }
+    const telUrl = `tel:${String(phoneNumber).replace(/\s+/g, '')}`;
+    try {
+      await Linking.openURL(telUrl);
+    } catch {
+      Alert.alert('Call Unavailable', `Could not open dialer for ${phoneNumber}.`);
+    }
   };
 
-  // Re-book / Rent Again
   const handleRentAgain = (item) => {
-    Alert.alert(
-      'Rent Again',
-      `Would you like to make a new rental reservation for "${item.title}"?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Continue',
-          onPress: () => {
-            Alert.alert('Booking Request', 'Redirecting to rental listing details...');
-          },
-        },
-      ]
-    );
+    if (selectedBooking) {
+      setSelectedBooking(null);
+    }
+    if (item?.rentalListing) {
+      setRebookRental(item.rentalListing);
+      return;
+    }
+    router.push('/rentals');
   };
 
-  // Cancel Booking prompt
   const initiateCancel = (booking) => {
+    setCancelReason(CANCEL_REASONS[0]);
+    setCustomCancelNote('');
     setBookingToCancel(booking);
     setIsCancelModalVisible(true);
   };
 
-  // Confirm Cancellation via PATCH /api/bookings/:id/cancel
   const confirmCancel = async () => {
-    if (!bookingToCancel) return;
+    if (!bookingToCancel || cancelling) return;
+
+    const finalReason =
+      cancelReason === 'Other'
+        ? customCancelNote.trim() || 'Cancelled by student'
+        : cancelReason;
 
     setCancelling(true);
     try {
-      await bookingService.cancelBooking(bookingToCancel.id, cancelReason);
+      await bookingService.cancelBooking(bookingToCancel.id, finalReason);
 
-      setListingsData((current) =>
+      setBookings((current) =>
         current.map((item) =>
           item.id === bookingToCancel.id
             ? {
                 ...item,
                 status: 'CANCELLED',
-                cancellationReason: cancelReason,
+                cancellationReason: finalReason,
                 paymentStatus: 'Cancelled / Slot Released',
               }
             : item
@@ -523,61 +559,18 @@ export default function MyBookingsScreen({
       );
     } catch (error) {
       console.error('Cancellation failed:', error);
-      Alert.alert('Cancellation Error', error.message || 'Could not cancel booking. Please try again.');
+      Alert.alert(
+        'Cancellation Error',
+        error?.message || 'Could not cancel booking. Please try again.'
+      );
     } finally {
       setCancelling(false);
     }
   };
 
-  // Format status badge metadata
-  const getStatusBadge = (status) => {
-    switch (status) {
-      case 'ACCEPTED':
-        return {
-          label: 'Active / Confirmed',
-          icon: 'checkmark-circle',
-          bg: COLORS.successBg,
-          text: COLORS.success,
-          border: COLORS.successBorder,
-        };
-      case 'PENDING':
-        return {
-          label: 'Pending Approval',
-          icon: 'time',
-          bg: COLORS.warningBg,
-          text: COLORS.warning,
-          border: COLORS.warningBorder,
-        };
-      case 'COMPLETED':
-        return {
-          label: 'Completed',
-          icon: 'checkmark-done-circle',
-          bg: '#F1F5F9',
-          text: '#475569',
-          border: '#E2E8F0',
-        };
-      case 'CANCELLED':
-        return {
-          label: 'Cancelled',
-          icon: 'close-circle',
-          bg: COLORS.dangerBg,
-          text: COLORS.danger,
-          border: COLORS.dangerBorder,
-        };
-      default:
-        return {
-          label: status,
-          icon: 'information-circle',
-          bg: '#F1F5F9',
-          text: COLORS.textSecondary,
-          border: COLORS.border,
-        };
-    }
-  };
-
-  // Render a single booking card
   const renderBookingCard = ({ item }) => {
     const statusMeta = getStatusBadge(item.status);
+    const noteText = item.rejectionReason || item.cancellationReason;
 
     return (
       <View style={styles.bookingCard}>
@@ -627,7 +620,9 @@ export default function MyBookingsScreen({
             {/* Dates & Duration */}
             <View style={styles.detailRow}>
               <Ionicons name="calendar-outline" size={13} color={COLORS.primary} />
-              <Text style={styles.detailText}>{item.formattedDates}</Text>
+              <Text style={styles.detailText} numberOfLines={1}>
+                {item.formattedDates}
+              </Text>
               <View style={styles.durationPill}>
                 <Text style={styles.durationPillText}>{item.duration}</Text>
               </View>
@@ -643,6 +638,15 @@ export default function MyBookingsScreen({
           </View>
         </View>
 
+        {noteText ? (
+          <View style={styles.reasonBanner}>
+            <Ionicons name="information-circle-outline" size={14} color={COLORS.textSecondary} />
+            <Text style={styles.reasonBannerText} numberOfLines={2}>
+              Reason: {noteText}
+            </Text>
+          </View>
+        ) : null}
+
         {/* Card Footer: Price & Quick Action Buttons */}
         <View style={styles.cardFooter}>
           <View>
@@ -653,7 +657,6 @@ export default function MyBookingsScreen({
           </View>
 
           <View style={styles.actionButtonsRow}>
-            {/* Contact Host Button */}
             <TouchableOpacity
               style={styles.secondaryButton}
               onPress={() => handleContactHost(item.host.name, item)}
@@ -664,7 +667,6 @@ export default function MyBookingsScreen({
               <Text style={styles.secondaryButtonText}>Chat</Text>
             </TouchableOpacity>
 
-            {/* View Details Button */}
             <TouchableOpacity
               style={styles.primaryButton}
               onPress={() => setSelectedBooking(item)}
@@ -686,13 +688,17 @@ export default function MyBookingsScreen({
             >
               <Ionicons name="close-circle-outline" size={14} color={COLORS.danger} />
               <Text style={styles.cancelLinkText}>
-                {item.status === 'ACCEPTED' ? 'Cancel Active Reservation' : 'Cancel Booking Request'}
+                {item.status === 'ACCEPTED'
+                  ? 'Cancel Active Reservation'
+                  : 'Cancel Booking Request'}
               </Text>
             </TouchableOpacity>
           </View>
         )}
 
-        {item.status === 'COMPLETED' && (
+        {(item.status === 'COMPLETED' ||
+          item.status === 'CANCELLED' ||
+          item.status === 'REJECTED') && (
           <View style={styles.subActionRow}>
             <TouchableOpacity
               style={styles.rebookLink}
@@ -707,10 +713,13 @@ export default function MyBookingsScreen({
     );
   };
 
-  // Render a listing card (items the user is offering)
   const renderListingCard = ({ item }) => {
     return (
-      <View style={styles.bookingCard}>
+      <TouchableOpacity
+        style={styles.bookingCard}
+        activeOpacity={0.85}
+        onPress={() => router.push('/myListings')}
+      >
         <View style={styles.cardHeader}>
           <View style={styles.categoryPill}>
             <Text style={styles.categoryPillText}>{item.type}</Text>
@@ -758,12 +767,12 @@ export default function MyBookingsScreen({
             </View>
           </View>
         </View>
-      </View>
+      </TouchableOpacity>
     );
   };
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
       <StatusBar style="dark" backgroundColor="#FFFFFF" />
 
       {/* 1. TOP APP BAR */}
@@ -802,7 +811,7 @@ export default function MyBookingsScreen({
         </TouchableOpacity>
       </View>
 
-      {/* 2. SECTION SWITCHER (Segmented control: Rented by Me vs My Listings) */}
+      {/* 2. SECTION SWITCHER */}
       <View style={styles.sectionSwitcherContainer}>
         <View style={styles.segmentedControl}>
           <TouchableOpacity
@@ -855,7 +864,7 @@ export default function MyBookingsScreen({
         </View>
       </View>
 
-      {/* 3. SEARCH BAR (Collapsible) */}
+      {/* 3. SEARCH BAR */}
       {showSearchBar && (
         <View style={styles.searchContainer}>
           <Ionicons name="search" size={18} color={COLORS.textSecondary} />
@@ -889,11 +898,7 @@ export default function MyBookingsScreen({
           {activeSection === 'bookings'
             ? BOOKING_TABS.map((tab) => {
                 const isSelected = bookingFilter === tab;
-                let count = bookings.length;
-                if (tab === 'Active') count = bookings.filter((b) => b.status === 'ACCEPTED').length;
-                if (tab === 'Pending') count = bookings.filter((b) => b.status === 'PENDING').length;
-                if (tab === 'Completed') count = bookings.filter((b) => b.status === 'COMPLETED').length;
-                if (tab === 'Cancelled') count = bookings.filter((b) => b.status === 'CANCELLED').length;
+                const count = bookingCounts[tab] ?? 0;
 
                 return (
                   <TouchableOpacity
@@ -961,48 +966,82 @@ export default function MyBookingsScreen({
         </ScrollView>
       </View>
 
+      {/* Error Banner for Bookings */}
+      {activeSection === 'bookings' && loadError ? (
+        <View style={styles.errorBanner}>
+          <Ionicons name="alert-circle" size={18} color={COLORS.danger} style={{ marginRight: 8 }} />
+          <Text style={styles.errorBannerText}>{loadError}</Text>
+          <TouchableOpacity style={styles.retryBtn} onPress={() => loadMyBookings()}>
+            <Text style={styles.retryBtnText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
       {/* 5. MAIN CONTENT LIST */}
       <View style={styles.mainContainer}>
         {activeSection === 'bookings' ? (
-          <FlatList
-            data={filteredBookings}
-            keyExtractor={(item) => String(item.id)}
-            renderItem={renderBookingCard}
-            contentContainerStyle={styles.listContent}
-            showsVerticalScrollIndicator={false}
-            refreshControl={
-              <RefreshControl
-                refreshing={refreshing}
-                onRefresh={() => loadMyBookings(true)}
-                colors={[COLORS.primary]}
-                tintColor={COLORS.primary}
-              />
-            }
-            ListEmptyComponent={
-              <View style={styles.emptyContainer}>
-                <View style={styles.emptyIconCircle}>
-                  <Ionicons name="calendar-outline" size={40} color={COLORS.primary} />
-                </View>
-                <Text style={styles.emptyTitle}>No {bookingFilter.toLowerCase()} bookings</Text>
-                <Text style={styles.emptyDescription}>
-                  {searchQuery
-                    ? `No reservations matching "${searchQuery}" found.`
-                    : bookingFilter === 'All'
-                    ? 'You have not booked any rental vehicles or equipment yet.'
-                    : `You have no ${bookingFilter.toLowerCase()} rental reservations at the moment.`}
-                </Text>
+          loading && bookings.length === 0 ? (
+            <View style={styles.centeredLoader}>
+              <ActivityIndicator size="large" color={COLORS.primary} />
+              <Text style={styles.loaderText}>Loading your rental bookings...</Text>
+            </View>
+          ) : (
+            <FlatList
+              data={filteredBookings}
+              keyExtractor={(item) => String(item.id)}
+              renderItem={renderBookingCard}
+              contentContainerStyle={styles.listContent}
+              showsVerticalScrollIndicator={false}
+              onEndReached={loadMoreBookings}
+              onEndReachedThreshold={0.4}
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={() => loadMyBookings({ refresh: true })}
+                  colors={[COLORS.primary]}
+                  tintColor={COLORS.primary}
+                />
+              }
+              ListFooterComponent={
+                loadingMore ? (
+                  <ActivityIndicator
+                    size="small"
+                    color={COLORS.primary}
+                    style={{ marginVertical: 14 }}
+                  />
+                ) : null
+              }
+              ListEmptyComponent={
+                <View style={styles.emptyContainer}>
+                  <View style={styles.emptyIconCircle}>
+                    <Ionicons name="calendar-outline" size={40} color={COLORS.primary} />
+                  </View>
+                  <Text style={styles.emptyTitle}>No {bookingFilter.toLowerCase()} bookings</Text>
+                  <Text style={styles.emptyDescription}>
+                    {searchQuery
+                      ? `No reservations matching "${searchQuery}" found.`
+                      : bookingFilter === 'All'
+                      ? 'You have not booked any rental vehicles or equipment yet.'
+                      : `You have no ${bookingFilter.toLowerCase()} rental reservations at the moment.`}
+                  </Text>
 
-                <TouchableOpacity
-                  style={styles.emptyCtaButton}
-                  onPress={() => router.push('/marketplace')}
-                  accessibilityRole="button"
-                >
-                  <Ionicons name="search" size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
-                  <Text style={styles.emptyCtaButtonText}>Explore Rentals</Text>
-                </TouchableOpacity>
-              </View>
-            }
-          />
+                  <TouchableOpacity
+                    style={styles.emptyCtaButton}
+                    onPress={() => router.push('/rentals')}
+                    accessibilityRole="button"
+                  >
+                    <Ionicons name="search" size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
+                    <Text style={styles.emptyCtaButtonText}>Explore Rentals</Text>
+                  </TouchableOpacity>
+                </View>
+              }
+            />
+          )
+        ) : listingsLoading && myListings.length === 0 ? (
+          <View style={styles.centeredLoader}>
+            <ActivityIndicator size="large" color={COLORS.primary} />
+            <Text style={styles.loaderText}>Loading your listings...</Text>
+          </View>
         ) : (
           <FlatList
             data={filteredListings}
@@ -1010,6 +1049,14 @@ export default function MyBookingsScreen({
             renderItem={renderListingCard}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl
+                refreshing={listingsRefreshing}
+                onRefresh={() => loadMyListings({ refresh: true })}
+                colors={[COLORS.primary]}
+                tintColor={COLORS.primary}
+              />
+            }
             ListHeaderComponent={
               <TouchableOpacity
                 style={styles.providerRequestsBanner}
@@ -1037,46 +1084,25 @@ export default function MyBookingsScreen({
                 <Text style={styles.emptyDescription}>
                   Post items you want to rent or sell to other university students.
                 </Text>
+                <TouchableOpacity
+                  style={styles.emptyCtaButton}
+                  onPress={() => router.push('/myListings')}
+                  accessibilityRole="button"
+                >
+                  <Ionicons name="layers-outline" size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
+                  <Text style={styles.emptyCtaButtonText}>Manage My Listings</Text>
+                </TouchableOpacity>
               </View>
             }
           />
         )}
       </View>
 
-      {/* 6. BOTTOM NAVIGATION (Consistent with UniMart App style) */}
-      <View style={styles.bottomNavContainer}>
-        {[
-          { label: 'Home', icon: 'home-outline', activeIcon: 'home' },
-          { label: 'Marketplace', icon: 'storefront-outline', activeIcon: 'storefront' },
-          { label: 'Rentals', icon: 'car-outline', activeIcon: 'car' },
-          { label: 'Messages', icon: 'chatbubbles-outline', activeIcon: 'chatbubbles' },
-          { label: 'Profile', icon: 'person-outline', activeIcon: 'person' },
-        ].map((nav) => {
-          const isCurrent = currentNav === nav.label;
-
-          return (
-            <TouchableOpacity
-              key={nav.label}
-              style={styles.navItem}
-              onPress={() => handleNavPress(nav.label)}
-              accessibilityRole="button"
-              accessibilityLabel={nav.label}
-              accessibilityState={{ selected: isCurrent }}
-            >
-              <View style={isCurrent ? styles.activeNavPill : styles.inactiveNavPill}>
-                <Ionicons
-                  name={isCurrent ? nav.activeIcon : nav.icon}
-                  size={22}
-                  color={isCurrent ? COLORS.primary : COLORS.textSecondary}
-                />
-              </View>
-              <Text style={[styles.navText, isCurrent && styles.navTextActive]}>
-                {nav.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      {/* 6. BOTTOM NAVIGATION */}
+      <BottomNav
+        activeTab="rentals"
+        setActiveTab={onNavigate ? (tab) => onNavigate(tab) : undefined}
+      />
 
       {/* 7. BOOKING DETAILS MODAL */}
       <Modal
@@ -1128,6 +1154,11 @@ export default function MyBookingsScreen({
                           <Text style={styles.modalStatusSubtext}>
                             Payment: {selectedBooking.paymentStatus}
                           </Text>
+                          {selectedBooking.rejectionReason || selectedBooking.cancellationReason ? (
+                            <Text style={styles.modalStatusReason}>
+                              Reason: {selectedBooking.rejectionReason || selectedBooking.cancellationReason}
+                            </Text>
+                          ) : null}
                         </View>
                       </View>
                     );
@@ -1198,14 +1229,14 @@ export default function MyBookingsScreen({
                         <View style={styles.timelineItem}>
                           <Text style={styles.timelineLabel}>Pickup Date & Time</Text>
                           <Text style={styles.timelineValue}>
-                            {selectedBooking.startDate} • 09:00 AM
+                            {selectedBooking.formattedStart}
                           </Text>
                         </View>
 
                         <View style={[styles.timelineItem, { marginTop: 16 }]}>
                           <Text style={styles.timelineLabel}>Return Date & Time</Text>
                           <Text style={styles.timelineValue}>
-                            {selectedBooking.endDate} • 06:00 PM
+                            {selectedBooking.formattedEnd}
                           </Text>
                         </View>
                       </View>
@@ -1238,7 +1269,7 @@ export default function MyBookingsScreen({
                     <Text style={styles.sectionBoxTitle}>Payment Breakdown</Text>
                     <View style={styles.priceRow}>
                       <Text style={styles.priceRowLabel}>
-                        Rental Rate (LKR {selectedBooking.pricePerDay} × {selectedBooking.duration})
+                        Rental Rate ({selectedBooking.duration})
                       </Text>
                       <Text style={styles.priceRowValue}>
                         LKR {selectedBooking.totalPrice.toLocaleString('en-US')}
@@ -1271,12 +1302,16 @@ export default function MyBookingsScreen({
                     >
                       <Ionicons name="trash-outline" size={16} color="#FFFFFF" />
                       <Text style={styles.cancelBookingBtnText}>
-                        {selectedBooking.status === 'ACCEPTED' ? 'Cancel Active Reservation' : 'Cancel Booking Request'}
+                        {selectedBooking.status === 'ACCEPTED'
+                          ? 'Cancel Active Reservation'
+                          : 'Cancel Booking Request'}
                       </Text>
                     </TouchableOpacity>
                   )}
 
-                  {selectedBooking.status === 'COMPLETED' && (
+                  {(selectedBooking.status === 'COMPLETED' ||
+                    selectedBooking.status === 'CANCELLED' ||
+                    selectedBooking.status === 'REJECTED') && (
                     <TouchableOpacity
                       style={styles.rentAgainModalBtn}
                       onPress={() => handleRentAgain(selectedBooking)}
@@ -1297,7 +1332,7 @@ export default function MyBookingsScreen({
         visible={isCancelModalVisible}
         transparent={true}
         animationType="fade"
-        onRequestClose={() => setIsCancelModalVisible(false)}
+        onRequestClose={() => !cancelling && setIsCancelModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
           <View style={styles.cancelConfirmContainer}>
@@ -1311,31 +1346,41 @@ export default function MyBookingsScreen({
             </Text>
 
             <Text style={styles.reasonLabel}>Please specify a reason:</Text>
-            {['Change of plans', 'Found alternative rental', 'Timetable / Exam conflict', 'Other'].map(
-              (reason) => (
-                <TouchableOpacity
-                  key={reason}
+            {CANCEL_REASONS.map((reason) => (
+              <TouchableOpacity
+                key={reason}
+                style={[
+                  styles.reasonOption,
+                  cancelReason === reason && styles.reasonOptionSelected,
+                ]}
+                onPress={() => setCancelReason(reason)}
+              >
+                <Ionicons
+                  name={cancelReason === reason ? 'radio-button-on' : 'radio-button-off'}
+                  size={16}
+                  color={cancelReason === reason ? COLORS.primary : COLORS.textMuted}
+                />
+                <Text
                   style={[
-                    styles.reasonOption,
-                    cancelReason === reason && styles.reasonOptionSelected,
+                    styles.reasonOptionText,
+                    cancelReason === reason && styles.reasonOptionTextSelected,
                   ]}
-                  onPress={() => setCancelReason(reason)}
                 >
-                  <Ionicons
-                    name={cancelReason === reason ? 'radio-button-on' : 'radio-button-off'}
-                    size={16}
-                    color={cancelReason === reason ? COLORS.primary : COLORS.textMuted}
-                  />
-                  <Text
-                    style={[
-                      styles.reasonOptionText,
-                      cancelReason === reason && styles.reasonOptionTextSelected,
-                    ]}
-                  >
-                    {reason}
-                  </Text>
-                </TouchableOpacity>
-              )
+                  {reason}
+                </Text>
+              </TouchableOpacity>
+            ))}
+
+            {cancelReason === 'Other' && (
+              <TextInput
+                style={styles.customReasonInput}
+                placeholder="Enter cancellation reason..."
+                placeholderTextColor={COLORS.textMuted}
+                value={customCancelNote}
+                onChangeText={setCustomCancelNote}
+                multiline
+                maxLength={200}
+              />
             )}
 
             <View style={styles.cancelModalActions}>
@@ -1362,6 +1407,14 @@ export default function MyBookingsScreen({
           </View>
         </View>
       </Modal>
+
+      {/* 9. RENT AGAIN MODAL */}
+      <BookRentalModal
+        visible={!!rebookRental}
+        onClose={() => setRebookRental(null)}
+        rental={rebookRental}
+        onBookingSuccess={() => loadMyBookings({ refresh: true })}
+      />
     </SafeAreaView>
   );
 }
@@ -1523,6 +1576,46 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
 
+  // Error Banner & Loader
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.dangerBg,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.dangerBorder,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  errorBannerText: {
+    flex: 1,
+    fontSize: 12,
+    color: COLORS.danger,
+    fontWeight: '500',
+  },
+  retryBtn: {
+    backgroundColor: COLORS.danger,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    marginLeft: 8,
+  },
+  retryBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  centeredLoader: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  loaderText: {
+    marginTop: 12,
+    fontSize: 13,
+    color: COLORS.textSecondary,
+  },
+
   // 5. Main List & Cards
   mainContainer: {
     flex: 1,
@@ -1644,6 +1737,21 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '600',
     color: COLORS.primary,
+  },
+  reasonBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    gap: 6,
+  },
+  reasonBannerText: {
+    flex: 1,
+    fontSize: 12,
+    color: COLORS.textSecondary,
   },
   cardFooter: {
     flexDirection: 'row',
@@ -1784,43 +1892,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
 
-  // 6. Bottom Navigation
-  bottomNavContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#FFFFFF',
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-    paddingTop: 8,
-    paddingBottom: 6,
-    paddingHorizontal: 12,
-  },
-  navItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  activeNavPill: {
-    backgroundColor: '#E0E7FF',
-    paddingHorizontal: 16,
-    paddingVertical: 4,
-    borderRadius: 16,
-  },
-  inactiveNavPill: {
-    paddingHorizontal: 16,
-    paddingVertical: 4,
-    backgroundColor: 'transparent',
-  },
-  navText: {
-    fontSize: 11,
-    color: COLORS.textSecondary,
-    marginTop: 2,
-    fontWeight: '500',
-  },
-  navTextActive: {
-    color: COLORS.primary,
-    fontWeight: '700',
-  },
-
   // 7. Modal Styles
   modalOverlay: {
     flex: 1,
@@ -1881,6 +1952,11 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: COLORS.textSecondary,
     marginTop: 1,
+  },
+  modalStatusReason: {
+    fontSize: 12,
+    color: COLORS.text,
+    marginTop: 4,
   },
   modalItemCard: {
     flexDirection: 'row',
@@ -2165,6 +2241,18 @@ const styles = StyleSheet.create({
   reasonOptionTextSelected: {
     color: COLORS.primary,
     fontWeight: '600',
+  },
+  customReasonInput: {
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 13,
+    color: COLORS.text,
+    backgroundColor: COLORS.background,
+    minHeight: 68,
+    textAlignVertical: 'top',
+    marginTop: 4,
   },
   cancelModalActions: {
     flexDirection: 'row',
