@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { Image } from 'expo-image';
+import { Ionicons } from '@expo/vector-icons';
 import { getAvailableAssetCount, getTotalAssetCount } from '../utils/rentalAssets';
 
 // Backend sends Prisma RentalPeriod enum values (HOURLY, DAILY, WEEKLY, MONTHLY)
@@ -53,12 +54,12 @@ export function getValidImageUrl(url) {
 }
 
 /**
- * Format a rental price like "Rs. 1,500 / day"
+ * Split a rental price into its amount and period, e.g. { amount: 'LKR 1,500', period: 'day' }
  * @param {number|string} price
  * @param {string} period - RentalPeriod enum value (e.g. 'DAILY') or a plain label (e.g. 'day')
- * @returns {string|null} null when the price is missing or invalid
+ * @returns {{ amount: string, period: string }|null} null when the price is missing or invalid; period is '' when unknown
  */
-export function formatRentalPrice(price, period) {
+export function getRentalPriceParts(price, period) {
   const amount = Number(price);
 
   if (price === null || price === undefined || price === '' || !Number.isFinite(amount) || amount < 0) {
@@ -72,7 +73,23 @@ export function formatRentalPrice(price, period) {
   const periodKey = typeof period === 'string' ? period.trim() : '';
   const periodLabel = PERIOD_LABELS[periodKey.toUpperCase()] || periodKey.toLowerCase();
 
-  return periodLabel ? `Rs. ${formatted} / ${periodLabel}` : `Rs. ${formatted}`;
+  return { amount: `LKR ${formatted}`, period: periodLabel };
+}
+
+/**
+ * Format a rental price like "LKR 1,500 / day"
+ * @param {number|string} price
+ * @param {string} period - RentalPeriod enum value (e.g. 'DAILY') or a plain label (e.g. 'day')
+ * @returns {string|null} null when the price is missing or invalid
+ */
+export function formatRentalPrice(price, period) {
+  const parts = getRentalPriceParts(price, period);
+
+  if (!parts) {
+    return null;
+  }
+
+  return parts.period ? `${parts.amount} / ${parts.period}` : parts.amount;
 }
 
 // Available and total physical assets from the rental's own asset records (counted by rentalAssets),
@@ -89,6 +106,7 @@ function getAssetAvailability(assets) {
 function RentalCard({ item, onPress }) {
   const title = (typeof item?.title === 'string' ? item.title.trim() : '') || 'Untitled rental';
   const price = formatRentalPrice(item?.rentalPrice, item?.rentalPeriod);
+  const priceParts = getRentalPriceParts(item?.rentalPrice, item?.rentalPeriod);
 
   // vehicle is null for equipment rentals, so every read is optional
   const vehicleType = formatVehicleType(item?.vehicle?.vehicleType);
@@ -98,7 +116,9 @@ function RentalCard({ item, onPress }) {
   // Hidden until the backend returns asset records for the rental
   const assetAvailability = getAssetAvailability(item?.assets);
   const availabilityText = assetAvailability
-    ? `${assetAvailability.available} of ${assetAvailability.total} available`
+    ? assetAvailability.available === 0
+      ? 'None available'
+      : `${assetAvailability.available} of ${assetAvailability.total} available`
     : null;
 
   const imageUrl = getValidImageUrl(item?.primaryImageUrl);
@@ -134,34 +154,34 @@ function RentalCard({ item, onPress }) {
         <Text style={styles.title} numberOfLines={2}>
           {title}
         </Text>
+        {vehicleType ? <Text style={styles.category}>{vehicleType}</Text> : null}
 
-        {price ? (
-          <Text style={styles.price}>{price}</Text>
+        {priceParts ? (
+          <View style={styles.pricePill}>
+            <Text style={styles.priceText}>
+              {priceParts.period ? `${priceParts.amount}/${priceParts.period}` : priceParts.amount}
+            </Text>
+          </View>
         ) : (
           <Text style={styles.priceUnavailable}>Price not available</Text>
         )}
 
+        {/* Hidden until the backend returns asset records, so availability is never made up */}
         {availabilityText ? (
-          <View style={[styles.availabilityBadge, assetAvailability.available === 0 && styles.availabilityBadgeNone]}>
+          <View style={styles.infoRow}>
+            <View style={[styles.statusDot, assetAvailability.available === 0 && styles.statusDotNone]} />
             <Text style={[styles.availabilityText, assetAvailability.available === 0 && styles.availabilityTextNone]}>
               {availabilityText}
             </Text>
           </View>
         ) : null}
 
-        {vehicleType || pickupLocation ? (
-          <View style={styles.vehicleRow}>
-            {vehicleType ? (
-              <View style={styles.vehicleTypeBadge}>
-                <Text style={styles.vehicleTypeText}>{vehicleType}</Text>
-              </View>
-            ) : null}
-
-            {pickupLocation ? (
-              <Text style={styles.pickupLocation} numberOfLines={1}>
-                Pickup: {pickupLocation}
-              </Text>
-            ) : null}
+        {pickupLocation ? (
+          <View style={styles.infoRow}>
+            <Ionicons name="location-sharp" size={14} color="#64748B" style={styles.infoIcon} />
+            <Text style={styles.pickupLocation} numberOfLines={1}>
+              {pickupLocation}
+            </Text>
           </View>
         ) : null}
       </View>
@@ -191,20 +211,26 @@ export default React.memo(RentalCard);
 const styles = StyleSheet.create({
   card: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 16,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: '#E2E8F0',
     marginHorizontal: 16,
-    marginBottom: 12,
+    marginBottom: 16,
     // Clips the image to the card's rounded corners
     overflow: 'hidden',
+    // Soft shadow from the design (iOS / Android)
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
   },
   cardPressed: {
     opacity: 0.85,
   },
   image: {
     width: '100%',
-    height: 160,
+    height: 190,
     // Shown while the image loads, then the image fades in over it (same colour as the no-image placeholder)
     backgroundColor: '#F1F5F9',
   },
@@ -219,8 +245,9 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
   },
   content: {
-    paddingVertical: 14,
-    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 14,
+    paddingHorizontal: 14,
   },
   title: {
     fontSize: 16,
@@ -228,54 +255,57 @@ const styles = StyleSheet.create({
     color: '#0F172A',
     lineHeight: 22,
   },
-  price: {
-    marginTop: 6,
-    fontSize: 15,
+  category: {
+    marginTop: 2,
+    fontSize: 12,
+    color: '#64748B',
+  },
+  // Green price tag from the design
+  pricePill: {
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    backgroundColor: '#10B981',
+    borderRadius: 4,
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+  },
+  priceText: {
+    fontSize: 14,
     fontWeight: '700',
-    color: '#2563EB',
+    color: '#052E16',
   },
   priceUnavailable: {
-    marginTop: 6,
+    marginTop: 8,
     fontSize: 14,
     fontWeight: '500',
     color: '#64748B',
   },
-  // Same green as "Available" in RentalAssetSummary; grey when nothing is available
-  availabilityBadge: {
-    alignSelf: 'flex-start',
+  infoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     marginTop: 8,
-    backgroundColor: '#F0FDF4',
-    borderRadius: 6,
-    paddingVertical: 3,
-    paddingHorizontal: 8,
   },
-  availabilityBadgeNone: {
-    backgroundColor: '#F1F5F9',
+  infoIcon: {
+    marginRight: 4,
+  },
+  // Same green as "Available" in RentalAssetSummary; grey when nothing is available
+  statusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    marginRight: 6,
+    backgroundColor: '#16A34A',
+  },
+  statusDotNone: {
+    backgroundColor: '#94A3B8',
   },
   availabilityText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#16A34A',
+    fontSize: 13,
+    fontWeight: '500',
+    color: '#334155',
   },
   availabilityTextNone: {
     color: '#64748B',
-  },
-  vehicleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 10,
-  },
-  vehicleTypeBadge: {
-    backgroundColor: '#EFF6FF',
-    borderRadius: 6,
-    paddingVertical: 3,
-    paddingHorizontal: 8,
-    marginRight: 8,
-  },
-  vehicleTypeText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#2563EB',
   },
   pickupLocation: {
     flex: 1,
