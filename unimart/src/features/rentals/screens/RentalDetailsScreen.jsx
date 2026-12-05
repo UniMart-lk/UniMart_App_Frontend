@@ -8,10 +8,11 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import { Ionicons } from '@expo/vector-icons';
 import { getLoadedRental, parseRentalId } from '../services/rentalService';
-import { formatRentalPrice, formatVehicleType, getValidImageUrl } from '../components/RentalCard';
+import { formatRentalPrice, formatVehicleType, getRentalPriceParts, getValidImageUrl } from '../components/RentalCard';
 import RentalPickupMap from '../components/RentalPickupMap';
 import RentalAssetSummary from '../components/RentalAssetSummary';
 import { getRentalDirectionsUrl } from '../utils/rentalDirections';
+import { getAvailableAssetCount, getTotalAssetCount } from '../utils/rentalAssets';
 
 const IMAGE_HEIGHT = 320;
 
@@ -68,6 +69,8 @@ export default function RentalDetailsScreen() {
   // True while a directions link is being opened, so rapid taps do not open Maps several times.
   // A ref, not state: it changes synchronously and needs no re-render or loading UI.
   const isOpeningDirections = useRef(false);
+  // The note under the pickup map can be closed for as long as this screen is open
+  const [showLocationNote, setShowLocationNote] = useState(true);
 
   const handleGoBack = () => {
     if (router.canGoBack()) {
@@ -108,6 +111,7 @@ export default function RentalDetailsScreen() {
 
   const title = toText(rental.title) || 'Untitled rental';
   const price = formatRentalPrice(rental.rentalPrice, rental.rentalPeriod);
+  const priceParts = getRentalPriceParts(rental.rentalPrice, rental.rentalPeriod);
   const condition = toText(rental.condition);
   // vehicle is null for equipment rentals, so every read is optional
   const vehicleType = formatVehicleType(rental.vehicle?.vehicleType);
@@ -136,6 +140,16 @@ export default function RentalDetailsScreen() {
 
   const imageUrl = getValidImageUrl(rental.primaryImageUrl);
   const showImage = imageUrl !== null && failedImageUrl !== imageUrl;
+
+  // Shown only when the rental has asset records, so availability is never made up
+  const totalAssets = Array.isArray(rental.assets) ? getTotalAssetCount(rental.assets) : 0;
+  const availableAssets = totalAssets > 0 ? getAvailableAssetCount(rental.assets) : 0;
+
+  // Highlight tiles under the price; only values the rental actually has
+  const highlights = [
+    { key: 'condition', label: 'Condition', value: condition, icon: 'checkmark-circle' },
+    { key: 'type', label: 'Type', value: vehicleType, icon: 'car-sport' },
+  ].filter((item) => item.value);
 
   const details = [
     { label: 'Vehicle Type', value: vehicleType },
@@ -188,32 +202,51 @@ export default function RentalDetailsScreen() {
         {/* 2. RENTAL DETAILS */}
         <View style={styles.detailsContainer}>
           <Text style={styles.title}>{title}</Text>
-          {price ? (
-            <Text style={styles.price}>{price}</Text>
+          {vehicleType ? <Text style={styles.category}>{vehicleType}</Text> : null}
+
+          {priceParts ? (
+            <View style={styles.priceRow} accessible accessibilityLabel={price}>
+              <View style={styles.pricePill}>
+                <Text style={styles.priceText}>{priceParts.amount}</Text>
+              </View>
+              {priceParts.period ? <Text style={styles.pricePeriod}>/ {priceParts.period}</Text> : null}
+            </View>
           ) : (
             <Text style={styles.priceUnavailable}>Price not available</Text>
           )}
 
-          {vehicleType || condition ? (
-            <View style={styles.badgeRow}>
-              {vehicleType ? (
-                <View style={styles.vehicleTypeBadge}>
-                  <Ionicons name="car-outline" size={14} color="#2563EB" style={styles.badgeIcon} />
-                  <Text style={styles.vehicleTypeText}>{vehicleType}</Text>
-                </View>
-              ) : null}
-              {condition ? (
-                <View style={styles.conditionBadge}>
-                  <Text style={styles.conditionText}>{condition}</Text>
-                </View>
-              ) : null}
+          {totalAssets > 0 ? (
+            <View style={styles.availabilityRow}>
+              <View style={[styles.statusDot, availableAssets === 0 && styles.statusDotNone]} />
+              <Text style={styles.availabilityText}>
+                {availableAssets === 0 ? 'None available' : `${availableAssets} of ${totalAssets} available`}
+              </Text>
             </View>
+          ) : null}
+
+          {highlights.length > 0 ? (
+            <>
+              <View style={styles.divider} />
+              <View style={styles.highlightRow}>
+                {highlights.map((item) => (
+                  <View key={item.key} style={styles.highlight} accessible accessibilityLabel={`${item.label}: ${item.value}`}>
+                    <View style={styles.highlightIcon}>
+                      <Ionicons name={item.icon} size={20} color="#10B981" />
+                    </View>
+                    <Text style={styles.highlightLabel}>{item.label}</Text>
+                    <Text style={styles.highlightValue} numberOfLines={1}>
+                      {item.value}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </>
           ) : null}
 
           <View style={styles.divider} />
 
-          {/* Details */}
-          <Text style={styles.sectionTitle}>Details</Text>
+          {/* Specifications */}
+          <Text style={styles.sectionTitle}>Specifications</Text>
           <View style={styles.detailsTable}>
             {details.map((item, index) => (
               <View key={item.label}>
@@ -239,35 +272,50 @@ export default function RentalDetailsScreen() {
 
           {/* Pickup location */}
           <Text style={styles.sectionTitle}>Pickup Location</Text>
+          {/* Equipment rentals have vehicle: null, so the map shows its "unavailable" message */}
+          <RentalPickupMap
+            latitude={rental.vehicle?.latitude}
+            longitude={rental.vehicle?.longitude}
+            locationName={pickupLocation}
+          />
           <View style={styles.locationRow}>
-            <View style={styles.locationIconWrap}>
-              <Ionicons name="location-sharp" size={20} color="#2563EB" />
-            </View>
+            <Ionicons name="location-sharp" size={18} color="#64748B" style={styles.locationIcon} />
             {pickupLocation ? (
               <Text style={styles.locationText}>{pickupLocation}</Text>
             ) : (
               <Text style={styles.locationMissing}>Pickup location not provided</Text>
             )}
           </View>
-          {/* Equipment rentals have vehicle: null, so the map shows its "unavailable" message */}
-          <RentalPickupMap
-            latitude={rental.vehicle?.latitude}
-            longitude={rental.vehicle?.longitude}
-            locationName={pickupLocation}
-            style={styles.pickupMap}
-          />
+          {/* On its own line under the location name, so it never pushes past the screen edge */}
           {directionsUrl ? (
             <TouchableOpacity
-              style={styles.directionsButton}
+              style={styles.directionsLink}
               onPress={handleGetDirections}
-              activeOpacity={0.85}
+              activeOpacity={0.7}
+              hitSlop={8}
               accessibilityRole="button"
               accessibilityLabel={pickupLocation ? `Get directions to ${pickupLocation}` : 'Get directions to the pickup location'}
               accessibilityHint="Opens directions in Google Maps"
             >
-              <Ionicons name="navigate" size={18} color="#FFFFFF" style={styles.directionsIcon} />
-              <Text style={styles.directionsButtonText}>Get Directions</Text>
+              <Ionicons name="navigate" size={14} color="#2563EB" style={styles.directionsIcon} />
+              <Text style={styles.directionsLinkText}>Get Directions</Text>
             </TouchableOpacity>
+          ) : null}
+          {showLocationNote ? (
+            <View style={styles.locationNote}>
+              <Ionicons name="information-circle" size={18} color="#2563EB" style={styles.locationNoteIcon} />
+              <Text style={styles.locationNoteText}>
+                This is the provider-specified location. Real-time GPS tracking is not available.
+              </Text>
+              <TouchableOpacity
+                onPress={() => setShowLocationNote(false)}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss location note"
+              >
+                <Ionicons name="close" size={18} color="#64748B" />
+              </TouchableOpacity>
+            </View>
           ) : null}
         </View>
       </ScrollView>
@@ -337,54 +385,87 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: 'bold',
     color: '#0F172A',
-    marginBottom: 8,
   },
-  price: {
+  category: {
+    marginTop: 2,
+    fontSize: 12,
+    color: '#64748B',
+  },
+  priceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 10,
+  },
+  // Green price tag from the design
+  pricePill: {
+    backgroundColor: '#10B981',
+    borderRadius: 4,
+    paddingVertical: 2,
+    paddingHorizontal: 8,
+  },
+  priceText: {
     fontSize: 24,
     fontWeight: '800',
-    color: '#2563EB',
-    marginBottom: 16,
+    color: '#052E16',
+  },
+  pricePeriod: {
+    marginLeft: 8,
+    fontSize: 15,
+    color: '#64748B',
   },
   priceUnavailable: {
+    marginTop: 10,
     fontSize: 16,
     fontWeight: '600',
     color: '#64748B',
-    marginBottom: 16,
   },
-  badgeRow: {
+  availabilityRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 10,
+    marginTop: 10,
   },
-  vehicleTypeBadge: {
+  // Same green as "Available" in RentalAssetSummary; grey when nothing is available
+  statusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    marginRight: 6,
+    backgroundColor: '#16A34A',
+  },
+  statusDotNone: {
+    backgroundColor: '#94A3B8',
+  },
+  availabilityText: {
+    fontSize: 14,
+    color: '#334155',
+  },
+  highlightRow: {
     flexDirection: 'row',
+    justifyContent: 'space-around',
+  },
+  highlight: {
+    flex: 1,
     alignItems: 'center',
-    backgroundColor: '#EFF6FF',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
+    paddingHorizontal: 4,
   },
-  badgeIcon: {
-    marginRight: 4,
+  highlightIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#D1FAE5',
   },
-  vehicleTypeText: {
+  highlightLabel: {
+    marginTop: 6,
     fontSize: 12,
-    color: '#2563EB',
+    color: '#64748B',
+  },
+  highlightValue: {
+    marginTop: 2,
+    fontSize: 14,
     fontWeight: '600',
-  },
-  conditionBadge: {
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-  },
-  conditionText: {
-    fontSize: 12,
-    color: '#475569',
-    fontWeight: '500',
+    color: '#0F172A',
   },
   divider: {
     height: 1,
@@ -439,20 +520,15 @@ const styles = StyleSheet.create({
   locationRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    marginTop: 12,
   },
-  locationIconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#EFF6FF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
+  locationIcon: {
+    marginRight: 6,
   },
   locationText: {
     flex: 1,
-    fontSize: 16,
-    fontWeight: '600',
+    fontSize: 15,
+    fontWeight: '500',
     color: '#0F172A',
   },
   locationMissing: {
@@ -460,26 +536,44 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: '#64748B',
   },
-  pickupMap: {
-    marginTop: 12,
-  },
-  directionsButton: {
+  // Lined up with the location name above (icon 18 + gap 6); shrinks and wraps instead of overflowing
+  directionsLink: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 48,
-    marginTop: 12,
-    paddingHorizontal: 20,
-    borderRadius: 12,
-    backgroundColor: '#2563EB',
+    alignSelf: 'flex-start',
+    flexShrink: 1,
+    maxWidth: '100%',
+    minHeight: 44,
+    marginLeft: 24,
   },
   directionsIcon: {
+    marginRight: 4,
+  },
+  directionsLinkText: {
+    flexShrink: 1,
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#2563EB',
+  },
+  locationNote: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginTop: 8,
+    padding: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    backgroundColor: '#EFF6FF',
+  },
+  locationNoteIcon: {
     marginRight: 8,
   },
-  directionsButtonText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#FFFFFF',
+  locationNoteText: {
+    flex: 1,
+    marginRight: 8,
+    fontSize: 13,
+    lineHeight: 18,
+    color: '#1E3A8A',
   },
 
   // --- ERROR STATE STYLES ---

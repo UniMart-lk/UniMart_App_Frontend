@@ -3,12 +3,16 @@ import { View, Text, StyleSheet, FlatList, ActivityIndicator, Pressable } from '
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { getRentalFeed } from '../services/rentalService';
 import RentalCard from '../components/RentalCard';
 import RentalMap from '../components/RentalMap';
 
 // Defined outside the component so FlatList receives the same function on every render
 const keyExtractor = (item) => String(item.id);
+
+// Floating button size (56) plus its margin (24) and a small gap
+const FAB_CLEARANCE = 88;
 
 // Rentals from `page` that are not already in `existing` (or earlier in `page`), keeping the first copy.
 // Compared by list key, so 5 and '5' are the same rental; duplicate keys would break FlatList rendering.
@@ -23,11 +27,6 @@ function withoutDuplicates(page, existing = []) {
     return true;
   });
 }
-
-const VIEW_OPTIONS = [
-  { value: 'list', label: 'List View' },
-  { value: 'map', label: 'Map View' },
-];
 
 export default function RentalFeedScreen() {
   const insets = useSafeAreaInsets();
@@ -267,7 +266,8 @@ export default function RentalFeedScreen() {
           renderItem={renderItem}
           contentContainerStyle={[
             styles.listContent,
-            { paddingBottom: Math.max(insets.bottom, 16) },
+            // Room below the last card for the floating map button
+            { paddingBottom: Math.max(insets.bottom, 16) + FAB_CLEARANCE },
             rentals.length === 0 && styles.listContentEmpty,
           ]}
           ListEmptyComponent={<Text style={styles.statusText}>No rentals available</Text>}
@@ -320,33 +320,37 @@ export default function RentalFeedScreen() {
       <StatusBar style="dark" />
 
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Rentals</Text>
-        <Text style={styles.headerSubtitle}>Vehicles and equipment near your university</Text>
-
-        <View style={styles.viewToggle}>
-          {VIEW_OPTIONS.map((option) => {
-            const selected = viewMode === option.value;
-            return (
-              <Pressable
-                key={option.value}
-                style={({ pressed }) => [
-                  styles.viewToggleButton,
-                  selected && styles.viewToggleButtonSelected,
-                  pressed && !selected && styles.viewToggleButtonPressed,
-                ]}
-                onPress={() => selectView(option.value)}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
-                accessibilityLabel={`Show ${option.label}`}
-              >
-                <Text style={[styles.viewToggleText, selected && styles.viewToggleTextSelected]}>{option.label}</Text>
-              </Pressable>
-            );
-          })}
+        {/* Keeps the title centred between equal-width sides */}
+        <View style={styles.headerSide} />
+        <Text style={styles.headerTitle} accessibilityRole="header">
+          Rentals
+        </Text>
+        <View style={[styles.headerSide, styles.headerSideRight]}>
+          <Pressable
+            style={({ pressed }) => [styles.headerIconButton, pressed && styles.headerIconButtonPressed]}
+            onPress={() => selectView(isMapView ? 'list' : 'map')}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={isMapView ? 'Show List View' : 'Show Map View'}
+          >
+            <Ionicons name={isMapView ? 'list' : 'map'} size={22} color="#0F172A" />
+          </Pressable>
         </View>
       </View>
 
       {content}
+
+      {/* Floating view switch from the design; only once rentals have loaded, like the views it switches */}
+      {!loading && !error ? (
+        <Pressable
+          style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
+          onPress={() => selectView(isMapView ? 'list' : 'map')}
+          accessibilityRole="button"
+          accessibilityLabel={isMapView ? 'Show List View' : 'Show Map View'}
+        >
+          <Ionicons name={isMapView ? 'list' : 'map'} size={24} color="#FFFFFF" />
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -357,47 +361,56 @@ const styles = StyleSheet.create({
     backgroundColor: '#F8FAFC',
   },
   header: {
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 12,
+    paddingVertical: 14,
+    marginBottom: 12,
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
+  headerSide: {
+    width: 40,
+  },
+  headerSideRight: {
+    alignItems: 'flex-end',
   },
   headerTitle: {
-    fontSize: 22,
+    flex: 1,
+    textAlign: 'center',
+    fontSize: 18,
     fontWeight: '700',
     color: '#0F172A',
   },
-  headerSubtitle: {
-    marginTop: 2,
-    fontSize: 14,
-    fontWeight: '500',
-    color: '#64748B',
-  },
-  viewToggle: {
-    flexDirection: 'row',
-    marginTop: 12,
-    padding: 4,
-    borderRadius: 12,
-    backgroundColor: '#E2E8F0',
-  },
-  viewToggleButton: {
-    flex: 1,
+  headerIconButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
-    paddingVertical: 8,
-    borderRadius: 8,
+    justifyContent: 'center',
   },
-  viewToggleButtonSelected: {
-    backgroundColor: '#FFFFFF',
+  headerIconButtonPressed: {
+    backgroundColor: '#F1F5F9',
   },
-  viewToggleButtonPressed: {
-    opacity: 0.7,
+  fab: {
+    position: 'absolute',
+    right: 20,
+    bottom: 24,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#2563EB',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
   },
-  viewToggleText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#64748B',
-  },
-  viewToggleTextSelected: {
-    color: '#2563EB',
+  fabPressed: {
+    opacity: 0.85,
   },
   map: {
     marginHorizontal: 16,
