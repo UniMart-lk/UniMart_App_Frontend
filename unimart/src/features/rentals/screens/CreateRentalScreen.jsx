@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -9,6 +9,7 @@ import {
   Alert,
   Platform,
   KeyboardAvoidingView,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -18,7 +19,15 @@ import { useRentalDraft } from '../context/RentalDraftContext';
 import { formatVehicleType } from '../components/RentalCard';
 import { formatCoordinate, toPickerCoordinate } from '../components/LocationPickerMap';
 import AssetListEditor from '../components/AssetListEditor';
-import { isDuplicateAssetIdentifier, validateAssetIdentifier, validateAssetNotes } from '../utils/rentalAssets';
+import { findAssetListProblem, toAssetRequestList } from '../utils/rentalAssets';
+import {
+  createRental,
+  getCurrentProviderId,
+  getRentalById,
+  getRentalCategories,
+  getRentalErrorMessage,
+  updateRental,
+} from '../services/rentalService';
 
 // Backend VehicleType enum values
 const VEHICLE_TYPES = ['MOTORCYCLE', 'CAR', 'THREE_WHEELER', 'BICYCLE'];
@@ -65,43 +74,45 @@ function OptionChips({ options, selected, onSelect, accessibilityLabel }) {
 const VEHICLE_TYPE_OPTIONS = VEHICLE_TYPES.map((value) => ({ value, label: formatVehicleType(value) }));
 const CONDITION_OPTIONS = CONDITIONS.map((value) => ({ value, label: value }));
 
-/**
- * First problem with the draft's assets, numbered like the asset cards (e.g. "Asset 2: ...")
- * @param {object[]} assets - draft assets { key, assetIdentifier, notes }
- * @returns {string|null} null when there is at least one asset and every asset is valid
- */
-function findAssetProblem(assets) {
-  if (!Array.isArray(assets) || assets.length === 0) {
-    return 'Please add at least one physical asset.';
-  }
+// Category chosen for a new listing when the provider has not picked one (the seeded rental category for vehicles)
+const DEFAULT_CATEGORY_SLUG = 'vehicles';
 
-  for (let index = 0; index < assets.length; index++) {
-    const asset = assets[index];
-    const identifier = validateAssetIdentifier(asset.assetIdentifier);
-    if (!identifier.isValid) {
-      return `Asset ${index + 1}: ${identifier.error}`;
-    }
-    const otherIdentifiers = assets.filter((other) => other.key !== asset.key).map((other) => other.assetIdentifier);
-    if (isDuplicateAssetIdentifier(asset.assetIdentifier, otherIdentifiers)) {
-      return `Asset ${index + 1}: Another asset already uses this identifier.`;
-    }
-    const notes = validateAssetNotes(asset.notes);
-    if (!notes.isValid) {
-      return `Asset ${index + 1}: ${notes.error}`;
-    }
-  }
+// Draft text for a value that may be missing
+const asText = (value) => (typeof value === 'string' ? value : '');
 
-  return null;
+// Draft values for an existing listing (GET /api/rentals/:id shape)
+function draftFromRental(rental) {
+  const details = rental.vehicle ?? rental.equipment ?? null;
+  const price = Number(rental.rentalPrice);
+  return {
+    title: asText(rental.title),
+    description: asText(rental.description),
+    condition: asText(rental.condition),
+    rentalPrice: Number.isFinite(price) && price > 0 ? String(price) : '',
+    rentalPeriod: rental.rentalPeriod || 'DAILY',
+    categoryId: Number.isInteger(rental.category?.id) ? rental.category.id : null,
+    vehicleType: asText(rental.vehicle?.vehicleType),
+    makeModel: asText(rental.vehicle?.makeModel),
+    specifications: asText(details?.specifications),
+    pickupLocation: null,
+    assets: [],
+  };
 }
 
 /**
- * Form for a provider to list a rental vehicle
+ * Form for a provider to list a rental vehicle, or (mode "edit") to change an existing listing's information
  * Values live in RentalDraftContext, so they are kept while the pickup location screen is open.
- * Nothing is sent to the backend yet.
+ * Create: POST /api/rentals with the listing, its pickup location and its physical assets.
+ * Edit: PATCH /api/rentals/:id with only the changed listing fields; the pickup location and assets have their own
+ * screens (PATCH /api/rentals/:id/location, /api/rentals/:id/assets), so they are not shown here.
+ * @param {object} props
+ * @param {'create'|'edit'} [props.mode='create']
+ * @param {number|null} [props.rentalId] - the listing to edit (edit mode)
  */
-export default function CreateRentalScreen() {
+export default function CreateRentalScreen({ mode = 'create', rentalId = null }) {
   const router = useRouter();
   const { draft, updateDraft, resetDraft } = useRentalDraft();
+  const isEdit = mode === 'edit';
 
   // The draft belongs to this visit to the form: leaving the form starts the next listing empty
   useEffect(() => resetDraft, [resetDraft]);
@@ -109,11 +120,139 @@ export default function CreateRentalScreen() {
   // After a publish attempt with asset problems, every asset card shows its errors (even ones not visited yet)
   const [showAssetErrors, setShowAssetErrors] = useState(false);
 
+  // True while the listing is being sent; the ref blocks a second tap before React re-renders
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+
+  // Rental categories from the backend (the listing must use one)
+  const [categories, setCategories] = useState([]);
+  const [categoriesLoading, setCategoriesLoading] = useState(true);
+  const [categoriesError, setCategoriesError] = useState(null);
+  // Latest draft for callbacks that run after a request finishes (updated after each render, never read while rendering)
+  const draftRef = useRef(draft);
+  useEffect(() => {
+    draftRef.current = draft;
+  });
+
+  // Edit mode: the listing as loaded, the values it started with (to send only changes) and the load state
+  const [editRental, setEditRental] = useState(null);
+  const [editLoading, setEditLoading] = useState(isEdit && rentalId !== null);
+  const [editError, setEditError] = useState(
+    isEdit && rentalId === null ? 'This link does not point to a rental listing.' : null
+  );
+  const originalDraftRef = useRef(null);
+  // An existing description may be longer than the usual limit; it is never cut short
+  const [descriptionLimit, setDescriptionLimit] = useState(DESCRIPTION_MAX_LENGTH);
+  // Ignores a response that arrives after the screen is gone or a newer request started
+  const requestIdRef = useRef(0);
+
+  // Requests return { value } or { error } and never throw; the apply* callbacks then update the screen.
+  // Keeping them apart means the first load only changes state once a request has finished.
+  const requestCategories = useCallback(() => {
+    const requestId = ++requestIdRef.current;
+    return getRentalCategories().then(
+      (list) => ({ requestId, list }),
+      (error) => ({ requestId, error })
+    );
+  }, []);
+
+  const applyCategories = useCallback(
+    ({ requestId, list, error }) => {
+      // A newer request, or the form closing, makes this result outdated
+      if (requestId !== requestIdRef.current) return;
+      setCategoriesLoading(false);
+      if (error) {
+        setCategoriesError(getRentalErrorMessage(error, 'Could not load rental categories.'));
+        return;
+      }
+      setCategories(list);
+      setCategoriesError(null);
+      // A new listing starts in the vehicles category when it exists (this form lists vehicles)
+      if (!isEdit && draftRef.current.categoryId === null) {
+        const preferred = list.find((category) => category.slug === DEFAULT_CATEGORY_SLUG) ?? (list.length === 1 ? list[0] : null);
+        if (preferred) {
+          updateDraft({ categoryId: preferred.id });
+        }
+      }
+    },
+    [isEdit, updateDraft]
+  );
+
+  const retryCategories = () => {
+    setCategoriesLoading(true);
+    setCategoriesError(null);
+    requestCategories().then(applyCategories);
+  };
+
+  // Edit mode: the listing and the logged-in provider, to fill the form and check ownership
+  const requestListing = useCallback(
+    () =>
+      Promise.all([getRentalById(rentalId), getCurrentProviderId()]).then(
+        ([rental, providerId]) => ({ rental, providerId }),
+        (error) => ({ error })
+      ),
+    [rentalId]
+  );
+
+  const applyListing = useCallback(
+    ({ rental, providerId, error }) => {
+      setEditLoading(false);
+      if (error) {
+        setEditError(getRentalErrorMessage(error, 'Could not load this listing. Please try again.'));
+        return;
+      }
+      if (providerId === null || rental.provider?.id !== providerId) {
+        setEditError('You can only edit your own rental listings.');
+        return;
+      }
+      const values = draftFromRental(rental);
+      originalDraftRef.current = values;
+      updateDraft(values);
+      setDescriptionLimit(Math.max(DESCRIPTION_MAX_LENGTH, values.description.length));
+      setEditError(null);
+      setEditRental(rental);
+    },
+    [updateDraft]
+  );
+
+  const retryListing = () => {
+    setEditLoading(true);
+    setEditError(null);
+    requestListing().then(applyListing);
+  };
+
+  useEffect(() => {
+    let active = true;
+    requestCategories().then(applyCategories);
+    if (isEdit && rentalId !== null) {
+      requestListing().then((result) => {
+        if (active) applyListing(result);
+      });
+    }
+    return () => {
+      // Responses that arrive after the form closes are ignored
+      active = false;
+      requestIdRef.current += 1;
+    };
+  }, [applyCategories, applyListing, isEdit, rentalId, requestCategories, requestListing]);
+
+  // Vehicle fields apply to new listings (this form lists vehicles) and to existing VEHICLE listings
+  const itemType = isEdit ? editRental?.itemType : 'VEHICLE';
+  const showVehicleFields = itemType === 'VEHICLE';
+  const showSpecifications = itemType === 'VEHICLE' || itemType === 'EQUIPMENT';
+
   // Only a valid confirmed location counts as selected
   const pickupCoordinate = toPickerCoordinate(draft.pickupLocation?.latitude, draft.pickupLocation?.longitude);
   const pickupName =
     typeof draft.pickupLocation?.pickupLocationName === 'string' ? draft.pickupLocation.pickupLocationName.trim() : '';
   const hasPickupLocation = pickupCoordinate !== null && pickupName !== '';
+
+  // An existing listing may use a condition outside the usual three; keep it selectable
+  const conditionOptions =
+    draft.condition && !CONDITIONS.includes(draft.condition)
+      ? [...CONDITION_OPTIONS, { value: draft.condition, label: draft.condition }]
+      : CONDITION_OPTIONS;
+  const categoryOptions = categories.map((category) => ({ value: category.id, label: category.name }));
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -134,37 +273,89 @@ export default function CreateRentalScreen() {
     router.push('/rentalPickupLocation');
   };
 
-  const handlePublish = () => {
-    if (!draft.title.trim()) {
-      Alert.alert('Required Field', 'Please enter a Listing Title.');
-      return;
+  // First problem with the form, or null; shown in an alert before anything is sent
+  const findFormProblem = () => {
+    if (!draft.title.trim()) return ['Required Field', 'Please enter a Listing Title.'];
+    if (!draft.categoryId) {
+      return ['Required Field', categoriesError ? 'Rental categories could not be loaded. Tap Retry under Category.' : 'Please select a Category.'];
     }
-    if (!draft.vehicleType) {
-      Alert.alert('Required Field', 'Please select a Vehicle Type.');
-      return;
-    }
-    if (!draft.makeModel.trim()) {
-      Alert.alert('Required Field', 'Please enter the Make & Model.');
-      return;
-    }
-    if (!draft.description.trim()) {
-      Alert.alert('Required Field', 'Please provide a Description.');
-      return;
-    }
-    if (!draft.condition) {
-      Alert.alert('Required Field', 'Please select the Condition of your vehicle.');
-      return;
-    }
+    if (showVehicleFields && !draft.vehicleType) return ['Required Field', 'Please select a Vehicle Type.'];
+    if (showVehicleFields && !draft.makeModel.trim()) return ['Required Field', 'Please enter the Make & Model.'];
+    if (!draft.description.trim()) return ['Required Field', 'Please provide a Description.'];
+    if (!draft.condition) return ['Required Field', 'Please select the Condition of your vehicle.'];
     const price = Number(draft.rentalPrice);
     if (draft.rentalPrice === '' || !Number.isFinite(price) || price <= 0) {
-      Alert.alert('Invalid Price', 'Please enter a valid rental price in LKR.');
+      return ['Invalid Price', 'Please enter a valid rental price in LKR.'];
+    }
+    if (!isEdit && !hasPickupLocation) return ['Required Field', 'Please select the Pickup Location on the map.'];
+    return null;
+  };
+
+  // Every listing field of the form, in the shape the backend expects
+  const buildListingFields = () => ({
+    title: draft.title.trim(),
+    description: draft.description.trim(),
+    condition: draft.condition,
+    rentalPrice: Number(draft.rentalPrice),
+    rentalPeriod: draft.rentalPeriod,
+    categoryId: draft.categoryId,
+  });
+
+  // PATCH body with only what changed since the listing was loaded, or null when nothing changed
+  const buildChanges = () => {
+    const original = originalDraftRef.current;
+    const current = buildListingFields();
+    const before = {
+      title: original.title.trim(),
+      description: original.description.trim(),
+      condition: original.condition,
+      rentalPrice: Number(original.rentalPrice),
+      rentalPeriod: original.rentalPeriod,
+      categoryId: original.categoryId,
+    };
+    const changes = {};
+    Object.keys(current).forEach((field) => {
+      if (current[field] !== before[field]) changes[field] = current[field];
+    });
+
+    const details = {};
+    if (showVehicleFields) {
+      if (draft.vehicleType !== original.vehicleType) details.vehicleType = draft.vehicleType;
+      if (draft.makeModel.trim() !== original.makeModel.trim()) details.makeModel = draft.makeModel.trim();
+    }
+    if (showSpecifications && draft.specifications.trim() !== original.specifications.trim()) {
+      details.specifications = draft.specifications.trim() || null;
+    }
+    if (Object.keys(details).length > 0) {
+      changes[itemType === 'EQUIPMENT' ? 'equipment' : 'vehicle'] = details;
+    }
+
+    return Object.keys(changes).length > 0 ? changes : null;
+  };
+
+  const submit = async (send, onSuccess, failureTitle, fallback) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const result = await send();
+      onSuccess(result);
+    } catch (error) {
+      Alert.alert(failureTitle, getRentalErrorMessage(error, fallback));
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handlePublish = () => {
+    if (submittingRef.current) return;
+    const problem = findFormProblem();
+    if (problem) {
+      Alert.alert(problem[0], problem[1]);
       return;
     }
-    if (!hasPickupLocation) {
-      Alert.alert('Required Field', 'Please select the Pickup Location on the map.');
-      return;
-    }
-    const assetProblem = findAssetProblem(draft.assets);
+    const assetProblem = findAssetListProblem(draft.assets);
     if (assetProblem) {
       const hasAssets = draft.assets.length > 0;
       // With no assets there is no card to highlight; turning errors on would flag the next card before it is typed in
@@ -176,11 +367,7 @@ export default function CreateRentalScreen() {
     }
 
     const listing = {
-      title: draft.title.trim(),
-      description: draft.description.trim(),
-      condition: draft.condition,
-      rentalPrice: price,
-      rentalPeriod: draft.rentalPeriod,
+      ...buildListingFields(),
       itemType: 'VEHICLE',
       vehicle: {
         vehicleType: draft.vehicleType,
@@ -190,39 +377,107 @@ export default function CreateRentalScreen() {
         latitude: pickupCoordinate.latitude,
         longitude: pickupCoordinate.longitude,
       },
-      // Backend RentalAsset fields; trimmed here for submission only (the inputs keep what was typed).
-      // No status (the backend defaults new assets to AVAILABLE) and no temporary key.
-      assets: draft.assets.map((asset) => ({
-        assetIdentifier: validateAssetIdentifier(asset.assetIdentifier).value,
-        notes: validateAssetNotes(asset.notes).value,
-      })),
+      // Backend RentalAsset fields; trimmed for submission only (the inputs keep what was typed).
+      // No status (the backend makes new assets AVAILABLE) and no temporary key.
+      assets: toAssetRequestList(draft.assets),
     };
 
-    // Saving is not connected to the backend yet; the listing is only checked and logged
-    console.log('Rental listing ready to submit:', listing);
-    Alert.alert('Listing Ready', 'Your rental details are complete. Publishing rentals will be available soon.');
+    submit(
+      () => createRental(listing),
+      (created) => {
+        // The new listing replaces the form, so Back does not return to a form that was already sent
+        router.replace({ pathname: '/rentalDetails', params: { id: String(created.id) } });
+        Alert.alert('Rental Published', 'Your rental listing is now live.');
+      },
+      'Could Not Publish',
+      'Your rental could not be published. Please try again.'
+    );
   };
+
+  const handleSaveChanges = () => {
+    if (submittingRef.current || !originalDraftRef.current) return;
+    const problem = findFormProblem();
+    if (problem) {
+      Alert.alert(problem[0], problem[1]);
+      return;
+    }
+    const changes = buildChanges();
+    if (!changes) {
+      Alert.alert('No Changes', 'You have not changed anything yet.');
+      return;
+    }
+
+    submit(
+      () => updateRental(rentalId, changes),
+      () => {
+        // The details screen reloads the listing when it comes back into view
+        handleBack();
+        Alert.alert('Listing Updated', 'Your changes have been saved.');
+      },
+      'Could Not Save',
+      'Your changes could not be saved. Please try again.'
+    );
+  };
+
+  const headerTitle = isEdit ? 'Edit Listing' : 'List a Vehicle';
+  const header = (
+    <View style={styles.header}>
+      <TouchableOpacity
+        onPress={handleBack}
+        style={styles.backButton}
+        activeOpacity={0.7}
+        accessibilityRole="button"
+        accessibilityLabel="Go back"
+      >
+        <Ionicons name="arrow-back" size={24} color="#0F172A" />
+      </TouchableOpacity>
+
+      <Text style={styles.headerTitle}>{headerTitle}</Text>
+
+      {/* Empty placeholder to balance the centred title */}
+      <View style={styles.headerRightPlaceholder} />
+    </View>
+  );
+
+  if (isEdit && (editLoading || editError || !editRental)) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <StatusBar style="dark" />
+        {header}
+        <View style={styles.centered}>
+          {editLoading ? (
+            <>
+              <ActivityIndicator size="large" color="#2563EB" />
+              <Text style={styles.statusText}>Loading listing...</Text>
+            </>
+          ) : (
+            <>
+              <Ionicons name="alert-circle-outline" size={44} color="#94A3B8" />
+              <Text style={styles.statusTitle}>{"Couldn't open this listing"}</Text>
+              <Text style={styles.statusText}>{editError || 'Please try again.'}</Text>
+              <TouchableOpacity
+                style={styles.retryButton}
+                onPress={retryListing}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Try loading the listing again"
+              >
+                <Text style={styles.retryButtonText}>Try Again</Text>
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  const submitLabel = isEdit ? 'Save Changes' : 'Publish Rental';
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
 
-      <View style={styles.header}>
-        <TouchableOpacity
-          onPress={handleBack}
-          style={styles.backButton}
-          activeOpacity={0.7}
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
-        >
-          <Ionicons name="arrow-back" size={24} color="#0F172A" />
-        </TouchableOpacity>
-
-        <Text style={styles.headerTitle}>List a Vehicle</Text>
-
-        {/* Empty placeholder to balance the centred title */}
-        <View style={styles.headerRightPlaceholder} />
-      </View>
+      {header}
 
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.keyboardAvoid}>
         <ScrollView
@@ -248,31 +503,69 @@ export default function CreateRentalScreen() {
 
           <View style={styles.fieldGroup}>
             <Text style={styles.inputLabel}>
-              Vehicle Type <Text style={styles.requiredStar}>*</Text>
+              Category <Text style={styles.requiredStar}>*</Text>
             </Text>
-            <OptionChips
-              options={VEHICLE_TYPE_OPTIONS}
-              selected={draft.vehicleType}
-              onSelect={(vehicleType) => updateDraft({ vehicleType })}
-              accessibilityLabel="Vehicle type"
-            />
+            {categoriesLoading ? (
+              <View style={styles.inlineStatus}>
+                <ActivityIndicator size="small" color="#2563EB" />
+                <Text style={styles.inlineStatusText}>Loading categories...</Text>
+              </View>
+            ) : categoriesError ? (
+              <View style={styles.inlineStatus}>
+                <Text style={[styles.inlineStatusText, styles.inlineErrorText]}>{categoriesError}</Text>
+                <TouchableOpacity
+                  onPress={retryCategories}
+                  activeOpacity={0.7}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry loading categories"
+                >
+                  <Text style={styles.inlineRetryText}>Retry</Text>
+                </TouchableOpacity>
+              </View>
+            ) : categoryOptions.length === 0 ? (
+              <Text style={[styles.inlineStatusText, styles.inlineErrorText]}>No rental categories are available yet.</Text>
+            ) : (
+              <OptionChips
+                options={categoryOptions}
+                selected={draft.categoryId}
+                onSelect={(categoryId) => updateDraft({ categoryId })}
+                accessibilityLabel="Category"
+              />
+            )}
           </View>
 
-          <View style={styles.fieldGroup}>
-            <Text style={styles.inputLabel}>
-              Make &amp; Model <Text style={styles.requiredStar}>*</Text>
-            </Text>
-            <View style={styles.inputContainer}>
-              <TextInput
-                style={styles.textInput}
-                placeholder="e.g., Honda Dio 110cc"
-                placeholderTextColor="#94A3B8"
-                value={draft.makeModel}
-                onChangeText={(makeModel) => updateDraft({ makeModel })}
-                maxLength={MAKE_MODEL_MAX_LENGTH}
+          {showVehicleFields ? (
+            <View style={styles.fieldGroup}>
+              <Text style={styles.inputLabel}>
+                Vehicle Type <Text style={styles.requiredStar}>*</Text>
+              </Text>
+              <OptionChips
+                options={VEHICLE_TYPE_OPTIONS}
+                selected={draft.vehicleType}
+                onSelect={(vehicleType) => updateDraft({ vehicleType })}
+                accessibilityLabel="Vehicle type"
               />
             </View>
-          </View>
+          ) : null}
+
+          {showVehicleFields ? (
+            <View style={styles.fieldGroup}>
+              <Text style={styles.inputLabel}>
+                Make &amp; Model <Text style={styles.requiredStar}>*</Text>
+              </Text>
+              <View style={styles.inputContainer}>
+                <TextInput
+                  style={styles.textInput}
+                  placeholder="e.g., Honda Dio 110cc"
+                  placeholderTextColor="#94A3B8"
+                  value={draft.makeModel}
+                  onChangeText={(makeModel) => updateDraft({ makeModel })}
+                  maxLength={MAKE_MODEL_MAX_LENGTH}
+                />
+              </View>
+            </View>
+          ) : null}
 
           <View style={styles.fieldGroup}>
             <Text style={styles.inputLabel}>
@@ -287,12 +580,13 @@ export default function CreateRentalScreen() {
                 onChangeText={(description) => updateDraft({ description })}
                 multiline
                 numberOfLines={4}
-                maxLength={DESCRIPTION_MAX_LENGTH}
+                // An existing listing may already have a longer description; never cut it short
+                maxLength={descriptionLimit}
                 textAlignVertical="top"
               />
             </View>
             <Text style={styles.charCounter}>
-              {draft.description.length}/{DESCRIPTION_MAX_LENGTH}
+              {draft.description.length}/{descriptionLimit}
             </Text>
           </View>
 
@@ -301,7 +595,7 @@ export default function CreateRentalScreen() {
               Condition <Text style={styles.requiredStar}>*</Text>
             </Text>
             <OptionChips
-              options={CONDITION_OPTIONS}
+              options={conditionOptions}
               selected={draft.condition}
               onSelect={(condition) => updateDraft({ condition })}
               accessibilityLabel="Condition"
@@ -336,77 +630,90 @@ export default function CreateRentalScreen() {
             </View>
           </View>
 
-          <View style={styles.fieldGroup}>
-            <Text style={styles.inputLabel}>
-              Pickup Location <Text style={styles.requiredStar}>*</Text>
-            </Text>
+          {!isEdit ? (
+            <View style={styles.fieldGroup}>
+              <Text style={styles.inputLabel}>
+                Pickup Location <Text style={styles.requiredStar}>*</Text>
+              </Text>
 
-            {hasPickupLocation ? (
-              <View style={styles.locationCard}>
-                <View style={styles.locationIconWrap}>
-                  <Ionicons name="location-sharp" size={20} color="#2563EB" />
+              {hasPickupLocation ? (
+                <View style={styles.locationCard}>
+                  <View style={styles.locationIconWrap}>
+                    <Ionicons name="location-sharp" size={20} color="#2563EB" />
+                  </View>
+                  <View style={styles.locationTextWrap}>
+                    <Text style={styles.locationName} numberOfLines={2}>
+                      {pickupName}
+                    </Text>
+                    <Text style={styles.locationCoordinates}>{formatCoordinate(pickupCoordinate)}</Text>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.changeLocationBtn}
+                    onPress={openPickupLocation}
+                    activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityLabel="Change pickup location"
+                  >
+                    <Text style={styles.changeLocationText}>Change</Text>
+                  </TouchableOpacity>
                 </View>
-                <View style={styles.locationTextWrap}>
-                  <Text style={styles.locationName} numberOfLines={2}>
-                    {pickupName}
-                  </Text>
-                  <Text style={styles.locationCoordinates}>{formatCoordinate(pickupCoordinate)}</Text>
-                </View>
+              ) : (
                 <TouchableOpacity
-                  style={styles.changeLocationBtn}
+                  style={styles.selectLocationBtn}
                   onPress={openPickupLocation}
-                  activeOpacity={0.7}
+                  activeOpacity={0.8}
                   accessibilityRole="button"
-                  accessibilityLabel="Change pickup location"
+                  accessibilityLabel="Select pickup location"
                 >
-                  <Text style={styles.changeLocationText}>Change</Text>
+                  <Ionicons name="map-outline" size={20} color="#2563EB" style={styles.selectLocationIcon} />
+                  <Text style={styles.selectLocationText}>Select Pickup Location</Text>
                 </TouchableOpacity>
-              </View>
-            ) : (
-              <TouchableOpacity
-                style={styles.selectLocationBtn}
-                onPress={openPickupLocation}
-                activeOpacity={0.8}
-                accessibilityRole="button"
-                accessibilityLabel="Select pickup location"
-              >
-                <Ionicons name="map-outline" size={20} color="#2563EB" style={styles.selectLocationIcon} />
-                <Text style={styles.selectLocationText}>Select Pickup Location</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-
-          <View style={styles.fieldGroup}>
-            <Text style={styles.inputLabel}>
-              Specifications <Text style={styles.optionalTag}>(optional)</Text>
-            </Text>
-            <View style={[styles.inputContainer, styles.textAreaContainer]}>
-              <TextInput
-                style={styles.textArea}
-                placeholder="e.g., 110cc, automatic, fuel not included"
-                placeholderTextColor="#94A3B8"
-                value={draft.specifications}
-                onChangeText={(specifications) => updateDraft({ specifications })}
-                multiline
-                numberOfLines={3}
-                textAlignVertical="top"
-              />
+              )}
             </View>
-          </View>
+          ) : null}
 
-          <AssetListEditor showAllErrors={showAssetErrors} style={styles.fieldGroup} />
+          {showSpecifications ? (
+            <View style={styles.fieldGroup}>
+              <Text style={styles.inputLabel}>
+                Specifications <Text style={styles.optionalTag}>(optional)</Text>
+              </Text>
+              <View style={[styles.inputContainer, styles.textAreaContainer]}>
+                <TextInput
+                  style={styles.textArea}
+                  placeholder="e.g., 110cc, automatic, fuel not included"
+                  placeholderTextColor="#94A3B8"
+                  value={draft.specifications}
+                  onChangeText={(specifications) => updateDraft({ specifications })}
+                  multiline
+                  numberOfLines={3}
+                  textAlignVertical="top"
+                />
+              </View>
+            </View>
+          ) : null}
+
+          {!isEdit ? <AssetListEditor showAllErrors={showAssetErrors} style={styles.fieldGroup} /> : null}
         </ScrollView>
       </KeyboardAvoidingView>
 
       <View style={styles.bottomBar}>
         <TouchableOpacity
-          style={styles.publishBtn}
-          onPress={handlePublish}
+          style={[styles.publishBtn, isSubmitting && styles.publishBtnBusy]}
+          onPress={isEdit ? handleSaveChanges : handlePublish}
+          disabled={isSubmitting}
           activeOpacity={0.85}
           accessibilityRole="button"
-          accessibilityLabel="Publish rental"
+          accessibilityState={{ disabled: isSubmitting, busy: isSubmitting }}
+          accessibilityLabel={isSubmitting ? (isEdit ? 'Saving changes' : 'Publishing rental') : submitLabel}
         >
-          <Text style={styles.publishBtnText}>Publish Rental</Text>
+          {isSubmitting ? (
+            <View style={styles.busyRow}>
+              <ActivityIndicator size="small" color="#FFFFFF" />
+              <Text style={[styles.publishBtnText, styles.busyText]}>{isEdit ? 'Saving...' : 'Publishing...'}</Text>
+            </View>
+          ) : (
+            <Text style={styles.publishBtnText}>{submitLabel}</Text>
+          )}
         </TouchableOpacity>
       </View>
     </SafeAreaView>
@@ -639,6 +946,65 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  publishBtnBusy: {
+    backgroundColor: '#60A5FA',
+  },
+  busyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  busyText: {
+    marginLeft: 8,
+  },
+  centered: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 32,
+  },
+  statusTitle: {
+    marginTop: 12,
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#0F172A',
+    textAlign: 'center',
+  },
+  statusText: {
+    marginTop: 8,
+    fontSize: 14,
+    color: '#64748B',
+    textAlign: 'center',
+  },
+  retryButton: {
+    marginTop: 20,
+    backgroundColor: '#2563EB',
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 32,
+  },
+  retryButtonText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
+  inlineStatus: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  inlineStatusText: {
+    fontSize: 13,
+    color: '#64748B',
+  },
+  inlineErrorText: {
+    color: '#B91C1C',
+  },
+  inlineRetryText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#2563EB',
   },
   publishBtnText: {
     color: '#FFFFFF',

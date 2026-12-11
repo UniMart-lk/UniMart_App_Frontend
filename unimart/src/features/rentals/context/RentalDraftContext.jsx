@@ -10,6 +10,8 @@ export const EMPTY_RENTAL_DRAFT = {
   // Kept as typed text; converted to a number when the listing is submitted
   rentalPrice: '',
   rentalPeriod: 'DAILY',
+  // Id of an active RENTAL category (GET /api/categories?type=RENTAL), required by the backend; null until chosen
+  categoryId: null,
   vehicleType: '',
   makeModel: '',
   specifications: '',
