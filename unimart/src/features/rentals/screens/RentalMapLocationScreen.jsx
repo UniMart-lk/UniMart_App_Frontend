@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, TextInput, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, Text, StyleSheet, Pressable, TextInput, KeyboardAvoidingView, Platform, ActivityIndicator } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -20,8 +20,10 @@ const MAP_MIN_HEIGHT = 220;
  * @param {function} props.onConfirm - called with { latitude: number, longitude: number, pickupLocationName: string };
  *   coordinates are rounded to 7 decimals and the name is trimmed
  * @param {function} [props.onCancel] - called when the user cancels; defaults to going back
+ * @param {boolean} [props.isSaving=false] - true while the caller saves the confirmed location (e.g. to the backend):
+ *   shows a spinner and blocks both buttons, so the location cannot be sent twice
  */
-export default function RentalMapLocationScreen({ initialLocation, onConfirm, onCancel }) {
+export default function RentalMapLocationScreen({ initialLocation, onConfirm, onCancel, isSaving = false }) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
 
@@ -35,12 +37,12 @@ export default function RentalMapLocationScreen({ initialLocation, onConfirm, on
   const [nameFocused, setNameFocused] = useState(false);
 
   const trimmedName = pickupName.trim();
-  const canConfirm = coordinate !== null && trimmedName !== '';
+  const canConfirm = coordinate !== null && trimmedName !== '' && !isSaving;
 
   const handleConfirm = () => {
     // Re-check at press time, so a stale or invalid coordinate can never be returned
     const location = toPickerCoordinate(coordinate?.latitude, coordinate?.longitude);
-    if (!location || !trimmedName) {
+    if (!location || !trimmedName || isSaving) {
       return;
     }
 
@@ -52,12 +54,15 @@ export default function RentalMapLocationScreen({ initialLocation, onConfirm, on
   };
 
   const handleCancel = useCallback(() => {
+    if (isSaving) {
+      return;
+    }
     if (typeof onCancel === 'function') {
       onCancel();
     } else if (router.canGoBack()) {
       router.back();
     }
-  }, [onCancel, router]);
+  }, [isSaving, onCancel, router]);
 
   // Tells the user what is still missing while Confirm is disabled
   const missingHint =
@@ -118,7 +123,9 @@ export default function RentalMapLocationScreen({ initialLocation, onConfirm, on
             <Pressable
               style={({ pressed }) => [styles.button, styles.cancelButton, pressed && styles.buttonPressed]}
               onPress={handleCancel}
+              disabled={isSaving}
               accessibilityRole="button"
+              accessibilityState={{ disabled: isSaving }}
               accessibilityLabel="Cancel choosing a pickup location"
             >
               <Text style={styles.cancelButtonText}>Cancel</Text>
@@ -134,10 +141,17 @@ export default function RentalMapLocationScreen({ initialLocation, onConfirm, on
               onPress={handleConfirm}
               disabled={!canConfirm}
               accessibilityRole="button"
-              accessibilityState={{ disabled: !canConfirm }}
-              accessibilityLabel="Confirm pickup location"
+              accessibilityState={{ disabled: !canConfirm, busy: isSaving }}
+              accessibilityLabel={isSaving ? 'Saving pickup location' : 'Confirm pickup location'}
             >
-              <Text style={styles.confirmButtonText}>Confirm Location</Text>
+              {isSaving ? (
+                <View style={styles.savingRow}>
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                  <Text style={[styles.confirmButtonText, styles.savingText]}>Saving...</Text>
+                </View>
+              ) : (
+                <Text style={styles.confirmButtonText}>Confirm Location</Text>
+              )}
             </Pressable>
           </View>
         </View>
@@ -262,6 +276,13 @@ const styles = StyleSheet.create({
   },
   confirmButtonDisabled: {
     backgroundColor: '#93C5FD',
+  },
+  savingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  savingText: {
+    marginLeft: 8,
   },
   confirmButtonText: {
     fontSize: 16,

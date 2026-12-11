@@ -1,13 +1,19 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Platform } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Platform, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import { Ionicons } from '@expo/vector-icons';
-import { getLoadedRental, parseRentalId } from '../services/rentalService';
+import {
+  getCurrentProviderId,
+  getLoadedRental,
+  getRentalById,
+  getRentalErrorMessage,
+  parseRentalId,
+} from '../services/rentalService';
 import { formatRentalPrice, formatVehicleType, getRentalPriceParts, getValidImageUrl } from '../components/RentalCard';
 import RentalPickupMap from '../components/RentalPickupMap';
 import RentalAssetSummary from '../components/RentalAssetSummary';
@@ -22,8 +28,14 @@ function toText(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+// Lines of a description shown before "Read More"
+const DESCRIPTION_PREVIEW_LINES = 4;
+// A description longer than this (or with more line breaks than preview lines) gets a "Read More" toggle.
+// Measured from the text, because a truncated Text only reports its visible lines.
+const DESCRIPTION_PREVIEW_CHARACTERS = 180;
+
 // Shown in place of the details when the rental cannot be displayed
-function RentalUnavailable({ title, message, onGoBack, onBrowseRentals }) {
+function RentalUnavailable({ title, message, onGoBack, onBrowseRentals, onRetry }) {
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
@@ -31,14 +43,25 @@ function RentalUnavailable({ title, message, onGoBack, onBrowseRentals }) {
         <Ionicons name="alert-circle-outline" size={48} color="#94A3B8" />
         <Text style={styles.errorTitle}>{title}</Text>
         <Text style={styles.errorText}>{message}</Text>
+        {onRetry ? (
+          <TouchableOpacity
+            style={styles.goBackButton}
+            onPress={onRetry}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="Try loading the rental again"
+          >
+            <Text style={styles.goBackButtonText}>Try Again</Text>
+          </TouchableOpacity>
+        ) : null}
         <TouchableOpacity
-          style={styles.goBackButton}
+          style={onRetry ? styles.browseButton : styles.goBackButton}
           onPress={onGoBack}
           activeOpacity={0.85}
           accessibilityRole="button"
           accessibilityLabel="Go back"
         >
-          <Text style={styles.goBackButtonText}>Go Back</Text>
+          <Text style={onRetry ? styles.browseButtonText : styles.goBackButtonText}>Go Back</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.browseButton}
@@ -54,16 +77,88 @@ function RentalUnavailable({ title, message, onGoBack, onBrowseRentals }) {
   );
 }
 
+// One owner action button in the "Manage Listing" card
+function ManageButton({ icon, label, onPress }) {
+  return (
+    <TouchableOpacity style={styles.manageButton} onPress={onPress} activeOpacity={0.8} accessibilityRole="button" accessibilityLabel={label}>
+      <Ionicons name={icon} size={18} color="#2563EB" style={styles.manageButtonIcon} />
+      <Text style={styles.manageButtonText}>{label}</Text>
+    </TouchableOpacity>
+  );
+}
+
 /**
  * Details of one rental listing, opened with /rentalDetails?id=<rental id>
- * The rental is read from the feed data already loaded in this session (there is no single-rental endpoint yet).
+ * A copy already loaded (feed, create, edit) is shown straight away; the current version, with description and
+ * every physical asset, is fetched from GET /api/rentals/:id each time the screen comes into view, so it is up to
+ * date after the owner edits the listing, its assets or its pickup location.
  */
 export default function RentalDetailsScreen() {
   const router = useRouter();
   const { id: idParam } = useLocalSearchParams();
 
   const rentalId = parseRentalId(idParam);
-  const rental = useMemo(() => (rentalId === null ? null : getLoadedRental(rentalId)), [rentalId]);
+  const [rental, setRental] = useState(() => (rentalId === null ? null : getLoadedRental(rentalId)));
+  const [loading, setLoading] = useState(rentalId !== null);
+  // { status, message } of the last failed request; null after a successful one
+  const [loadError, setLoadError] = useState(null);
+  // Whether the logged-in provider owns this listing (decides the management buttons; the backend checks again)
+  const [isOwner, setIsOwner] = useState(false);
+  const [descriptionExpanded, setDescriptionExpanded] = useState(false);
+  // Each request gets an id; only the latest one may update the screen
+  const requestIdRef = useRef(0);
+
+  // A different id in the route (e.g. a link to another rental) starts from that rental's loaded copy
+  const [shownRentalId, setShownRentalId] = useState(rentalId);
+  if (shownRentalId !== rentalId) {
+    setShownRentalId(rentalId);
+    setRental(rentalId === null ? null : getLoadedRental(rentalId));
+    setLoadError(null);
+  }
+
+  const loadRental = useCallback(async () => {
+    if (rentalId === null) return;
+    const requestId = ++requestIdRef.current;
+    setLoading(true);
+    try {
+      const fresh = await getRentalById(rentalId);
+      if (requestId !== requestIdRef.current) return;
+      setRental(fresh);
+      setLoadError(null);
+    } catch (error) {
+      if (requestId !== requestIdRef.current) return;
+      if (error?.status === 404) {
+        // Removed or deactivated: a copy loaded earlier must not keep showing it as available
+        setRental(null);
+      }
+      setLoadError({ status: error?.status, message: getRentalErrorMessage(error, 'Could not load this rental.') });
+    } finally {
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [rentalId]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadRental();
+      return () => {
+        // Leaving the screen makes a request still in flight outdated
+        requestIdRef.current += 1;
+      };
+    }, [loadRental])
+  );
+
+  const providerId = rental?.provider?.id;
+  useEffect(() => {
+    let active = true;
+    getCurrentProviderId().then((currentProviderId) => {
+      if (active) setIsOwner(currentProviderId !== null && currentProviderId === providerId);
+    });
+    return () => {
+      active = false;
+    };
+  }, [providerId]);
 
   // Remember which image url failed, so a different rental or url tries again (same approach as RentalCard)
   const [failedImageUrl, setFailedImageUrl] = useState(null);
@@ -99,14 +194,35 @@ export default function RentalDetailsScreen() {
     );
   }
 
-  // Details come from the rentals the list has loaded in this session; there is no single-rental request yet
   if (!rental) {
+    if (loading || !loadError) {
+      return (
+        <SafeAreaView style={styles.safeArea}>
+          <StatusBar style="dark" />
+          <View style={styles.centered}>
+            <ActivityIndicator size="large" color="#2563EB" />
+            <Text style={styles.errorText}>Loading rental...</Text>
+          </View>
+        </SafeAreaView>
+      );
+    }
+    if (loadError.status === 404) {
+      return (
+        <RentalUnavailable
+          title="Rental not found"
+          message="This rental may have been removed or is no longer available."
+          onGoBack={handleGoBack}
+          onBrowseRentals={handleBrowseRentals}
+        />
+      );
+    }
     return (
       <RentalUnavailable
-        title="Rental not found"
-        message="This rental may have been removed, or it hasn't been loaded in this session yet. Open it from the rentals list to see its details."
+        title="Couldn't load rental"
+        message={loadError.message}
         onGoBack={handleGoBack}
         onBrowseRentals={handleBrowseRentals}
+        onRetry={loadRental}
       />
     );
   }
@@ -118,7 +234,14 @@ export default function RentalDetailsScreen() {
   // vehicle is null for equipment rentals, so every read is optional
   const vehicleType = formatVehicleType(rental.vehicle?.vehicleType);
   const makeModel = toText(rental.vehicle?.makeModel);
-  const pickupLocation = toText(rental.vehicle?.pickupLocationName);
+  // Vehicle listings keep their pickup location with the vehicle details, equipment listings with the equipment details
+  const pickupLocation = toText(rental.vehicle?.pickupLocationName) || toText(rental.equipment?.pickupLocationName);
+  const description = toText(rental.description);
+  const specifications = toText(rental.vehicle?.specifications) || toText(rental.equipment?.specifications);
+  const equipmentType = rental.equipment?.equipmentType ? formatVehicleType(rental.equipment.equipmentType) : null;
+  const categoryName = toText(rental.category?.name);
+  const isLongDescription =
+    description.length > DESCRIPTION_PREVIEW_CHARACTERS || description.split('\n').length > DESCRIPTION_PREVIEW_LINES;
   // null when the rental has no valid pickup coordinates, which hides the Get Directions button
   const directionsUrl = getRentalDirectionsUrl(rental);
 
@@ -153,11 +276,21 @@ export default function RentalDetailsScreen() {
     { key: 'type', label: 'Type', value: vehicleType, icon: 'car-sport' },
   ].filter((item) => item.value);
 
-  const details = [
-    { label: 'Vehicle Type', value: vehicleType },
-    { label: 'Make & Model', value: makeModel },
-    { label: 'Condition', value: condition },
-  ];
+  // Equipment listings have no vehicle fields; their rows describe the equipment instead
+  const details =
+    rental.itemType === 'EQUIPMENT'
+      ? [
+          { label: 'Equipment Type', value: equipmentType },
+          { label: 'Category', value: categoryName },
+          { label: 'Condition', value: condition },
+        ]
+      : [
+          { label: 'Vehicle Type', value: vehicleType },
+          { label: 'Make & Model', value: makeModel },
+          { label: 'Condition', value: condition },
+        ];
+
+  const openOwnerRoute = (pathname) => router.push({ pathname, params: { id: String(rental.id) } });
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['bottom', 'left', 'right']}>
@@ -226,6 +359,29 @@ export default function RentalDetailsScreen() {
             </View>
           ) : null}
 
+          {loadError ? (
+            <View style={styles.refreshBanner} accessibilityRole="alert">
+              <Text style={styles.refreshBannerText}>{`Showing saved details. ${loadError.message}`}</Text>
+              <TouchableOpacity onPress={loadRental} hitSlop={8} accessibilityRole="button" accessibilityLabel="Retry loading the rental">
+                <Text style={styles.refreshBannerRetry}>Retry</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
+          {isOwner ? (
+            <View style={styles.manageCard}>
+              <Text style={styles.manageTitle}>Manage Listing</Text>
+              <Text style={styles.manageSubtitle}>You own this listing. Changes are visible to renters straight away.</Text>
+              <View style={styles.manageButtons}>
+                <ManageButton icon="create-outline" label="Edit Listing" onPress={() => openOwnerRoute('/editRental')} />
+                <ManageButton icon="cube-outline" label="Manage Assets" onPress={() => openOwnerRoute('/rentalAssets')} />
+                {rental.itemType === 'VEHICLE' ? (
+                  <ManageButton icon="location-outline" label="Change Pickup Location" onPress={() => openOwnerRoute('/editRentalLocation')} />
+                ) : null}
+              </View>
+            </View>
+          ) : null}
+
           {highlights.length > 0 ? (
             <>
               <View style={styles.divider} />
@@ -242,6 +398,28 @@ export default function RentalDetailsScreen() {
                   </View>
                 ))}
               </View>
+            </>
+          ) : null}
+
+          {description ? (
+            <>
+              <View style={styles.divider} />
+              <Text style={styles.sectionTitle}>Description</Text>
+              <Text
+                style={styles.descriptionText}
+                numberOfLines={descriptionExpanded ? undefined : DESCRIPTION_PREVIEW_LINES}
+              >
+                {description}
+              </Text>
+              {isLongDescription ? (
+                <TouchableOpacity
+                  onPress={() => setDescriptionExpanded((expanded) => !expanded)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.readMoreText}>{descriptionExpanded ? 'Show Less' : 'Read More'}</Text>
+                </TouchableOpacity>
+              ) : null}
             </>
           ) : null}
 
@@ -267,8 +445,10 @@ export default function RentalDetailsScreen() {
             ))}
           </View>
 
-          {/* Physical assets: renders nothing until the backend returns asset records for the rental */}
-          <RentalAssetSummary assets={rental.assets} style={styles.assetSummary} />
+          {specifications ? <Text style={styles.specificationsText}>{specifications}</Text> : null}
+
+          {/* Physical assets from GET /api/rentals/:id: counts by status plus every asset; nothing until assets load */}
+          <RentalAssetSummary assets={rental.assets} style={styles.assetSummary} showAssetList />
 
           <View style={styles.divider} />
 
@@ -656,6 +836,87 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     color: '#2563EB',
+  },
+
+  // --- LOADED DATA / OWNER STYLES ---
+  refreshBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#FEF2F2',
+  },
+  refreshBannerText: {
+    flex: 1,
+    marginRight: 8,
+    fontSize: 13,
+    color: '#B91C1C',
+  },
+  refreshBannerRetry: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#2563EB',
+  },
+  manageCard: {
+    marginTop: 16,
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    backgroundColor: '#EFF6FF',
+  },
+  manageTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  manageSubtitle: {
+    marginTop: 2,
+    fontSize: 13,
+    color: '#475569',
+  },
+  manageButtons: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  manageButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 40,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: '#2563EB',
+    backgroundColor: '#FFFFFF',
+  },
+  manageButtonIcon: {
+    marginRight: 6,
+  },
+  manageButtonText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#2563EB',
+  },
+  descriptionText: {
+    fontSize: 15,
+    lineHeight: 22,
+    color: '#475569',
+  },
+  readMoreText: {
+    marginTop: 6,
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#2563EB',
+  },
+  specificationsText: {
+    marginTop: 10,
+    fontSize: 14,
+    lineHeight: 20,
+    color: '#475569',
   },
 
   // --- FIXED BOTTOM BOOKING BAR STYLES ---
