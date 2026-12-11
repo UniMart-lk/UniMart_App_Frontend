@@ -3,6 +3,7 @@ import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { getAvailableAssetCount, getTotalAssetCount } from '../utils/rentalAssets';
+import { describeSearchAvailability } from '../utils/rentalSearch';
 
 // Backend sends Prisma RentalPeriod enum values (HOURLY, DAILY, WEEKLY, MONTHLY)
 const PERIOD_LABELS = {
@@ -110,16 +111,32 @@ function RentalCard({ item, onPress }) {
 
   // vehicle is null for equipment rentals, so every read is optional
   const vehicleType = formatVehicleType(item?.vehicle?.vehicleType);
-  const rawLocation = item?.vehicle?.pickupLocationName;
+  // Search results also carry equipment details, whose pickup location is kept there
+  const rawLocation = item?.vehicle?.pickupLocationName ?? item?.equipment?.pickupLocationName;
   const pickupLocation = typeof rawLocation === 'string' ? rawLocation.trim() : '';
 
-  // Hidden until the backend returns asset records for the rental
-  const assetAvailability = getAssetAvailability(item?.assets);
-  const availabilityText = assetAvailability
-    ? assetAvailability.available === 0
-      ? 'None available'
-      : `${assetAvailability.available} of ${assetAvailability.total} available`
-    : null;
+  // Search results describe availability with what the backend checked (requested dates or current status);
+  // other rentals use their asset records. Hidden when there is nothing reliable to show.
+  const searchAvailability = item?.search ? describeSearchAvailability(item.search) : null;
+  const assetAvailability = item?.search ? null : getAssetAvailability(item?.assets);
+  const availabilityText = searchAvailability
+    ? searchAvailability.text
+    : assetAvailability
+      ? assetAvailability.available === 0
+        ? 'None available'
+        : `${assetAvailability.available} of ${assetAvailability.total} available`
+      : null;
+  const noneAvailable = searchAvailability ? searchAvailability.tone === 'none' : assetAvailability?.available === 0;
+
+  // Provider rating (search results include the public provider summary); "New" until the first review
+  const reviews = Number.isInteger(item?.provider?.totalReviews) ? item.provider.totalReviews : null;
+  const rating = Number(item?.provider?.overallRating);
+  const ratingText =
+    reviews === null ? null : reviews > 0 && Number.isFinite(rating) ? `${rating.toFixed(1)} (${reviews})` : 'New';
+  // Distance from the renter, only when the search had a location
+  const distanceKm = item?.search?.distanceKm;
+  const distanceText = Number.isFinite(distanceKm) ? `${distanceKm < 10 ? distanceKm.toFixed(1) : Math.round(distanceKm)} km away` : null;
+  const locationText = [distanceText, pickupLocation].filter(Boolean).join(' · ');
 
   const imageUrl = getValidImageUrl(item?.primaryImageUrl);
   // Unique per rental so a recycled card never flashes the previous rental's image
@@ -169,19 +186,26 @@ function RentalCard({ item, onPress }) {
         {/* Hidden until the backend returns asset records, so availability is never made up */}
         {availabilityText ? (
           <View style={styles.infoRow}>
-            <View style={[styles.statusDot, assetAvailability.available === 0 && styles.statusDotNone]} />
-            <Text style={[styles.availabilityText, assetAvailability.available === 0 && styles.availabilityTextNone]}>
+            <View style={[styles.statusDot, noneAvailable && styles.statusDotNone]} />
+            <Text style={[styles.availabilityText, noneAvailable && styles.availabilityTextNone]}>
               {availabilityText}
             </Text>
           </View>
         ) : null}
 
-        {pickupLocation ? (
+        {locationText ? (
           <View style={styles.infoRow}>
             <Ionicons name="location-sharp" size={14} color="#64748B" style={styles.infoIcon} />
             <Text style={styles.pickupLocation} numberOfLines={1}>
-              {pickupLocation}
+              {locationText}
             </Text>
+          </View>
+        ) : null}
+
+        {ratingText ? (
+          <View style={styles.infoRow} accessibilityLabel={reviews > 0 ? `Rated ${rating.toFixed(1)} from ${reviews} reviews` : 'No reviews yet'}>
+            <Ionicons name="star" size={14} color={reviews > 0 ? '#F59E0B' : '#CBD5E1'} style={styles.infoIcon} />
+            <Text style={styles.ratingText}>{ratingText}</Text>
           </View>
         ) : null}
       </View>
@@ -306,6 +330,11 @@ const styles = StyleSheet.create({
   },
   availabilityTextNone: {
     color: '#64748B',
+  },
+  ratingText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#334155',
   },
   pickupLocation: {
     flex: 1,
