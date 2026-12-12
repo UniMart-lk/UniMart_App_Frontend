@@ -3,6 +3,8 @@
 // status, totalAssets, availableAssets, bookedAssets, blackoutAssets, statusUnavailableAssets, assetStatusCounts,
 // bookedAssetIds and blackoutAssetIds.
 
+import { toLocalIsoString } from './rentalSearch';
+
 export const DAY_STATUSES = ['AVAILABLE', 'PARTIALLY_AVAILABLE', 'BOOKED', 'BLACKOUT', 'UNAVAILABLE'];
 
 export const DAY_STATUS_LABELS = {
@@ -149,4 +151,73 @@ export function formatRangePeriod(range) {
     return `${start.toLocaleDateString('en-US', { month: 'long', day: 'numeric' })} – ${end.toLocaleDateString('en-US', withYear)}`;
   }
   return `${start.toLocaleDateString('en-US', withYear)} – ${end.toLocaleDateString('en-US', withYear)}`;
+}
+
+// ---------- blackout requests (UNI-306) ----------
+
+// RentalAssetBlackout.reason is VarChar(255)
+export const BLACKOUT_REASON_MAX_LENGTH = 255;
+
+/**
+ * The API period for a range of whole local days. The selected end day is included, but the API end is exclusive
+ * ([startDate, endDate)), so the period runs from local midnight of the start day to local midnight of the day after
+ * the end day. Both are sent with the device's UTC offset (e.g. 2026-12-15T00:00:00+05:30), so the blocked days are
+ * exactly the provider's local calendar days; a bare "2026-12-15" would mean midnight UTC on the backend.
+ * @param {{ startKey: string, endKey: string }} range - complete range of date keys
+ * @returns {{ startDate: string, endDate: string }|null} null when the range is not complete
+ */
+export function rangeToApiPeriod(range) {
+  if (!isRangeComplete(range)) return null;
+  const start = keyToDate(range.startKey);
+  const end = keyToDate(range.endKey);
+  // new Date(y, m, d + 1) is the next local midnight, also across month ends and daylight-saving changes
+  const dayAfterEnd = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1);
+  return { startDate: toLocalIsoString(start), endDate: toLocalIsoString(dayAfterEnd) };
+}
+
+const characterCount = (text) => Array.from(text).length;
+
+/**
+ * First problem with a blackout about to be sent, or null
+ * @param {{ range: object, assetId: number|null, reason: string }} draft
+ */
+export function validateBlackoutDraft({ range, assetId, reason }) {
+  if (!isRangeComplete(range)) return 'Select a start and end date.';
+  if (!Number.isInteger(assetId)) return 'Select the asset to block.';
+  const trimmed = typeof reason === 'string' ? reason.trim() : '';
+  if (!trimmed) return 'Enter a reason for blocking these dates.';
+  if (characterCount(trimmed) > BLACKOUT_REASON_MAX_LENGTH) {
+    return `The reason must be ${BLACKOUT_REASON_MAX_LENGTH} characters or fewer.`;
+  }
+  return null;
+}
+
+/**
+ * Local calendar days of a month covered by saved blackout periods ([startDate, endDate) instants from the API)
+ * @param {{ startDate: string, endDate: string }[]} blackouts
+ * @returns {Set<string>} date keys
+ */
+export function blackoutDayKeys(blackouts, year, month) {
+  const keys = new Set();
+  const periods = (blackouts ?? [])
+    .map((b) => ({ start: new Date(b.startDate).getTime(), end: new Date(b.endDate).getTime() }))
+    .filter((p) => Number.isFinite(p.start) && Number.isFinite(p.end) && p.end > p.start);
+  for (let day = 1; day <= daysInMonth(year, month); day += 1) {
+    const dayStart = new Date(year, month - 1, day).getTime();
+    const dayEnd = new Date(year, month - 1, day + 1).getTime();
+    if (periods.some((p) => p.start < dayEnd && p.end > dayStart)) keys.add(toDateKey(year, month, day));
+  }
+  return keys;
+}
+
+/**
+ * A saved blackout as the inclusive local days it covers, e.g. "December 15 – December 20, 2026"
+ * (the exclusive API end is shown as the last blocked day)
+ */
+export function formatBlackoutPeriod(blackout) {
+  const start = new Date(blackout?.startDate);
+  const lastMoment = new Date(new Date(blackout?.endDate).getTime() - 1);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(lastMoment.getTime())) return null;
+  const toKey = (date) => toDateKey(date.getFullYear(), date.getMonth() + 1, date.getDate());
+  return formatRangePeriod({ startKey: toKey(start), endKey: toKey(lastMoment) });
 }

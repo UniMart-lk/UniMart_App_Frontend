@@ -381,3 +381,69 @@ export async function searchRentals(filters, options) {
     order: data.order,
   };
 }
+
+// ---------- blackout dates (UNI-306): /api/rentals/listings/:id/blackout-dates ----------
+
+const blackoutsPath = (listingId) => `/rentals/listings/${encodeURIComponent(listingId)}/blackout-dates`;
+
+/**
+ * A message that is safe to show for a failed blackout request (never raw server output)
+ * @param {Error & { status?: number, data?: object }} error - as thrown by apiRequest
+ * @returns {string}
+ */
+export function getBlackoutErrorMessage(error) {
+  const status = error?.status;
+  const serverMessage =
+    error?.data?.status === 'error' && typeof error.data.message === 'string' ? error.data.message.trim() : '';
+
+  if (status === 409) {
+    return /booking/i.test(serverMessage)
+      ? 'The selected asset already has a booking during these dates. Choose other dates or another asset.'
+      : 'The selected asset already has a blackout period during these dates. Choose other dates or another asset.';
+  }
+  if (status === 400) {
+    // Backend validation messages are written for users (e.g. "reason must be 255 characters or fewer.")
+    return serverMessage ? `The selected dates or reason are invalid: ${serverMessage}` : 'The selected dates or reason are invalid.';
+  }
+  if (status === 401) return 'Your session has expired. Please log in again.';
+  if (status === 403) return "You aren't allowed to block dates for this listing.";
+  if (status === 404) return 'The listing or the selected asset could not be found. It may have been removed.';
+  if (status === 0 || status === 408) return "Can't reach the UniMart server. Check your connection and try again.";
+  return 'Something went wrong while saving. Please try again.';
+}
+
+/**
+ * Block one asset of the provider's listing for a period (authenticated owner)
+ * POST /api/rentals/listings/:id/blackout-dates
+ * @param {number|string} listingId
+ * @param {{ assetId: number, startDate: string, endDate: string, reason: string }} blackout
+ *   startDate / endDate: ISO dates; the end is exclusive ([startDate, endDate))
+ * @returns {Promise<object>} the created blackout { id, rentalAssetId, startDate, endDate, reason, createdAt, asset }
+ */
+export async function createBlackout(listingId, blackout) {
+  const response = await apiRequest(blackoutsPath(listingId), { method: 'POST', body: JSON.stringify(blackout) });
+  const created = response?.data?.blackout;
+  if (!created || typeof created !== 'object' || created.id === undefined) {
+    throw new Error('Invalid create blackout response from server.');
+  }
+  return created;
+}
+
+/**
+ * Blackout periods of the provider's listing, oldest first (authenticated owner)
+ * GET /api/rentals/listings/:id/blackout-dates?from&to&assetId
+ * @param {number|string} listingId
+ * @param {{ from?: string, to?: string, assetId?: number }} [filters]
+ * @returns {Promise<object[]>}
+ */
+export async function listBlackouts(listingId, filters = {}) {
+  const params = Object.entries(filters)
+    .filter(([, value]) => value !== undefined && value !== null && value !== '')
+    .map(([name, value]) => `${name}=${encodeURIComponent(value)}`);
+  const response = await apiRequest(`${blackoutsPath(listingId)}${params.length ? `?${params.join('&')}` : ''}`, { method: 'GET' });
+  const blackouts = response?.data?.blackouts;
+  if (!Array.isArray(blackouts)) {
+    throw new Error('Invalid blackout list response from server.');
+  }
+  return blackouts;
+}

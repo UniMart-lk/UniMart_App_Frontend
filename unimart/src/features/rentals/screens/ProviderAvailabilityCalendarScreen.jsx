@@ -1,30 +1,54 @@
-import React, { useMemo, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, useColorScheme } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  TextInput,
+  ActivityIndicator,
+  Alert,
+  useColorScheme,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { getLoadedRental } from '../services/rentalService';
 import {
+  createBlackout,
+  getBlackoutErrorMessage,
+  getLoadedRental,
+  getRentalById,
+  getRentalErrorMessage,
+  listBlackouts,
+} from '../services/rentalService';
+import { AssetStatusBadge } from '../components/RentalAssetSummary';
+import {
+  BLACKOUT_REASON_MAX_LENGTH,
   DAY_STATUSES,
   DAY_STATUS_LABELS,
   EMPTY_RANGE,
   WEEKDAYS,
+  blackoutDayKeys,
   buildMonthCells,
   countRangeDays,
   currentMonth,
   findDay,
+  formatBlackoutPeriod,
   formatDateKey,
   formatMonthLabel,
   formatRangePeriod,
   isRangeComplete,
   nextRangeSelection,
   rangeRole,
+  rangeToApiPeriod,
   shiftMonth,
   summarizeMonth,
   toDateKey,
+  validateBlackoutDraft,
 } from '../utils/availabilityCalendar';
-// TEMPORARY: replaced by the calendar API (GET /api/rentals/listings/:id/availability) in the next task
+// TEMPORARY: day statuses still come from mock data until the calendar API (GET /api/rentals/listings/:id/availability)
+// is connected. Assets and saved blackout periods below are real (GET /api/rentals/:id, /blackout-dates).
 import { getMockAvailabilityCalendar } from '../data/providerCalendarMock';
 
 // UniMart colours (light) and their dark counterparts; status colours follow the renter calendar's soft tones
@@ -40,6 +64,11 @@ const PALETTES = {
     primaryDark: '#1D4ED8',
     primarySoft: '#EFF6FF',
     navButton: '#FFFFFF',
+    inputBackground: '#FFFFFF',
+    danger: '#B91C1C',
+    dangerSoft: '#FEF2F2',
+    success: '#166534',
+    successSoft: '#F0FDF4',
     status: {
       AVAILABLE: { background: '#DCFCE7', text: '#166534', dot: '#16A34A' },
       PARTIALLY_AVAILABLE: { background: '#FEF3C7', text: '#92400E', dot: '#F59E0B' },
@@ -59,6 +88,11 @@ const PALETTES = {
     primaryDark: '#1E40AF',
     primarySoft: '#172554',
     navButton: '#1F2937',
+    inputBackground: '#0F172A',
+    danger: '#FCA5A5',
+    dangerSoft: '#450A0A',
+    success: '#86EFAC',
+    successSoft: '#052E16',
     status: {
       AVAILABLE: { background: '#14532D', text: '#BBF7D0', dot: '#22C55E' },
       PARTIALLY_AVAILABLE: { background: '#78350F', text: '#FDE68A', dot: '#F59E0B' },
@@ -153,6 +187,68 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
   const rangeIsComplete = isRangeComplete(range);
   const rangePeriod = formatRangePeriod(range);
 
+  // Blackout request (Ready to Block card): the listing's real assets, the chosen asset and reason, and saving state
+  const [assets, setAssets] = useState([]);
+  const [assetsState, setAssetsState] = useState({ loading: rentalId !== null, error: rentalId === null ? 'This link does not point to a rental listing.' : null });
+  const [loadedTitle, setLoadedTitle] = useState(null);
+  const [selectedAssetId, setSelectedAssetId] = useState(null);
+  const [reason, setReason] = useState('');
+  const [showDraftErrors, setShowDraftErrors] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState(null);
+  const [successMessage, setSuccessMessage] = useState(null);
+  // Saved blackout periods of the listing (real data), shown on the calendar and in the Blocked Periods card
+  const [savedBlackouts, setSavedBlackouts] = useState([]);
+  const [blackoutsError, setBlackoutsError] = useState(null);
+  const [assetsRequest, setAssetsRequest] = useState(0);
+  const [blackoutsRequest, setBlackoutsRequest] = useState(0);
+
+  // Assets come from the rental details request; state only changes once it has finished
+  useEffect(() => {
+    if (rentalId === null) return undefined;
+    let active = true;
+    getRentalById(rentalId).then(
+      (rental) => {
+        if (!active) return;
+        setAssets(Array.isArray(rental.assets) ? rental.assets : []);
+        setLoadedTitle(typeof rental.title === 'string' ? rental.title.trim() : null);
+        setAssetsState({ loading: false, error: null });
+      },
+      (error) => {
+        if (!active) return;
+        setAssetsState({ loading: false, error: getRentalErrorMessage(error, "Couldn't load this listing's assets.") });
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [rentalId, assetsRequest]);
+
+  useEffect(() => {
+    if (rentalId === null) return undefined;
+    let active = true;
+    listBlackouts(rentalId).then(
+      (list) => {
+        if (!active) return;
+        setSavedBlackouts(list);
+        setBlackoutsError(null);
+      },
+      (error) => {
+        if (!active) return;
+        setBlackoutsError(getBlackoutErrorMessage(error));
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [rentalId, blackoutsRequest]);
+
+  const retryAssets = () => {
+    setAssetsState({ loading: true, error: null });
+    setAssetsRequest((n) => n + 1);
+  };
+
   const calendar = useMemo(
     () => getMockAvailabilityCalendar({ listingId: rentalId, year: visibleMonth.year, month: visibleMonth.month }),
     [rentalId, visibleMonth.year, visibleMonth.month]
@@ -162,9 +258,17 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
   const selectedDay = selectedDateKey ? findDay(calendar, selectedDateKey) : null;
   const assetName = (id) => calendar.assets.find((asset) => asset.id === id)?.assetIdentifier ?? `Asset ${id}`;
 
-  // The listing name, from the rental already loaded on the details screen
+  // The listing name: from the rental request, or the copy already loaded on the details screen meanwhile
   const rental = rentalId === null ? null : getLoadedRental(rentalId);
-  const listingName = (typeof rental?.title === 'string' && rental.title.trim()) || (rentalId === null ? 'Rental listing' : `Listing #${rentalId}`);
+  const listingName =
+    loadedTitle || (typeof rental?.title === 'string' && rental.title.trim()) || (rentalId === null ? 'Rental listing' : `Listing #${rentalId}`);
+  const savedBlackoutKeys = useMemo(
+    () => blackoutDayKeys(savedBlackouts, visibleMonth.year, visibleMonth.month),
+    [savedBlackouts, visibleMonth.year, visibleMonth.month]
+  );
+  const selectedAsset = assets.find((asset) => asset.id === selectedAssetId) ?? null;
+  const draftProblem = heldRange ? validateBlackoutDraft({ range: heldRange, assetId: selectedAssetId, reason }) : null;
+  const reasonLength = Array.from(reason.trim()).length;
 
   const changeMonth = (delta) => {
     const next = shiftMonth(visibleMonth, delta);
@@ -190,6 +294,48 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
     setHeldRange(range);
     setRange(EMPTY_RANGE);
     setIsSelectingRange(false);
+    setSaveError(null);
+    setSuccessMessage(null);
+  };
+
+  // Discard: drop the held period and what was entered for it
+  const discardBlackout = () => {
+    setHeldRange(null);
+    setSelectedAssetId(null);
+    setReason('');
+    setShowDraftErrors(false);
+    setSaveError(null);
+  };
+
+  // Confirm Block Dates: POST the blackout for the chosen asset; a failure keeps everything for a retry
+  const confirmBlackout = async () => {
+    if (savingRef.current || !heldRange) return;
+    const problem = validateBlackoutDraft({ range: heldRange, assetId: selectedAssetId, reason });
+    if (problem) {
+      setShowDraftErrors(true);
+      return;
+    }
+    savingRef.current = true;
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      const period = rangeToApiPeriod(heldRange);
+      await createBlackout(rentalId, { assetId: selectedAssetId, startDate: period.startDate, endDate: period.endDate, reason: reason.trim() });
+      const message = `${selectedAsset?.assetIdentifier ?? 'The asset'} is blocked for ${formatRangePeriod(heldRange)}.`;
+      setHeldRange(null);
+      setSelectedAssetId(null);
+      setReason('');
+      setShowDraftErrors(false);
+      setSuccessMessage(message);
+      // Reload the saved periods so the calendar and Blocked Periods show the new one
+      setBlackoutsRequest((n) => n + 1);
+      Alert.alert('Dates Blocked', message);
+    } catch (error) {
+      setSaveError(getBlackoutErrorMessage(error));
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
+    }
   };
 
   const handleDayPress = (dateKey) => {
@@ -298,7 +444,9 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
             {cells.map((cell, index) => {
               if (!cell) return <View key={`empty-${index}`} style={styles.dayCell} />;
               const day = findDay(calendar, cell.dateKey);
-              const tone = colors.status[day?.status] ?? colors.status.UNAVAILABLE;
+              // Days covered by a saved blackout period (real data) use the Blackout style
+              const hasSavedBlackout = savedBlackoutKeys.has(cell.dateKey);
+              const tone = hasSavedBlackout ? colors.status.BLACKOUT : colors.status[day?.status] ?? colors.status.UNAVAILABLE;
               const isToday = cell.dateKey === todayKey;
               // While blocking dates the range is shown instead of the single selected day
               const isSelected = !isSelectingRange && cell.dateKey === selectedDateKey;
@@ -325,7 +473,7 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
                   activeOpacity={0.75}
                   accessibilityRole="button"
                   accessibilityState={{ selected: isSelected || role !== null, disabled: isBlockedChoice }}
-                  accessibilityLabel={`${formatDateKey(cell.dateKey)}, ${DAY_STATUS_LABELS[day?.status] ?? 'No data'}${
+                  accessibilityLabel={`${formatDateKey(cell.dateKey)}, ${hasSavedBlackout ? 'Blocked' : DAY_STATUS_LABELS[day?.status] ?? 'No data'}${
                     role ? `, ${role === 'inside' ? 'in the selected range' : `range ${roleLabel.toLowerCase()}`}` : ''
                   }`}
                 >
@@ -333,7 +481,7 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
                     style={[
                       styles.dayText,
                       { color: filled ? '#FFFFFF' : role === 'inside' ? colors.primary : tone.text },
-                      day?.status === 'BOOKED' && !filled && role === null && styles.dayTextBooked,
+                      day?.status === 'BOOKED' && !hasSavedBlackout && !filled && role === null && styles.dayTextBooked,
                     ]}
                   >
                     {cell.day}
@@ -392,30 +540,163 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
             </View>
           </View>
         ) : heldRange ? (
-          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.primary }]}>
             <Text style={[styles.cardTitle, styles.cardTitleTight, { color: colors.text }]}>Ready to Block</Text>
             <Text style={[styles.periodText, { color: colors.text }]}>Selected period: {formatRangePeriod(heldRange)}</Text>
             <Text style={[styles.periodDays, { color: colors.textSecondary }]}>
-              {countRangeDays(heldRange)} {countRangeDays(heldRange) === 1 ? 'day' : 'days'} · Choosing the asset and reason comes next.
+              {countRangeDays(heldRange)} {countRangeDays(heldRange) === 1 ? 'day' : 'days'}
             </Text>
+
+            {/* Asset */}
+            <Text style={[styles.fieldLabel, { color: colors.text }]}>
+              Asset to block <Text style={{ color: colors.danger }}>*</Text>
+            </Text>
+            {assetsState.loading ? (
+              <View style={styles.inlineRow}>
+                <ActivityIndicator size="small" color={colors.primary} />
+                <Text style={[styles.inlineText, { color: colors.textSecondary }]}>Loading assets...</Text>
+              </View>
+            ) : assetsState.error ? (
+              <View style={styles.inlineRow}>
+                <Text style={[styles.inlineText, { color: colors.danger }]}>{assetsState.error}</Text>
+                {rentalId !== null ? (
+                  <TouchableOpacity onPress={retryAssets} hitSlop={8} accessibilityRole="button" accessibilityLabel="Retry loading assets">
+                    <Text style={[styles.retryText, { color: colors.primary }]}>Retry</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            ) : assets.length === 0 ? (
+              <Text style={[styles.inlineText, { color: colors.textSecondary }]}>This listing has no assets to block. Add assets first.</Text>
+            ) : (
+              <View style={styles.assetChips}>
+                {assets.map((asset) => {
+                  const selected = asset.id === selectedAssetId;
+                  return (
+                    <TouchableOpacity
+                      key={asset.id}
+                      style={[
+                        styles.assetChip,
+                        { borderColor: selected ? colors.primary : colors.border, backgroundColor: selected ? colors.primarySoft : colors.surface },
+                      ]}
+                      onPress={() => setSelectedAssetId(asset.id)}
+                      disabled={isSaving}
+                      activeOpacity={0.8}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected, disabled: isSaving }}
+                      accessibilityLabel={`${asset.assetIdentifier}, ${asset.status}`}
+                    >
+                      {selected ? <Ionicons name="checkmark-circle" size={16} color={colors.primary} style={styles.assetChipIcon} /> : null}
+                      <Text style={[styles.assetChipText, { color: selected ? colors.primary : colors.text }]} numberOfLines={1}>
+                        {asset.assetIdentifier}
+                      </Text>
+                      <AssetStatusBadge status={asset.status} />
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
+            {showDraftErrors && !Number.isInteger(selectedAssetId) && assets.length > 0 ? (
+              <Text style={[styles.fieldError, { color: colors.danger }]}>Select the asset to block.</Text>
+            ) : null}
+
+            {/* Reason */}
+            <Text style={[styles.fieldLabel, { color: colors.text }]}>
+              Reason <Text style={{ color: colors.danger }}>*</Text>
+            </Text>
+            <TextInput
+              style={[
+                styles.reasonInput,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.inputBackground,
+                  borderColor: showDraftErrors && (!reason.trim() || reasonLength > BLACKOUT_REASON_MAX_LENGTH) ? colors.danger : colors.border,
+                },
+              ]}
+              value={reason}
+              onChangeText={setReason}
+              placeholder="e.g. Under maintenance"
+              placeholderTextColor={colors.textMuted}
+              maxLength={BLACKOUT_REASON_MAX_LENGTH + 20}
+              multiline
+              editable={!isSaving}
+              accessibilityLabel="Reason for blocking these dates"
+            />
+            <View style={styles.reasonFooter}>
+              <Text style={[styles.fieldError, { color: colors.danger }]}>
+                {showDraftErrors && !reason.trim() ? 'Enter a reason for blocking these dates.' : ''}
+                {reasonLength > BLACKOUT_REASON_MAX_LENGTH ? `The reason must be ${BLACKOUT_REASON_MAX_LENGTH} characters or fewer.` : ''}
+              </Text>
+              <Text style={[styles.counter, { color: reasonLength > BLACKOUT_REASON_MAX_LENGTH ? colors.danger : colors.textMuted }]}>
+                {reasonLength}/{BLACKOUT_REASON_MAX_LENGTH}
+              </Text>
+            </View>
+
+            {/* Confirmation summary */}
+            <View style={[styles.confirmBox, { backgroundColor: colors.background, borderColor: colors.border }]}>
+              {[
+                ['Asset', selectedAsset?.assetIdentifier ?? 'Not selected'],
+                ['Start date', formatDateKey(heldRange.startKey)],
+                ['End date', `${formatDateKey(heldRange.endKey)} (last blocked day)`],
+                ['Blocked days', String(countRangeDays(heldRange))],
+                ['Reason', reason.trim() || 'Not entered'],
+              ].map(([label, value]) => (
+                <View key={label} style={styles.confirmRow}>
+                  <Text style={[styles.confirmLabel, { color: colors.textSecondary }]}>{label}</Text>
+                  <Text style={[styles.confirmValue, { color: colors.text }]}>{value}</Text>
+                </View>
+              ))}
+            </View>
+
+            {saveError ? (
+              <View style={[styles.messageBox, { backgroundColor: colors.dangerSoft }]} accessibilityRole="alert">
+                <Text style={[styles.messageText, { color: colors.danger }]}>{saveError}</Text>
+              </View>
+            ) : null}
+
             <View style={styles.actionRow}>
               <TouchableOpacity
-                style={[styles.secondaryButton, { borderColor: colors.primary }]}
+                style={[styles.secondaryButton, { borderColor: colors.primary }, isSaving && styles.buttonDisabled]}
                 onPress={startBlocking}
+                disabled={isSaving}
                 activeOpacity={0.8}
                 accessibilityRole="button"
               >
                 <Text style={[styles.secondaryButtonText, { color: colors.primary }]}>Change Dates</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.secondaryButton, { borderColor: colors.border }]}
-                onPress={() => setHeldRange(null)}
+                style={[styles.secondaryButton, { borderColor: colors.border }, isSaving && styles.buttonDisabled]}
+                onPress={discardBlackout}
+                disabled={isSaving}
                 activeOpacity={0.8}
                 accessibilityRole="button"
               >
                 <Text style={[styles.secondaryButtonText, { color: colors.textSecondary }]}>Discard</Text>
               </TouchableOpacity>
             </View>
+            <TouchableOpacity
+              style={[styles.confirmButton, { backgroundColor: colors.primary }, (isSaving || (showDraftErrors && draftProblem)) && styles.buttonDisabled]}
+              onPress={confirmBlackout}
+              disabled={isSaving}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: isSaving, busy: isSaving }}
+              accessibilityLabel={isSaving ? 'Saving blocked dates' : 'Confirm block dates'}
+            >
+              {isSaving ? (
+                <View style={styles.inlineRow}>
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                  <Text style={[styles.primaryButtonText, styles.savingText]}>Saving...</Text>
+                </View>
+              ) : (
+                <Text style={styles.primaryButtonText}>Confirm Block Dates</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
+        {successMessage && !heldRange && !isSelectingRange ? (
+          <View style={[styles.messageBox, { backgroundColor: colors.successSoft }]} accessibilityRole="alert">
+            <Text style={[styles.messageText, { color: colors.success }]}>{successMessage}</Text>
           </View>
         ) : null}
 
@@ -495,6 +776,33 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
             <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
               {isCurrentMonth ? 'Tap a date to see its details.' : 'Tap a date in this month to see its details.'}
             </Text>
+          )}
+        </View>
+
+        {/* Saved blackout periods (real data) */}
+        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>Blocked Periods</Text>
+          {blackoutsError ? (
+            <View style={styles.inlineRow}>
+              <Text style={[styles.inlineText, { color: colors.danger }]}>{blackoutsError}</Text>
+              <TouchableOpacity onPress={() => setBlackoutsRequest((n) => n + 1)} hitSlop={8} accessibilityRole="button">
+                <Text style={[styles.retryText, { color: colors.primary }]}>Retry</Text>
+              </TouchableOpacity>
+            </View>
+          ) : savedBlackouts.length === 0 ? (
+            <Text style={[styles.emptyText, { color: colors.textSecondary }]}>No blocked periods yet.</Text>
+          ) : (
+            savedBlackouts.map((blackout) => (
+              <View key={blackout.id} style={[styles.blackoutRow, { borderColor: colors.border }]}>
+                <View style={[styles.countDot, { backgroundColor: colors.status.BLACKOUT.dot }]} />
+                <View style={styles.blackoutText}>
+                  <Text style={[styles.blackoutPeriod, { color: colors.text }]}>{formatBlackoutPeriod(blackout) ?? 'Unknown dates'}</Text>
+                  <Text style={[styles.blackoutMeta, { color: colors.textSecondary }]} numberOfLines={2}>
+                    {(blackout.asset?.assetIdentifier ?? `Asset ${blackout.rentalAssetId}`) + ' · ' + blackout.reason}
+                  </Text>
+                </View>
+              </View>
+            ))
           )}
         </View>
       </ScrollView>
@@ -693,6 +1001,124 @@ const styles = StyleSheet.create({
   },
   buttonDisabled: {
     opacity: 0.45,
+  },
+  fieldLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    marginTop: 14,
+    marginBottom: 8,
+  },
+  fieldError: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '500',
+    marginTop: 4,
+  },
+  inlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  inlineText: {
+    fontSize: 13,
+  },
+  retryText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  assetChips: {
+    gap: 8,
+  },
+  assetChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 44,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1.5,
+  },
+  assetChipIcon: {
+    marginRight: 6,
+  },
+  assetChipText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
+    marginRight: 8,
+  },
+  reasonInput: {
+    minHeight: 64,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 15,
+    textAlignVertical: 'top',
+  },
+  reasonFooter: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+  },
+  counter: {
+    fontSize: 12,
+    marginTop: 4,
+    marginLeft: 8,
+  },
+  confirmBox: {
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  confirmRow: {
+    flexDirection: 'row',
+    paddingVertical: 4,
+  },
+  confirmLabel: {
+    width: 100,
+    fontSize: 13,
+  },
+  confirmValue: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  messageBox: {
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 10,
+  },
+  messageText: {
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  confirmButton: {
+    marginTop: 10,
+    minHeight: 48,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  savingText: {
+    marginLeft: 8,
+  },
+  blackoutRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingVertical: 8,
+    borderTopWidth: 1,
+  },
+  blackoutText: {
+    flex: 1,
+  },
+  blackoutPeriod: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  blackoutMeta: {
+    marginTop: 2,
+    fontSize: 13,
   },
   legendGrid: {
     flexDirection: 'row',
