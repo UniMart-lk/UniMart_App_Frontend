@@ -305,6 +305,8 @@ export default function RentalDetailsScreen() {
               style={styles.rentalImage}
               contentFit="cover"
               cachePolicy="memory-disk"
+              // The screen's main image: fetched ahead of other pending image requests on slow networks
+              priority="high"
               transition={200}
               onError={() => setFailedImageUrl(imageUrl)}
               accessibilityLabel={title}
