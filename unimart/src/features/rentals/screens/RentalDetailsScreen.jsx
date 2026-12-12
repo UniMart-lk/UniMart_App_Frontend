@@ -162,6 +162,8 @@ export default function RentalDetailsScreen() {
 
   // Remember which image url failed, so a different rental or url tries again (same approach as RentalCard)
   const [failedImageUrl, setFailedImageUrl] = useState(null);
+  // The url whose image has finished loading; until then a spinner shows under the image
+  const [loadedImageUrl, setLoadedImageUrl] = useState(null);
   const [isBookModalVisible, setIsBookModalVisible] = useState(false);
   // True while a directions link is being opened, so rapid taps do not open Maps several times.
   // A ref, not state: it changes synchronously and needs no re-render or loading UI.
@@ -265,6 +267,7 @@ export default function RentalDetailsScreen() {
 
   const imageUrl = getValidImageUrl(rental.primaryImageUrl);
   const showImage = imageUrl !== null && failedImageUrl !== imageUrl;
+  const imageLoading = showImage && loadedImageUrl !== imageUrl;
 
   // Shown only when the rental has asset records, so availability is never made up
   const totalAssets = Array.isArray(rental.assets) ? getTotalAssetCount(rental.assets) : 0;
@@ -299,6 +302,11 @@ export default function RentalDetailsScreen() {
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
         {/* 1. IMAGE */}
         <View style={styles.imageSection}>
+          {imageLoading ? (
+            <View style={styles.imageLoading} pointerEvents="none">
+              <ActivityIndicator size="small" color="#64748B" accessibilityLabel="Loading image" />
+            </View>
+          ) : null}
           {showImage ? (
             <Image
               source={{ uri: imageUrl }}
@@ -308,6 +316,7 @@ export default function RentalDetailsScreen() {
               // The screen's main image: fetched ahead of other pending image requests on slow networks
               priority="high"
               transition={200}
+              onLoad={() => setLoadedImageUrl(imageUrl)}
               onError={() => setFailedImageUrl(imageUrl)}
               accessibilityLabel={title}
             />
@@ -558,6 +567,12 @@ const styles = StyleSheet.create({
   },
   imagePlaceholder: {
     backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  // Behind the image (rendered first), so the image fades in over the spinner
+  imageLoading: {
+    ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
   },
