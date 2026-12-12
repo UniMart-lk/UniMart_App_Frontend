@@ -375,6 +375,7 @@ export default function RentalDetailsScreen() {
               <View style={styles.manageButtons}>
                 <ManageButton icon="create-outline" label="Edit Listing" onPress={() => openOwnerRoute('/editRental')} />
                 <ManageButton icon="cube-outline" label="Manage Assets" onPress={() => openOwnerRoute('/rentalAssets')} />
+                <ManageButton icon="calendar-outline" label="Availability Calendar" onPress={() => openOwnerRoute('/providerCalendar')} />
                 {rental.itemType === 'VEHICLE' ? (
                   <ManageButton icon="location-outline" label="Change Pickup Location" onPress={() => openOwnerRoute('/editRentalLocation')} />
                 ) : null}
