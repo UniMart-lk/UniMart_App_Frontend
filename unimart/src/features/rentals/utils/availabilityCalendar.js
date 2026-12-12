@@ -91,3 +91,62 @@ export function summarizeMonth(calendar) {
 
 /** The day entry for a date key, or null */
 export const findDay = (calendar, dateKey) => calendar?.days?.find((day) => day.date === dateKey) ?? null;
+
+// ---------- date-range selection (blocking dates) ----------
+// A range is { startKey, endKey } of date keys; endKey is null until the second tap. Both days are included, so a
+// one-day block has startKey === endKey. Date keys (YYYY-MM-DD) compare correctly as text.
+
+export const EMPTY_RANGE = { startKey: null, endKey: null };
+
+/**
+ * The range after tapping a day:
+ * - no start yet, or a complete range: the day becomes a new start (changing the range)
+ * - a start only: a day on or after it becomes the end; an earlier day becomes the new start
+ */
+export function nextRangeSelection(range, dateKey) {
+  if (!range?.startKey || range.endKey) return { startKey: dateKey, endKey: null };
+  if (dateKey < range.startKey) return { startKey: dateKey, endKey: null };
+  return { startKey: range.startKey, endKey: dateKey };
+}
+
+/** True when both days are chosen and the end is not before the start */
+export const isRangeComplete = (range) => Boolean(range?.startKey && range?.endKey && range.endKey >= range.startKey);
+
+/**
+ * How a day sits in the range: 'single' (one-day range), 'start', 'end', 'inside', or null
+ */
+export function rangeRole(range, dateKey) {
+  if (!range?.startKey) return null;
+  if (!range.endKey) return dateKey === range.startKey ? 'start' : null;
+  if (range.startKey === range.endKey && dateKey === range.startKey) return 'single';
+  if (dateKey === range.startKey) return 'start';
+  if (dateKey === range.endKey) return 'end';
+  return dateKey > range.startKey && dateKey < range.endKey ? 'inside' : null;
+}
+
+const keyToDate = (dateKey) => {
+  const [year, month, day] = dateKey.split('-').map(Number);
+  return new Date(year, month - 1, day);
+};
+
+/** Number of days in a complete range, both ends included (0 when incomplete) */
+export function countRangeDays(range) {
+  if (!isRangeComplete(range)) return 0;
+  return Math.round((keyToDate(range.endKey) - keyToDate(range.startKey)) / 86400000) + 1;
+}
+
+/**
+ * Readable period, e.g. "December 15 – December 20, 2026", "December 30, 2026 – January 2, 2027",
+ * or "December 15, 2026" for one day; null when incomplete
+ */
+export function formatRangePeriod(range) {
+  if (!isRangeComplete(range)) return null;
+  const start = keyToDate(range.startKey);
+  const end = keyToDate(range.endKey);
+  const withYear = { month: 'long', day: 'numeric', year: 'numeric' };
+  if (range.startKey === range.endKey) return start.toLocaleDateString('en-US', withYear);
+  if (start.getFullYear() === end.getFullYear()) {
+    return `${start.toLocaleDateString('en-US', { month: 'long', day: 'numeric' })} – ${end.toLocaleDateString('en-US', withYear)}`;
+  }
+  return `${start.toLocaleDateString('en-US', withYear)} – ${end.toLocaleDateString('en-US', withYear)}`;
+}

@@ -8,12 +8,18 @@ import { getLoadedRental } from '../services/rentalService';
 import {
   DAY_STATUSES,
   DAY_STATUS_LABELS,
+  EMPTY_RANGE,
   WEEKDAYS,
   buildMonthCells,
+  countRangeDays,
   currentMonth,
   findDay,
   formatDateKey,
   formatMonthLabel,
+  formatRangePeriod,
+  isRangeComplete,
+  nextRangeSelection,
+  rangeRole,
   shiftMonth,
   summarizeMonth,
   toDateKey,
@@ -31,6 +37,7 @@ const PALETTES = {
     textSecondary: '#64748B',
     textMuted: '#94A3B8',
     primary: '#2563EB',
+    primaryDark: '#1D4ED8',
     primarySoft: '#EFF6FF',
     navButton: '#FFFFFF',
     status: {
@@ -49,6 +56,7 @@ const PALETTES = {
     textSecondary: '#94A3B8',
     textMuted: '#64748B',
     primary: '#3B82F6',
+    primaryDark: '#1E40AF',
     primarySoft: '#172554',
     navButton: '#1F2937',
     status: {
@@ -64,7 +72,7 @@ const PALETTES = {
 const assetWord = (count) => (count === 1 ? 'asset' : 'assets');
 const dayWord = (count) => (count === 1 ? 'day' : 'days');
 
-function Legend({ colors }) {
+function Legend({ colors, showRange }) {
   return (
     <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <Text style={[styles.cardTitle, { color: colors.text }]}>Legend</Text>
@@ -79,6 +87,18 @@ function Legend({ colors }) {
           <View style={[styles.legendSwatch, styles.legendToday, { borderColor: colors.primary, backgroundColor: colors.primarySoft }]} />
           <Text style={[styles.legendText, { color: colors.textSecondary }]}>Today</Text>
         </View>
+        {showRange ? (
+          <>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendSwatch, { backgroundColor: colors.primary, borderColor: colors.primaryDark }]} />
+              <Text style={[styles.legendText, { color: colors.textSecondary }]}>Start / end</Text>
+            </View>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendSwatch, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]} />
+              <Text style={[styles.legendText, { color: colors.textSecondary }]}>Selected range</Text>
+            </View>
+          </>
+        ) : null}
       </View>
     </View>
   );
@@ -125,6 +145,14 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
   // Today is selected while its month is shown; another month starts with nothing selected
   const [selectedDateKey, setSelectedDateKey] = useState(todayKey);
 
+  // Block Dates: selection mode, the range being picked (date keys, kept while changing months) and the period held
+  // after Continue for the next step (choosing the asset and reason). Nothing is saved anywhere yet.
+  const [isSelectingRange, setIsSelectingRange] = useState(false);
+  const [range, setRange] = useState(EMPTY_RANGE);
+  const [heldRange, setHeldRange] = useState(null);
+  const rangeIsComplete = isRangeComplete(range);
+  const rangePeriod = formatRangePeriod(range);
+
   const calendar = useMemo(
     () => getMockAvailabilityCalendar({ listingId: rentalId, year: visibleMonth.year, month: visibleMonth.month }),
     [rentalId, visibleMonth.year, visibleMonth.month]
@@ -143,6 +171,35 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
     setVisibleMonth(next);
     const showsToday = next.year === now.getFullYear() && next.month === now.getMonth() + 1;
     setSelectedDateKey(showsToday ? todayKey : null);
+  };
+
+  // Enter selection mode, starting from the held period when changing it
+  const startBlocking = () => {
+    setRange(heldRange ?? EMPTY_RANGE);
+    setIsSelectingRange(true);
+  };
+  // Cancel: leave selection mode without keeping the range being picked
+  const cancelBlocking = () => {
+    setRange(EMPTY_RANGE);
+    setIsSelectingRange(false);
+  };
+  const clearRange = () => setRange(EMPTY_RANGE);
+  // Continue: hold the complete range for the next step and leave selection mode
+  const continueBlocking = () => {
+    if (!rangeIsComplete) return;
+    setHeldRange(range);
+    setRange(EMPTY_RANGE);
+    setIsSelectingRange(false);
+  };
+
+  const handleDayPress = (dateKey) => {
+    if (!isSelectingRange) {
+      setSelectedDateKey(dateKey);
+      return;
+    }
+    // A blackout must end in the future, so days before today cannot be part of it
+    if (dateKey < todayKey) return;
+    setRange((current) => nextRangeSelection(current, dateKey));
   };
 
   const goBack = () => {
@@ -178,6 +235,32 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
           <Ionicons name="information-circle" size={18} color={colors.primary} style={styles.noticeIcon} />
           <Text style={[styles.noticeText, { color: colors.primary }]}>Showing sample data until the calendar is connected to your bookings.</Text>
         </View>
+
+        {isSelectingRange ? (
+          <View style={[styles.instruction, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]} accessibilityLiveRegion="polite">
+            <Ionicons name="hand-left-outline" size={18} color={colors.primary} style={styles.noticeIcon} />
+            <Text style={[styles.noticeText, { color: colors.primary }]}>
+              {!range.startKey
+                ? 'Tap the first day to block.'
+                : !range.endKey
+                  ? 'Now tap the last day to block (the same day blocks just one day).'
+                  : 'Tap any day to start a new range.'}
+              {' '}Earlier days than the start begin a new range.
+            </Text>
+          </View>
+        ) : (
+          <TouchableOpacity
+            style={[styles.blockButton, { borderColor: colors.primary, backgroundColor: colors.surface }]}
+            onPress={startBlocking}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Block dates"
+            accessibilityHint="Select a start and end date when an asset is unavailable"
+          >
+            <Ionicons name="remove-circle-outline" size={18} color={colors.primary} style={styles.blockButtonIcon} />
+            <Text style={[styles.blockButtonText, { color: colors.primary }]}>Block Dates</Text>
+          </TouchableOpacity>
+        )}
 
         {/* B. Monthly calendar */}
         <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -216,40 +299,128 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
               if (!cell) return <View key={`empty-${index}`} style={styles.dayCell} />;
               const day = findDay(calendar, cell.dateKey);
               const tone = colors.status[day?.status] ?? colors.status.UNAVAILABLE;
-              const isSelected = cell.dateKey === selectedDateKey;
               const isToday = cell.dateKey === todayKey;
+              // While blocking dates the range is shown instead of the single selected day
+              const isSelected = !isSelectingRange && cell.dateKey === selectedDateKey;
+              const role = isSelectingRange ? rangeRole(range, cell.dateKey) : null;
+              const isRangeEdge = role === 'start' || role === 'end' || role === 'single';
+              const isBlockedChoice = isSelectingRange && cell.dateKey < todayKey;
+              const filled = isSelected || isRangeEdge;
+              const roleLabel = role === 'start' ? 'Start' : role === 'end' ? 'End' : role === 'single' ? '1 day' : null;
               return (
                 <TouchableOpacity
                   key={cell.dateKey}
                   style={[
                     styles.dayCell,
                     { backgroundColor: tone.background },
-                    isToday && !isSelected && [styles.dayCellToday, { borderColor: colors.primary }],
+                    isToday && !filled && [styles.dayCellToday, { borderColor: colors.primary }],
                     isSelected && [styles.dayCellSelected, { borderColor: colors.primary, backgroundColor: colors.primary }],
+                    role === 'inside' && { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+                    (role === 'start' || role === 'single') && { backgroundColor: colors.primary, borderColor: colors.primary },
+                    role === 'end' && { backgroundColor: colors.primaryDark, borderColor: colors.primaryDark },
+                    isBlockedChoice && styles.dayCellDisabled,
                   ]}
-                  onPress={() => setSelectedDateKey(cell.dateKey)}
+                  onPress={() => handleDayPress(cell.dateKey)}
+                  disabled={isBlockedChoice}
                   activeOpacity={0.75}
                   accessibilityRole="button"
-                  accessibilityState={{ selected: isSelected }}
-                  accessibilityLabel={`${formatDateKey(cell.dateKey)}, ${DAY_STATUS_LABELS[day?.status] ?? 'No data'}`}
+                  accessibilityState={{ selected: isSelected || role !== null, disabled: isBlockedChoice }}
+                  accessibilityLabel={`${formatDateKey(cell.dateKey)}, ${DAY_STATUS_LABELS[day?.status] ?? 'No data'}${
+                    role ? `, ${role === 'inside' ? 'in the selected range' : `range ${roleLabel.toLowerCase()}`}` : ''
+                  }`}
                 >
                   <Text
                     style={[
                       styles.dayText,
-                      { color: isSelected ? '#FFFFFF' : tone.text },
-                      day?.status === 'BOOKED' && !isSelected && styles.dayTextBooked,
+                      { color: filled ? '#FFFFFF' : role === 'inside' ? colors.primary : tone.text },
+                      day?.status === 'BOOKED' && !filled && role === null && styles.dayTextBooked,
                     ]}
                   >
                     {cell.day}
                   </Text>
+                  {roleLabel ? <Text style={styles.dayRoleText}>{roleLabel}</Text> : null}
                 </TouchableOpacity>
               );
             })}
           </View>
         </View>
 
+        {isSelectingRange ? (
+          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.primary }]}>
+            <Text style={[styles.cardTitle, styles.cardTitleTight, { color: colors.text }]}>Block Dates</Text>
+            <Text style={[styles.periodText, { color: rangeIsComplete ? colors.text : colors.textSecondary }]} accessibilityLiveRegion="polite">
+              {rangeIsComplete
+                ? `Selected period: ${rangePeriod}`
+                : range.startKey
+                  ? `Start: ${formatDateKey(range.startKey)}. Select the end date.`
+                  : 'No dates selected yet.'}
+            </Text>
+            {rangeIsComplete ? (
+              <Text style={[styles.periodDays, { color: colors.textSecondary }]}>
+                {countRangeDays(range)} {countRangeDays(range) === 1 ? 'day' : 'days'}
+              </Text>
+            ) : null}
+            <View style={styles.actionRow}>
+              <TouchableOpacity
+                style={[styles.secondaryButton, { borderColor: colors.primary }]}
+                onPress={cancelBlocking}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+              >
+                <Text style={[styles.secondaryButtonText, { color: colors.primary }]}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.secondaryButton, { borderColor: colors.border }, !range.startKey && styles.buttonDisabled]}
+                onPress={clearRange}
+                disabled={!range.startKey}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: !range.startKey }}
+              >
+                <Text style={[styles.secondaryButtonText, { color: colors.textSecondary }]}>Clear Selection</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.primaryButton, { backgroundColor: colors.primary }, !rangeIsComplete && styles.buttonDisabled]}
+                onPress={continueBlocking}
+                disabled={!rangeIsComplete}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: !rangeIsComplete }}
+              >
+                <Text style={styles.primaryButtonText}>Continue</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : heldRange ? (
+          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.cardTitle, styles.cardTitleTight, { color: colors.text }]}>Ready to Block</Text>
+            <Text style={[styles.periodText, { color: colors.text }]}>Selected period: {formatRangePeriod(heldRange)}</Text>
+            <Text style={[styles.periodDays, { color: colors.textSecondary }]}>
+              {countRangeDays(heldRange)} {countRangeDays(heldRange) === 1 ? 'day' : 'days'} · Choosing the asset and reason comes next.
+            </Text>
+            <View style={styles.actionRow}>
+              <TouchableOpacity
+                style={[styles.secondaryButton, { borderColor: colors.primary }]}
+                onPress={startBlocking}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+              >
+                <Text style={[styles.secondaryButtonText, { color: colors.primary }]}>Change Dates</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.secondaryButton, { borderColor: colors.border }]}
+                onPress={() => setHeldRange(null)}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+              >
+                <Text style={[styles.secondaryButtonText, { color: colors.textSecondary }]}>Discard</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
+
         {/* C. Legend */}
-        <Legend colors={colors} />
+        <Legend colors={colors} showRange={isSelectingRange} />
 
         {/* D. Monthly summary */}
         <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -445,6 +616,83 @@ const styles = StyleSheet.create({
   },
   dayTextBooked: {
     textDecorationLine: 'line-through',
+  },
+  dayCellDisabled: {
+    opacity: 0.35,
+  },
+  dayRoleText: {
+    fontSize: 8,
+    fontWeight: '700',
+    color: '#FFFFFF',
+    marginTop: -1,
+  },
+  blockButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 46,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    marginBottom: 12,
+  },
+  blockButtonIcon: {
+    marginRight: 8,
+  },
+  blockButtonText: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  instruction: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  periodText: {
+    fontSize: 15,
+    fontWeight: '600',
+    marginTop: 6,
+  },
+  periodDays: {
+    fontSize: 13,
+    marginTop: 2,
+  },
+  actionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  secondaryButton: {
+    flexGrow: 1,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryButtonText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  primaryButton: {
+    flexGrow: 1,
+    minHeight: 44,
+    paddingHorizontal: 16,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryButtonText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  buttonDisabled: {
+    opacity: 0.45,
   },
   legendGrid: {
     flexDirection: 'row',
