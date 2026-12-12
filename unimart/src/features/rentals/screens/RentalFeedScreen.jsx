@@ -329,7 +329,7 @@ export default function RentalFeedScreen() {
         {/* The list stays mounted but hidden in Map View, so its scroll position and rendered cards survive
             switching views. It keeps the same place in the tree in both views, so React never remounts it. */}
         <FlatList
-          style={[isMapView ? styles.hidden : undefined, searching && styles.dimmed]}
+          style={[isMapView ? styles.hiddenList : undefined, searching && styles.dimmed]}
           data={rentals}
           keyExtractor={keyExtractor}
           renderItem={renderItem}
@@ -418,6 +418,8 @@ export default function RentalFeedScreen() {
             onSubmitEditing={submitKeyword}
             placeholder="Search vehicles, equipment..."
             placeholderTextColor="#94A3B8"
+            // Keeps the Android placeholder on one line with large fonts; otherwise it wraps and is clipped
+            numberOfLines={1}
             returnKeyType="search"
             maxLength={KEYWORD_MAX_LENGTH}
             autoCorrect={false}
@@ -654,6 +656,16 @@ const styles = StyleSheet.create({
   hidden: {
     display: 'none',
   },
+  // The list in Map View. With pull-to-refresh on Android, the list sits inside a native refresh wrapper that gets
+  // only the size styles (display goes to the inner list), so the wrapper is also given no size; otherwise it keeps
+  // growing and leaves the map half the screen. flexGrow is set explicitly because the ScrollView's own flexGrow: 1
+  // would win over a flex shorthand.
+  hiddenList: {
+    display: 'none',
+    flexGrow: 0,
+    flexShrink: 0,
+    height: 0,
+  },
   listContent: {
     paddingTop: 4,
   },
@@ -797,8 +809,10 @@ const styles = StyleSheet.create({
     borderColor: '#2563EB',
   },
   // The scroll view carries the full-width underline; the row inside only holds the tabs
+  // A ScrollView may shrink by default; without flexShrink 0 the long results list squashes these rows on Android
   tabScroll: {
     flexGrow: 0,
+    flexShrink: 0,
     marginTop: 8,
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
@@ -827,6 +841,7 @@ const styles = StyleSheet.create({
   },
   chipScroll: {
     flexGrow: 0,
+    flexShrink: 0,
     marginTop: 10,
   },
   chipRow: {
