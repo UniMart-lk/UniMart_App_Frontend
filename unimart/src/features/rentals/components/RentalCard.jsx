@@ -152,15 +152,19 @@ function RentalCard({ item, onPress }) {
   const cardContent = (
     <>
       {showImage ? (
-        <Image
-          source={{ uri: imageUrl }}
-          style={styles.image}
-          contentFit="cover"
-          cachePolicy="memory-disk"
-          transition={200}
-          recyclingKey={imageRecyclingKey}
-          onError={() => setFailedImage({ item, url: imageUrl })}
-        />
+        <View style={[styles.image, styles.imagePlaceholder]}>
+          {/* Loading cue: a static icon (no state, no animation) that the image covers as it fades in */}
+          <Ionicons name="image-outline" size={32} color="#CBD5E1" />
+          <Image
+            source={{ uri: imageUrl }}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            transition={200}
+            recyclingKey={imageRecyclingKey}
+            onError={() => setFailedImage({ item, url: imageUrl })}
+          />
+        </View>
       ) : (
         <View style={[styles.image, styles.imagePlaceholder]}>
           <Text style={styles.imagePlaceholderText}>No image available</Text>
