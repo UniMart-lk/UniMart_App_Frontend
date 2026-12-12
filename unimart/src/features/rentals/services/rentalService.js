@@ -447,3 +447,29 @@ export async function listBlackouts(listingId, filters = {}) {
   }
   return blackouts;
 }
+
+/**
+ * A message that is safe to show for a failed blackout delete (never raw server output)
+ * @param {Error & { status?: number }} error - as thrown by apiRequest
+ * @returns {string}
+ */
+export function getBlackoutDeleteErrorMessage(error) {
+  const status = error?.status;
+  if (status === 401) return 'Your session has expired. Please log in again.';
+  if (status === 403) return "You aren't allowed to change blocked dates for this listing.";
+  if (status === 404) return 'This blackout period could not be found. It may already have been removed.';
+  if (status === 0 || status === 408) return "Can't reach the UniMart server. Check your connection and try again.";
+  return "Couldn't remove the blackout period. Please try again.";
+}
+
+/**
+ * Remove a blackout period of the provider's listing (authenticated owner)
+ * DELETE /api/rentals/listings/:id/blackout-dates/:blackoutId
+ * @param {number|string} listingId
+ * @param {number|string} blackoutId
+ * @returns {Promise<object|null>} the deleted blackout as returned by the backend
+ */
+export async function deleteBlackout(listingId, blackoutId) {
+  const response = await apiRequest(`${blackoutsPath(listingId)}/${encodeURIComponent(blackoutId)}`, { method: 'DELETE' });
+  return response?.data?.blackout ?? null;
+}

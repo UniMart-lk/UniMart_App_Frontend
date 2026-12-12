@@ -16,6 +16,8 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import {
   createBlackout,
+  deleteBlackout,
+  getBlackoutDeleteErrorMessage,
   getBlackoutErrorMessage,
   getLoadedRental,
   getRentalById,
@@ -203,6 +205,12 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
   const [blackoutsError, setBlackoutsError] = useState(null);
   const [assetsRequest, setAssetsRequest] = useState(0);
   const [blackoutsRequest, setBlackoutsRequest] = useState(0);
+  // Unblock: the period being removed (one at a time; the ref blocks repeated taps before React re-renders),
+  // a message per period whose removal failed, and the last success message
+  const [deletingBlackoutId, setDeletingBlackoutId] = useState(null);
+  const deletingRef = useRef(false);
+  const [deleteErrors, setDeleteErrors] = useState({});
+  const [unblockMessage, setUnblockMessage] = useState(null);
 
   // Assets come from the rental details request; state only changes once it has finished
   useEffect(() => {
@@ -336,6 +344,50 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
       savingRef.current = false;
       setIsSaving(false);
     }
+  };
+
+  // Removes a saved blackout once the provider has confirmed; a failure keeps it listed for a retry
+  const removeBlackout = async (blackout) => {
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    setDeletingBlackoutId(blackout.id);
+    setUnblockMessage(null);
+    setDeleteErrors((current) => {
+      const { [blackout.id]: _previous, ...rest } = current;
+      return rest;
+    });
+    const assetLabel = blackout.asset?.assetIdentifier ?? `Asset ${blackout.rentalAssetId}`;
+    const period = formatBlackoutPeriod(blackout) ?? 'these dates';
+    try {
+      await deleteBlackout(rentalId, blackout.id);
+      // Deleted on the server: drop it now, then reload the list (and the calendar markings) from the API
+      setSavedBlackouts((current) => current.filter((item) => item.id !== blackout.id));
+      setBlackoutsRequest((n) => n + 1);
+      const message = `${assetLabel} is no longer blocked for ${period}.`;
+      setUnblockMessage(message);
+      Alert.alert('Blackout Removed', message);
+    } catch (error) {
+      setDeleteErrors((current) => ({ ...current, [blackout.id]: getBlackoutDeleteErrorMessage(error) }));
+      // Not found: it may have been removed elsewhere, so resync the list
+      if (error?.status === 404) setBlackoutsRequest((n) => n + 1);
+    } finally {
+      deletingRef.current = false;
+      setDeletingBlackoutId(null);
+    }
+  };
+
+  // Asks before removing; nothing is sent unless the provider confirms
+  const confirmRemoveBlackout = (blackout) => {
+    if (deletingRef.current) return;
+    Alert.alert(
+      'Remove Blackout Period?',
+      'Are you sure you want to remove this blackout period? The selected asset will become available for these dates, subject to other availability restrictions.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Remove Blackout', style: 'destructive', onPress: () => removeBlackout(blackout) },
+      ],
+      { cancelable: true }
+    );
   };
 
   const handleDayPress = (dateKey) => {
@@ -782,6 +834,11 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
         {/* Saved blackout periods (real data) */}
         <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <Text style={[styles.cardTitle, { color: colors.text }]}>Blocked Periods</Text>
+          {unblockMessage ? (
+            <View style={[styles.messageBox, styles.unblockMessage, { backgroundColor: colors.successSoft }]} accessibilityRole="alert">
+              <Text style={[styles.messageText, { color: colors.success }]}>{unblockMessage}</Text>
+            </View>
+          ) : null}
           {blackoutsError ? (
             <View style={styles.inlineRow}>
               <Text style={[styles.inlineText, { color: colors.danger }]}>{blackoutsError}</Text>
@@ -792,17 +849,46 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
           ) : savedBlackouts.length === 0 ? (
             <Text style={[styles.emptyText, { color: colors.textSecondary }]}>No blocked periods yet.</Text>
           ) : (
-            savedBlackouts.map((blackout) => (
-              <View key={blackout.id} style={[styles.blackoutRow, { borderColor: colors.border }]}>
-                <View style={[styles.countDot, { backgroundColor: colors.status.BLACKOUT.dot }]} />
-                <View style={styles.blackoutText}>
-                  <Text style={[styles.blackoutPeriod, { color: colors.text }]}>{formatBlackoutPeriod(blackout) ?? 'Unknown dates'}</Text>
-                  <Text style={[styles.blackoutMeta, { color: colors.textSecondary }]} numberOfLines={2}>
-                    {(blackout.asset?.assetIdentifier ?? `Asset ${blackout.rentalAssetId}`) + ' · ' + blackout.reason}
-                  </Text>
+            savedBlackouts.map((blackout) => {
+              const isDeleting = deletingBlackoutId === blackout.id;
+              const deleteDisabled = deletingBlackoutId !== null;
+              const assetLabel = blackout.asset?.assetIdentifier ?? `Asset ${blackout.rentalAssetId}`;
+              const period = formatBlackoutPeriod(blackout) ?? 'Unknown dates';
+              return (
+                <View key={blackout.id} style={[styles.blackoutRow, { borderColor: colors.border }]}>
+                  <View style={[styles.countDot, { backgroundColor: colors.status.BLACKOUT.dot }]} />
+                  <View style={styles.blackoutText}>
+                    <Text style={[styles.blackoutPeriod, { color: colors.text }]}>{period}</Text>
+                    <Text style={[styles.blackoutMeta, { color: colors.textSecondary }]} numberOfLines={2}>
+                      {assetLabel + ' · ' + blackout.reason}
+                    </Text>
+                    {deleteErrors[blackout.id] ? (
+                      <Text style={[styles.fieldError, { color: colors.danger }]} accessibilityRole="alert">
+                        {deleteErrors[blackout.id]}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.unblockButton, { borderColor: colors.danger }, deleteDisabled && !isDeleting && styles.buttonDisabled]}
+                    onPress={() => confirmRemoveBlackout(blackout)}
+                    disabled={deleteDisabled}
+                    activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: deleteDisabled, busy: isDeleting }}
+                    accessibilityLabel={isDeleting ? `Removing blackout for ${assetLabel}` : `Unblock ${assetLabel}, ${period}`}
+                  >
+                    {isDeleting ? (
+                      <ActivityIndicator size="small" color={colors.danger} />
+                    ) : (
+                      <>
+                        <Ionicons name="trash-outline" size={15} color={colors.danger} style={styles.unblockIcon} />
+                        <Text style={[styles.unblockText, { color: colors.danger }]}>Unblock</Text>
+                      </>
+                    )}
+                  </TouchableOpacity>
                 </View>
-              </View>
-            ))
+              );
+            })
           )}
         </View>
       </ScrollView>
@@ -1111,6 +1197,28 @@ const styles = StyleSheet.create({
   },
   blackoutText: {
     flex: 1,
+    marginRight: 8,
+  },
+  unblockButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 44,
+    minWidth: 92,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: 1.5,
+  },
+  unblockIcon: {
+    marginRight: 4,
+  },
+  unblockText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  unblockMessage: {
+    marginTop: 0,
+    marginBottom: 8,
   },
   blackoutPeriod: {
     fontSize: 14,
