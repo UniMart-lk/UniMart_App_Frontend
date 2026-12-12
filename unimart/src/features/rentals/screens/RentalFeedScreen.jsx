@@ -1,12 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, FlatList, ActivityIndicator, Pressable } from 'react-native';
+import { View, Text, StyleSheet, FlatList, ActivityIndicator, Pressable, TextInput, ScrollView, Modal } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { getRentalFeed } from '../services/rentalService';
+import { getRentalErrorMessage, searchRentals } from '../services/rentalService';
 import RentalCard from '../components/RentalCard';
 import RentalMap from '../components/RentalMap';
+import RentalSearchFilterModal from '../components/RentalSearchFilterModal';
+import RentalDateRangeModal from '../components/RentalDateRangeModal';
+import {
+  DEFAULT_SORT_KEY,
+  EMPTY_SEARCH_FILTERS,
+  EQUIPMENT_TYPE_OPTIONS,
+  KEYWORD_MAX_LENGTH,
+  RENTAL_TYPE_TABS,
+  SORT_OPTIONS,
+  VEHICLE_TYPE_OPTIONS,
+  countActiveFilters,
+  formatSearchPeriod,
+  toLocalIsoString,
+} from '../utils/rentalSearch';
 
 // Defined outside the component so FlatList receives the same function on every render
 const keyExtractor = (item) => String(item.id);
@@ -28,140 +42,174 @@ function withoutDuplicates(page, existing = []) {
   });
 }
 
+const sortOptionFor = (key) => SORT_OPTIONS.find((option) => option.key === key) ?? SORT_OPTIONS[0];
+
+// One page of search results for the given filters and sort (dates sent as ISO timestamps with the device's offset)
+function fetchSearchPage(filters, sortKey, page) {
+  const sort = sortOptionFor(sortKey);
+  return searchRentals(
+    { ...filters, startDate: toLocalIsoString(filters.startDate), endDate: toLocalIsoString(filters.endDate) },
+    { sortBy: sort.sortBy, order: sort.order, page }
+  );
+}
+
+const resultLabel = (total) => (total === 1 ? '1 result' : `${total.toLocaleString('en-US')} results`);
+
+/**
+ * Rental Home (Figma: Rental / 01 Rental Home (Buyer)): keyword search, type tabs, vehicle/equipment chips,
+ * filters, search dates and sorting over GET /api/rentals/search, shown as a list or on the map.
+ * A search runs when the renter submits the keyword or confirms a choice (tab, chip, sort, filters, dates),
+ * never on every keystroke.
+ */
 export default function RentalFeedScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
 
+  // The search in use (dates as Date objects) and the keyword being typed (sent only on submit)
+  const [filters, setFilters] = useState(EMPTY_SEARCH_FILTERS);
+  const [sortKey, setSortKey] = useState(DEFAULT_SORT_KEY);
+  const [keywordInput, setKeywordInput] = useState('');
+
   const [rentals, setRentals] = useState([]);
+  const [pagination, setPagination] = useState(null);
   // 'list' (default) or 'map'; both views show the same loaded rentals
   const [viewMode, setViewMode] = useState('list');
+  // First load: full-screen spinner; later searches keep the results visible with a small spinner
   const [loading, setLoading] = useState(true);
+  const [searching, setSearching] = useState(false);
+  // Error of a search with nothing to show (full screen) or with earlier results still visible (banner)
   const [error, setError] = useState(null);
-  // Cursor for the next page; null means there are no more pages
-  const [nextCursor, setNextCursor] = useState(null);
-  const hasMore = nextCursor !== null;
-  // Drives the pagination footer (the ref below is the request guard)
+  const [searchError, setSearchError] = useState(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  // Message shown in the footer when the next page fails; the rentals already loaded stay visible
   const [loadMoreError, setLoadMoreError] = useState(null);
-  // Pull-to-refresh indicator, kept separate from the full-screen initial loading state
   const [refreshing, setRefreshing] = useState(false);
-  // Non-blocking message shown above the list when a refresh fails
-  const [refreshError, setRefreshError] = useState(null);
 
-  // Each request gets an id; only the latest request may update state.
-  // Bumping the id on unmount makes any in-flight request outdated.
+  const [filterSheetVisible, setFilterSheetVisible] = useState(false);
+  const [datePickerVisible, setDatePickerVisible] = useState(false);
+  const [sortSheetVisible, setSortSheetVisible] = useState(false);
+
+  // Each search gets an id; only the latest may update the screen (unmount makes every request outdated)
   const latestRequestId = useRef(0);
   // Synchronous guard so two next-page requests never run at the same time
   const isLoadingMore = useRef(false);
-  // Cursor of the last page that loaded successfully. An onEndReached from the previous
-  // render can still hold that cursor until React re-renders, so it must not be requested twice.
-  const lastLoadedCursor = useRef(null);
-  // Synchronous guard so repeated pulls never start concurrent first-page refreshes
-  const isRefreshing = useRef(false);
+  // Whether results are on screen, for deciding where a search error is shown (read in callbacks only)
+  const hasResultsRef = useRef(false);
 
-  const loadRentals = useCallback(async () => {
-    const requestId = ++latestRequestId.current;
-    // A first-page (re)load replaces the list, so any next-page or refresh request in flight is now outdated
-    isLoadingMore.current = false;
-    isRefreshing.current = false;
-    lastLoadedCursor.current = null;
-    setLoadingMore(false);
-    setLoadMoreError(null);
+  // Shows the first page of a finished search
+  const applyFirstPage = useCallback((requestId, result, fallbackMessage) => {
+    if (requestId !== latestRequestId.current) return;
+    setLoading(false);
+    setSearching(false);
     setRefreshing(false);
-    setRefreshError(null);
-    setLoading(true);
-    setError(null);
-
-    try {
-      const { rentals: firstPage, nextCursor: firstCursor } = await getRentalFeed();
-
-      if (requestId === latestRequestId.current) {
-        setRentals(withoutDuplicates(firstPage));
-        setNextCursor(firstPage.length > 0 ? firstCursor : null);
-      }
-    } catch (err) {
-      if (requestId === latestRequestId.current) {
-        setError(err?.message || 'Something went wrong while loading rentals.');
-      }
-    } finally {
-      if (requestId === latestRequestId.current) {
-        setLoading(false);
-      }
+    if (result.error) {
+      const message = getRentalErrorMessage(result.error, fallbackMessage);
+      // With nothing on screen the error takes the whole screen; otherwise the previous results stay visible
+      if (hasResultsRef.current) setSearchError(message);
+      else setError(message);
+      return;
     }
+    const firstPage = withoutDuplicates(result.rentals);
+    hasResultsRef.current = firstPage.length > 0;
+    setError(null);
+    setSearchError(null);
+    setRentals(firstPage);
+    setPagination(result.pagination);
   }, []);
 
-  const refreshRentals = useCallback(async () => {
-    if (loading || isRefreshing.current) {
-      return;
-    }
+  // Runs a new search from page 1 (filters/sort changed, retry, or pull-to-refresh)
+  const runSearch = useCallback(
+    (nextFilters, nextSortKey, { refresh = false } = {}) => {
+      const requestId = ++latestRequestId.current;
+      isLoadingMore.current = false;
+      setLoadingMore(false);
+      setLoadMoreError(null);
+      setSearchError(null);
+      if (refresh) setRefreshing(true);
+      else setSearching(true);
+      fetchSearchPage(nextFilters, nextSortKey, 1).then(
+        (result) => applyFirstPage(requestId, result),
+        (searchFailure) => applyFirstPage(requestId, { error: searchFailure }, 'Something went wrong while searching rentals.')
+      );
+    },
+    [applyFirstPage]
+  );
 
+  // First load: every rental, ranked by relevance (state only changes once the request has finished)
+  useEffect(() => {
     const requestId = ++latestRequestId.current;
-    // The refreshed first page replaces the list, so any next-page request in flight is now outdated
-    // and previously loaded cursors may be requested again
-    isRefreshing.current = true;
-    isLoadingMore.current = false;
-    lastLoadedCursor.current = null;
-    setLoadingMore(false);
-    setLoadMoreError(null);
-    setRefreshing(true);
-    setRefreshError(null);
+    fetchSearchPage(EMPTY_SEARCH_FILTERS, DEFAULT_SORT_KEY, 1).then(
+      (result) => applyFirstPage(requestId, result),
+      (searchFailure) => applyFirstPage(requestId, { error: searchFailure }, 'Something went wrong while loading rentals.')
+    );
+    return () => {
+      latestRequestId.current += 1;
+    };
+  }, [applyFirstPage]);
 
-    try {
-      const { rentals: firstPage, nextCursor: firstCursor } = await getRentalFeed();
+  // Changes the search in use and searches once
+  const updateSearch = useCallback(
+    (changes, nextSortKey = sortKey) => {
+      const next = { ...filters, ...changes };
+      setFilters(next);
+      setSortKey(nextSortKey);
+      runSearch(next, nextSortKey);
+    },
+    [filters, sortKey, runSearch]
+  );
 
-      if (requestId === latestRequestId.current) {
-        setRentals(withoutDuplicates(firstPage));
-        setNextCursor(firstPage.length > 0 ? firstCursor : null);
-      }
-    } catch (err) {
-      // Keep the rentals already on screen; only report that the refresh failed
-      if (requestId === latestRequestId.current) {
-        setRefreshError(err?.message || 'Something went wrong while refreshing rentals.');
-      }
-    } finally {
-      if (requestId === latestRequestId.current) {
-        isRefreshing.current = false;
-        setRefreshing(false);
-      }
-    }
-  }, [loading]);
+  const submitKeyword = () => {
+    const q = keywordInput.trim();
+    setKeywordInput(q);
+    // An unchanged keyword (including clearing an already empty one) does not search again
+    if (q !== filters.q) updateSearch({ q });
+  };
+
+  const clearKeyword = () => {
+    setKeywordInput('');
+    if (filters.q !== '') updateSearch({ q: '' });
+  };
+
+  const selectTab = (type) => {
+    if (type === filters.type && !filters.vehicleType && !filters.equipmentType) return;
+    updateSearch({ type, vehicleType: null, equipmentType: null });
+  };
+
+  const toggleTypeChip = (field, value) => updateSearch({ [field]: filters[field] === value ? null : value });
+
+  const selectSort = (option) => {
+    setSortSheetVisible(false);
+    if (option.needsLocation || option.key === sortKey) return;
+    updateSearch({}, option.key);
+  };
+
+  const clearAllFilters = () => {
+    setKeywordInput('');
+    updateSearch(EMPTY_SEARCH_FILTERS, DEFAULT_SORT_KEY);
+  };
+
+  const retry = () => runSearch(filters, sortKey);
+  const refreshResults = useCallback(() => {
+    if (!loading && !refreshing) runSearch(filters, sortKey, { refresh: true });
+  }, [filters, sortKey, loading, refreshing, runSearch]);
 
   const loadMoreRentals = useCallback(async () => {
-    if (
-      loading ||
-      error ||
-      !hasMore ||
-      isRefreshing.current ||
-      isLoadingMore.current ||
-      nextCursor === lastLoadedCursor.current
-    ) {
+    if (loading || searching || refreshing || error || !pagination?.hasNextPage || isLoadingMore.current) {
       return;
     }
-
     isLoadingMore.current = true;
     setLoadingMore(true);
-    // Belongs to the current feed; outdated if the first page reloads or the screen unmounts
+    // Belongs to the current search; outdated if a new search starts or the screen unmounts
     const requestId = latestRequestId.current;
-    const cursor = nextCursor;
-
     try {
-      const { rentals: nextPage, nextCursor: newCursor } = await getRentalFeed({ cursor });
-
+      const result = await fetchSearchPage(filters, sortKey, pagination.page + 1);
       if (requestId === latestRequestId.current) {
-        lastLoadedCursor.current = cursor;
-        // Skip rentals already shown (e.g. data changed on the server between requests)
-        setRentals((current) => [...current, ...withoutDuplicates(nextPage, current)]);
-        // Stop paging on an empty page or a cursor that did not move, to avoid a request loop.
-        // Uses the page as received, so a page that only repeats shown rentals still moves on.
-        setNextCursor(nextPage.length === 0 || newCursor === cursor ? null : newCursor);
+        setRentals((current) => [...current, ...withoutDuplicates(result.rentals, current)]);
+        setPagination(result.pagination);
         setLoadMoreError(null);
       }
-    } catch (err) {
-      // Keep the loaded rentals and the cursor so Retry requests this same page again
-      console.warn('Failed to load more rentals:', err?.message);
+    } catch (loadFailure) {
       if (requestId === latestRequestId.current) {
-        setLoadMoreError(err?.message || 'Something went wrong while loading more rentals.');
+        setLoadMoreError(getRentalErrorMessage(loadFailure, 'Something went wrong while loading more rentals.'));
       }
     } finally {
       if (requestId === latestRequestId.current) {
@@ -169,7 +217,7 @@ export default function RentalFeedScreen() {
         setLoadingMore(false);
       }
     }
-  }, [loading, error, hasMore, nextCursor]);
+  }, [loading, searching, refreshing, error, pagination, filters, sortKey]);
 
   // While a page error is shown, scrolling does not retry on its own; the footer Retry button does
   const handleEndReached = useCallback(() => {
@@ -178,38 +226,8 @@ export default function RentalFeedScreen() {
     }
   }, [loadMoreError, loadMoreRentals]);
 
-  useEffect(() => {
-    let isMounted = true;
-    const requestId = ++latestRequestId.current;
-
-    async function initialFetch() {
-      try {
-        const { rentals: firstPage, nextCursor: firstCursor } = await getRentalFeed();
-        if (isMounted && requestId === latestRequestId.current) {
-          setRentals(withoutDuplicates(firstPage));
-          setNextCursor(firstPage.length > 0 ? firstCursor : null);
-        }
-      } catch (err) {
-        if (isMounted && requestId === latestRequestId.current) {
-          setError(err?.message || 'Something went wrong while loading rentals.');
-        }
-      } finally {
-        if (isMounted && requestId === latestRequestId.current) {
-          setLoading(false);
-        }
-      }
-    }
-
-    initialFetch();
-
-    return () => {
-      isMounted = false;
-      latestRequestId.current += 1;
-    };
-  }, []);
-
   // Shared by the list cards and the map callouts. Only the id goes in the route; the details screen
-  // reads the rental from the feed data already loaded. Stable, so memoized cards and markers do not re-render.
+  // shows the search result straight away and then loads the full rental.
   const openRentalDetails = useCallback(
     (rental) => {
       router.push({ pathname: '/rentalDetails', params: { id: String(rental.id) } });
@@ -217,10 +235,7 @@ export default function RentalFeedScreen() {
     [router]
   );
 
-  const renderItem = useCallback(
-    ({ item }) => <RentalCard item={item} onPress={openRentalDetails} />,
-    [openRentalDetails]
-  );
+  const renderItem = useCallback(({ item }) => <RentalCard item={item} onPress={openRentalDetails} />, [openRentalDetails]);
 
   const isMapView = viewMode === 'map';
 
@@ -245,11 +260,43 @@ export default function RentalFeedScreen() {
   const mapStyle = useMemo(() => [styles.map, { marginBottom: Math.max(insets.bottom, 16) }], [insets.bottom]);
   const hiddenMapStyle = useMemo(() => [mapStyle, styles.hidden], [mapStyle]);
 
-  const refreshErrorBanner = refreshError ? (
+  const activeFilterCount = countActiveFilters(filters);
+  const hasDates = Boolean(filters.startDate && filters.endDate);
+  const hasSearchCriteria =
+    filters.q !== '' || filters.type || filters.vehicleType || filters.equipmentType || hasDates || activeFilterCount > 0;
+  const typeChips =
+    filters.type === 'VEHICLE'
+      ? { field: 'vehicleType', options: VEHICLE_TYPE_OPTIONS }
+      : filters.type === 'EQUIPMENT'
+        ? { field: 'equipmentType', options: EQUIPMENT_TYPE_OPTIONS }
+        : null;
+  const sortOption = sortOptionFor(sortKey);
+  const showFullError = Boolean(error) && rentals.length === 0;
+
+  const banner = searchError ? (
     <View style={styles.refreshErrorBanner} accessibilityRole="alert">
-      <Text style={styles.refreshErrorText}>{`Couldn't refresh rentals. ${refreshError}`}</Text>
+      <Text style={styles.refreshErrorText}>{`Couldn't update the results. ${searchError}`}</Text>
     </View>
   ) : null;
+
+  const emptyState = hasSearchCriteria ? (
+    <View style={styles.emptyState}>
+      <Ionicons name="search-outline" size={36} color="#CBD5E1" />
+      <Text style={styles.errorTitle}>No rentals match your search</Text>
+      <Text style={styles.statusText}>
+        {hasDates ? 'Try other dates, fewer filters or a different keyword.' : 'Try fewer filters or a different keyword.'}
+      </Text>
+      <Pressable
+        style={({ pressed }) => [styles.retryButton, pressed && styles.retryButtonPressed]}
+        onPress={clearAllFilters}
+        accessibilityRole="button"
+      >
+        <Text style={styles.retryButtonText}>Clear search</Text>
+      </Pressable>
+    </View>
+  ) : (
+    <Text style={styles.statusText}>No rentals available</Text>
+  );
 
   let content;
 
@@ -260,14 +307,14 @@ export default function RentalFeedScreen() {
         <Text style={styles.statusText}>Loading rentals...</Text>
       </View>
     );
-  } else if (error) {
+  } else if (showFullError) {
     content = (
       <View style={styles.centered}>
         <Text style={styles.errorTitle}>{"Couldn't load rentals"}</Text>
         <Text style={styles.statusText}>{error}</Text>
         <Pressable
           style={({ pressed }) => [styles.retryButton, pressed && styles.retryButtonPressed]}
-          onPress={loadRentals}
+          onPress={retry}
           accessibilityRole="button"
           accessibilityLabel="Retry loading rentals"
         >
@@ -278,11 +325,11 @@ export default function RentalFeedScreen() {
   } else {
     content = (
       <>
-        {refreshErrorBanner}
+        {banner}
         {/* The list stays mounted but hidden in Map View, so its scroll position and rendered cards survive
             switching views. It keeps the same place in the tree in both views, so React never remounts it. */}
         <FlatList
-          style={isMapView ? styles.hidden : undefined}
+          style={[isMapView ? styles.hidden : undefined, searching && styles.dimmed]}
           data={rentals}
           keyExtractor={keyExtractor}
           renderItem={renderItem}
@@ -292,13 +339,14 @@ export default function RentalFeedScreen() {
             { paddingBottom: Math.max(insets.bottom, 16) + FAB_CLEARANCE },
             rentals.length === 0 && styles.listContentEmpty,
           ]}
-          ListEmptyComponent={<Text style={styles.statusText}>No rentals available</Text>}
+          ListEmptyComponent={searching ? null : emptyState}
+          keyboardShouldPersistTaps="handled"
           // Rendering performance: keep ~5 screens of cards mounted and render new cards 5 at a time
           windowSize={5}
           maxToRenderPerBatch={5}
-          // Pull-to-refresh: reload the first page and replace the list
+          // Pull-to-refresh: search again from the first page with the same filters
           refreshing={refreshing}
-          onRefresh={refreshRentals}
+          onRefresh={refreshResults}
           // Infinite scroll: request the next page when within half a screen of the end.
           // Off while hidden: a hidden list measures 0 px tall and would otherwise load pages nobody sees.
           onEndReached={isMapView ? undefined : handleEndReached}
@@ -324,14 +372,10 @@ export default function RentalFeedScreen() {
             ) : null
           }
         />
-        {/* Map of the rentals loaded so far; loading, error and refresh states stay shared with the list.
-            Hidden (not unmounted) in List View, in the same place in the tree, so the native map keeps its camera. */}
+        {/* Map of the results loaded so far; it follows every search. Hidden (not unmounted) in List View, in the
+            same place in the tree, so the native map keeps its camera. */}
         {hasOpenedMap ? (
-          <RentalMap
-            rentals={mapRentals}
-            onRentalPress={openRentalDetails}
-            style={isMapView ? mapStyle : hiddenMapStyle}
-          />
+          <RentalMap rentals={mapRentals} onRentalPress={openRentalDetails} style={isMapView ? mapStyle : hiddenMapStyle} />
         ) : null}
       </>
     );
@@ -360,10 +404,126 @@ export default function RentalFeedScreen() {
         </View>
       </View>
 
+      {/* Search bar with the filter icon inside, and the blue calendar button */}
+      <View style={styles.searchRow}>
+        <View style={styles.searchBar}>
+          <Ionicons name="search-outline" size={20} color="#64748B" />
+          <TextInput
+            style={styles.searchInput}
+            value={keywordInput}
+            onChangeText={setKeywordInput}
+            onSubmitEditing={submitKeyword}
+            placeholder="Search vehicles, equipment..."
+            placeholderTextColor="#94A3B8"
+            returnKeyType="search"
+            maxLength={KEYWORD_MAX_LENGTH}
+            autoCorrect={false}
+            accessibilityLabel="Search rentals"
+          />
+          {keywordInput !== '' ? (
+            <Pressable onPress={clearKeyword} hitSlop={8} accessibilityRole="button" accessibilityLabel="Clear search">
+              <Ionicons name="close-circle" size={18} color="#94A3B8" />
+            </Pressable>
+          ) : null}
+          <View style={styles.searchDivider} />
+          <Pressable
+            onPress={() => setFilterSheetVisible(true)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={activeFilterCount > 0 ? `Filters, ${activeFilterCount} active` : 'Filters'}
+          >
+            <Ionicons name="options-outline" size={22} color="#0F172A" />
+            {activeFilterCount > 0 ? <View style={styles.activeDot} /> : null}
+          </Pressable>
+        </View>
+        <Pressable
+          style={({ pressed }) => [styles.calendarButton, pressed && styles.fabPressed]}
+          onPress={() => setDatePickerVisible(true)}
+          accessibilityRole="button"
+          accessibilityLabel={hasDates ? 'Change search dates' : 'Choose search dates'}
+        >
+          <Ionicons name="calendar-outline" size={22} color="#FFFFFF" />
+          {hasDates ? <View style={[styles.activeDot, styles.calendarDot]} /> : null}
+        </Pressable>
+      </View>
+
+      {/* Category tabs */}
+      <View style={styles.tabRow}>
+        {RENTAL_TYPE_TABS.map((tab) => {
+          const selected = filters.type === tab.value;
+          return (
+            <Pressable
+              key={tab.label}
+              style={[styles.tab, selected && styles.tabActive]}
+              onPress={() => selectTab(tab.value)}
+              accessibilityRole="tab"
+              accessibilityState={{ selected }}
+            >
+              <Text style={[styles.tabText, selected && styles.tabTextActive]}>{tab.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {/* Vehicle or equipment type chips for the selected tab */}
+      {typeChips ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll} contentContainerStyle={styles.chipRow}>
+          {typeChips.options.map((option) => {
+            const selected = filters[typeChips.field] === option.value;
+            return (
+              <Pressable
+                key={option.value}
+                style={[styles.typeChip, selected && styles.typeChipActive]}
+                onPress={() => toggleTypeChip(typeChips.field, option.value)}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+              >
+                <Text style={[styles.typeChipText, selected && styles.typeChipTextActive]}>{option.label}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
+
+      {hasDates ? (
+        <View style={styles.datePillRow}>
+          <Pressable style={styles.datePill} onPress={() => setDatePickerVisible(true)} accessibilityRole="button">
+            <Ionicons name="calendar" size={14} color="#2563EB" />
+            <Text style={styles.datePillText}>{formatSearchPeriod(filters.startDate, filters.endDate)}</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => updateSearch({ startDate: null, endDate: null })}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Clear search dates"
+          >
+            <Ionicons name="close" size={16} color="#64748B" />
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* Result count from the API and the sort control */}
+      <View style={styles.resultsRow}>
+        <View style={styles.resultsCount}>
+          {pagination && !loading ? <Text style={styles.resultsText}>{resultLabel(pagination.total)}</Text> : null}
+          {searching ? <ActivityIndicator size="small" color="#2563EB" style={styles.searchingSpinner} /> : null}
+        </View>
+        <Pressable
+          style={styles.sortButton}
+          onPress={() => setSortSheetVisible(true)}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={`Sort by ${sortOption.label}`}
+        >
+          <Text style={styles.sortText}>Sort: {sortOption.label}</Text>
+          <Ionicons name="caret-down" size={12} color="#2563EB" />
+        </Pressable>
+      </View>
+
       {content}
 
       {/* Floating view switch from the design; only once rentals have loaded, like the views it switches */}
-      {!loading && !error ? (
+      {!loading && !showFullError ? (
         <Pressable
           style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
           onPress={() => selectView(isMapView ? 'list' : 'map')}
@@ -373,6 +533,49 @@ export default function RentalFeedScreen() {
           <Ionicons name={isMapView ? 'list' : 'map'} size={24} color="#FFFFFF" />
         </Pressable>
       ) : null}
+
+      <RentalSearchFilterModal
+        visible={filterSheetVisible}
+        onClose={() => setFilterSheetVisible(false)}
+        onApply={(changes) => updateSearch(changes)}
+        currentFilters={filters}
+      />
+      <RentalDateRangeModal
+        visible={datePickerVisible}
+        onClose={() => setDatePickerVisible(false)}
+        onApply={(period) => updateSearch(period ?? { startDate: null, endDate: null })}
+        startDate={filters.startDate}
+        endDate={filters.endDate}
+      />
+
+      {/* Sort options */}
+      <Modal visible={sortSheetVisible} transparent animationType="fade" onRequestClose={() => setSortSheetVisible(false)}>
+        <Pressable style={styles.sortOverlay} onPress={() => setSortSheetVisible(false)}>
+          <View style={styles.sortSheet} onStartShouldSetResponder={() => true}>
+            <Text style={styles.sortSheetTitle}>Sort by</Text>
+            {SORT_OPTIONS.map((option) => {
+              const selected = option.key === sortKey;
+              const disabled = Boolean(option.needsLocation);
+              return (
+                <Pressable
+                  key={option.key}
+                  style={[styles.sortOption, disabled && styles.sortOptionDisabled]}
+                  onPress={() => selectSort(option)}
+                  disabled={disabled}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected, disabled }}
+                >
+                  <View style={styles.sortOptionTextWrap}>
+                    <Text style={[styles.sortOptionText, selected && styles.sortOptionTextActive]}>{option.label}</Text>
+                    {disabled ? <Text style={styles.sortOptionHint}>Needs your location (not available yet)</Text> : null}
+                  </View>
+                  {selected ? <Ionicons name="checkmark" size={18} color="#2563EB" /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -387,7 +590,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 14,
-    marginBottom: 12,
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
@@ -526,5 +728,218 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     color: '#FFFFFF',
+  },
+  // --- SEARCH CONTROLS (Figma: Rental / 01 Rental Home (Buyer)) ---
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    backgroundColor: '#FFFFFF',
+  },
+  searchBar: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 48,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    backgroundColor: '#FFFFFF',
+  },
+  searchInput: {
+    flex: 1,
+    marginLeft: 10,
+    fontSize: 15,
+    color: '#0F172A',
+    paddingVertical: 0,
+  },
+  searchDivider: {
+    width: 1,
+    height: 20,
+    marginHorizontal: 10,
+    backgroundColor: '#E2E8F0',
+  },
+  activeDot: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#EF4444',
+  },
+  calendarButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#2563EB',
+  },
+  calendarDot: {
+    top: 8,
+    right: 8,
+    borderWidth: 1.5,
+    borderColor: '#2563EB',
+  },
+  tabRow: {
+    flexDirection: 'row',
+    paddingHorizontal: 16,
+    marginTop: 8,
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
+  tab: {
+    paddingVertical: 10,
+    marginRight: 22,
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
+  },
+  tabActive: {
+    borderBottomColor: '#2563EB',
+  },
+  tabText: {
+    fontSize: 14,
+    fontWeight: '500',
+    color: '#64748B',
+  },
+  tabTextActive: {
+    color: '#2563EB',
+    fontWeight: '700',
+  },
+  chipScroll: {
+    flexGrow: 0,
+    marginTop: 10,
+  },
+  chipRow: {
+    gap: 8,
+    paddingHorizontal: 16,
+  },
+  typeChip: {
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
+  },
+  typeChipActive: {
+    borderColor: '#2563EB',
+    backgroundColor: '#EFF6FF',
+  },
+  typeChipText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: '#0F172A',
+  },
+  typeChipTextActive: {
+    color: '#2563EB',
+    fontWeight: '600',
+  },
+  datePillRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 10,
+    paddingHorizontal: 16,
+  },
+  datePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 20,
+    backgroundColor: '#EFF6FF',
+  },
+  datePillText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#2563EB',
+  },
+  resultsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 10,
+  },
+  resultsCount: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  resultsText: {
+    fontSize: 13,
+    color: '#64748B',
+  },
+  searchingSpinner: {
+    marginLeft: 8,
+  },
+  sortButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  sortText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#2563EB',
+  },
+  dimmed: {
+    opacity: 0.5,
+  },
+  emptyState: {
+    alignItems: 'center',
+    paddingHorizontal: 32,
+  },
+  sortOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.6)',
+  },
+  sortSheet: {
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    paddingBottom: 32,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    backgroundColor: '#FFFFFF',
+  },
+  sortSheetTitle: {
+    fontSize: 20,
+    fontWeight: 'bold',
+    color: '#0F172A',
+    marginBottom: 8,
+  },
+  sortOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 48,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  sortOptionDisabled: {
+    opacity: 0.5,
+  },
+  sortOptionTextWrap: {
+    flex: 1,
+  },
+  sortOptionText: {
+    fontSize: 15,
+    color: '#0F172A',
+  },
+  sortOptionTextActive: {
+    color: '#2563EB',
+    fontWeight: '700',
+  },
+  sortOptionHint: {
+    marginTop: 2,
+    fontSize: 12,
+    color: '#64748B',
   },
 });

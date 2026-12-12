@@ -1,0 +1,175 @@
+// Helpers for Rental Home search (UNI-305): filter options, search dates and availability wording.
+// Option values are the backend's enum values (GET /api/rentals/search validates them).
+
+export const RENTAL_TYPE_TABS = [
+  { value: null, label: 'All' },
+  { value: 'VEHICLE', label: 'Vehicles' },
+  { value: 'EQUIPMENT', label: 'Equipment' },
+  { value: 'OTHER', label: 'Other' },
+];
+
+export const VEHICLE_TYPE_OPTIONS = [
+  { value: 'MOTORCYCLE', label: 'Motorcycles' },
+  { value: 'CAR', label: 'Cars' },
+  { value: 'THREE_WHEELER', label: 'Three-Wheelers' },
+  { value: 'BICYCLE', label: 'Bicycles' },
+];
+
+export const EQUIPMENT_TYPE_OPTIONS = [
+  { value: 'CAMPING', label: 'Camping' },
+  { value: 'SPORTS', label: 'Sports' },
+  { value: 'EVENT', label: 'Event' },
+  { value: 'ACADEMIC', label: 'Academic' },
+  { value: 'OTHER', label: 'Other' },
+];
+
+// Sort choices shown to the renter, as backend sortBy / order values.
+// "Nearest" (distance) needs the renter's location; the app does not read device location yet.
+export const SORT_OPTIONS = [
+  { key: 'relevance', label: 'Relevance', sortBy: 'relevance' },
+  { key: 'price_asc', label: 'Price: Low to High', sortBy: 'price', order: 'asc' },
+  { key: 'price_desc', label: 'Price: High to Low', sortBy: 'price', order: 'desc' },
+  { key: 'rating', label: 'Top Rated', sortBy: 'rating' },
+  { key: 'availability', label: 'Most Available', sortBy: 'availability' },
+  { key: 'nearest', label: 'Nearest', sortBy: 'distance', needsLocation: true },
+];
+export const DEFAULT_SORT_KEY = 'relevance';
+
+// Same limits as the backend: keyword up to 100 characters, prices Decimal(10, 2)
+export const KEYWORD_MAX_LENGTH = 100;
+export const MAX_PRICE = 99999999.99;
+
+// Search filters with nothing selected; the screen keeps one of these and sends it with searchRentals
+export const EMPTY_SEARCH_FILTERS = {
+  q: '',
+  type: null,
+  categoryId: null,
+  vehicleType: null,
+  equipmentType: null,
+  minPrice: '',
+  maxPrice: '',
+  minRating: 0,
+  startDate: null,
+  endDate: null,
+};
+
+const pad = (value) => String(value).padStart(2, '0');
+
+/**
+ * ISO 8601 date-time in the device's time zone, e.g. 2030-06-16T09:00:00+05:30
+ * (the same instant toISOString() gives, written with the local offset)
+ * @param {Date} date
+ * @returns {string|null} null for a missing or invalid date
+ */
+export function toLocalIsoString(date) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    return null;
+  }
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const abs = Math.abs(offsetMinutes);
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
+    `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
+  );
+}
+
+/**
+ * A search period from calendar days and a pickup time, built like BookRentalModal builds a booking
+ * (local date + pickup time); the period ends at the same time on the end day
+ * @param {Date} startDay - any time on the start day
+ * @param {Date} endDay - any time on the end day
+ * @param {{ hour: number, minute: number }} time
+ * @returns {{ startDate: Date, endDate: Date }}
+ */
+export function buildSearchPeriod(startDay, endDay, time) {
+  const at = (day) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), time.hour, time.minute, 0, 0);
+  return { startDate: at(startDay), endDate: at(endDay) };
+}
+
+/**
+ * First problem with a search period, or null. Mirrors the backend rules: both dates together, end after start,
+ * start at most 5 minutes in the past (booking creation's grace period), at most 365 days long.
+ * @param {Date|null} startDate
+ * @param {Date|null} endDate
+ * @param {Date} [now]
+ * @returns {string|null}
+ */
+export function validateSearchPeriod(startDate, endDate, now = new Date()) {
+  if (!startDate && !endDate) return null;
+  if (!startDate || !endDate) return 'Choose both a start and an end date.';
+  if (endDate.getTime() <= startDate.getTime()) return 'The end date must be after the start date.';
+  if (startDate.getTime() < now.getTime() - 5 * 60 * 1000) return 'The start time has already passed.';
+  if (endDate.getTime() - startDate.getTime() > 365 * 24 * 60 * 60 * 1000) return 'The rental period can be at most 365 days.';
+  return null;
+}
+
+/**
+ * First problem with a price range, or null (prices are typed text; empty means no limit)
+ * @returns {string|null}
+ */
+export function validatePriceRange(minPrice, maxPrice) {
+  const parse = (text) => (text === '' || text === null || text === undefined ? null : Number(text));
+  const min = parse(minPrice);
+  const max = parse(maxPrice);
+  for (const value of [min, max]) {
+    if (value !== null && (!Number.isFinite(value) || value < 0 || value > MAX_PRICE)) {
+      return 'Enter prices between 0 and 99,999,999.99.';
+    }
+  }
+  if (min !== null && max !== null && min > max) return 'Minimum price cannot be more than the maximum price.';
+  return null;
+}
+
+/**
+ * Number of filters set in the filter sheet (category, price, rating), shown as a dot on the filter icon.
+ * The type tabs, type chips and dates have their own visible controls.
+ */
+export function countActiveFilters(filters) {
+  let count = 0;
+  if (filters.categoryId) count++;
+  if (filters.minPrice !== '' || filters.maxPrice !== '') count++;
+  if (filters.minRating > 0) count++;
+  return count;
+}
+
+/**
+ * Availability text for a search result, based on what the backend actually checked:
+ * - REQUESTED_DATES: free units for the requested period ("for your dates")
+ * - CURRENT_STATUS: no dates were searched, only the units' current status; never claims availability for dates
+ * unitTracking LISTING means the listing is a single unit without asset records.
+ * @param {object} search - result.search from GET /api/rentals/search
+ * @returns {{ text: string, tone: 'good'|'none' }|null} null when there is nothing honest to say
+ */
+export function describeSearchAvailability(search) {
+  if (!search || typeof search !== 'object') return null;
+  const available = Number.isInteger(search.availableAssets) ? search.availableAssets : null;
+  const total = Number.isInteger(search.totalAssets) ? search.totalAssets : null;
+
+  if (search.availabilityBasis === 'REQUESTED_DATES') {
+    if (search.unitTracking === 'LISTING') return { text: 'Available for your dates', tone: 'good' };
+    if (available === null || total === null) return null;
+    return available > 0
+      ? { text: `${available} of ${total} available for your dates`, tone: 'good' }
+      : { text: 'Not available for your dates', tone: 'none' };
+  }
+
+  if (search.availabilityBasis === 'CURRENT_STATUS') {
+    // A single-unit listing has no unit status to report
+    if (search.unitTracking === 'LISTING' || available === null || total === null) return null;
+    return available > 0 ? { text: `${available} of ${total} units in service`, tone: 'good' } : { text: 'No units in service', tone: 'none' };
+  }
+
+  return null;
+}
+
+/**
+ * Short label for a chosen search period, e.g. "16 Jun, 9:00 AM – 18 Jun"
+ */
+export function formatSearchPeriod(startDate, endDate) {
+  if (!startDate || !endDate) return null;
+  const day = (date) => date.toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
+  const time = startDate.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  return `${day(startDate)}, ${time} – ${day(endDate)}`;
+}

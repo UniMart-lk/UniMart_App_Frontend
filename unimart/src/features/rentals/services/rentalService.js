@@ -301,3 +301,83 @@ export async function deleteRentalAsset(rentalId, assetId) {
   const data = responseData(response, 'delete asset');
   return data.asset ?? null;
 }
+
+// ---------- rental search (UNI-305): GET /api/rentals/search ----------
+
+const SEARCH_PAGE_SIZE = 20;
+
+/**
+ * Query string for GET /api/rentals/search from the screen's filters; only filters that are set are sent
+ * @param {object} filters - see EMPTY_SEARCH_FILTERS in utils/rentalSearch
+ *   q, type, categoryId, vehicleType, equipmentType, minPrice, maxPrice, minRating,
+ *   startDate / endDate (ISO strings with a time zone), latitude / longitude
+ * @param {{ sortBy?: string, order?: string, page?: number, limit?: number }} [options]
+ * @returns {string} e.g. "q=Honda&type=VEHICLE&sortBy=rating&page=1&limit=20"
+ */
+export function buildRentalSearchQuery(filters = {}, { sortBy, order, page = 1, limit = SEARCH_PAGE_SIZE } = {}) {
+  const params = [];
+  const add = (name, value) => {
+    if (value === null || value === undefined) return;
+    const text = String(value).trim();
+    if (text !== '') params.push(`${name}=${encodeURIComponent(text)}`);
+  };
+
+  add('q', filters.q);
+  // A vehicle or equipment type already implies its listing type; sending both keeps them consistent
+  const type = filters.vehicleType ? 'VEHICLE' : filters.equipmentType ? 'EQUIPMENT' : filters.type;
+  add('type', type);
+  if (type === 'VEHICLE') add('vehicleType', filters.vehicleType);
+  if (type === 'EQUIPMENT') add('equipmentType', filters.equipmentType);
+  add('categoryId', filters.categoryId);
+  add('minPrice', filters.minPrice);
+  add('maxPrice', filters.maxPrice);
+  if (filters.minRating > 0) add('minRating', filters.minRating);
+  // Dates and coordinates are only valid in pairs
+  if (filters.startDate && filters.endDate) {
+    add('startDate', filters.startDate);
+    add('endDate', filters.endDate);
+  }
+  if (Number.isFinite(filters.latitude) && Number.isFinite(filters.longitude)) {
+    add('latitude', filters.latitude);
+    add('longitude', filters.longitude);
+  }
+  add('sortBy', sortBy);
+  if (sortBy === 'price') add('order', order);
+  add('page', page);
+  add('limit', limit);
+  return params.join('&');
+}
+
+/**
+ * Search active rentals with filters, date availability and the backend's ranking
+ * GET /api/rentals/search (public)
+ * @returns {Promise<{ rentals: object[], pagination: { page, limit, total, totalPages, hasNextPage },
+ *   dateRange: { startDate, endDate, startClampedToNow }|null, q: string|null, sortBy: string, order?: string }>}
+ */
+export async function searchRentals(filters, options) {
+  const response = await apiRequest(`/rentals/search?${buildRentalSearchQuery(filters, options)}`, { method: 'GET' });
+  const data = response?.data;
+  if (!data || !Array.isArray(data.rentals) || !data.pagination || typeof data.pagination !== 'object') {
+    throw new Error('Invalid rental search response from server.');
+  }
+
+  const rentals = data.rentals.filter(isUsableRental);
+  // Remembered so the details screen can show a result straight away (it then loads the full rental)
+  rentals.forEach(rememberRental);
+
+  const total = Number.isInteger(data.pagination.total) ? data.pagination.total : rentals.length;
+  return {
+    rentals,
+    pagination: {
+      page: Number.isInteger(data.pagination.page) ? data.pagination.page : 1,
+      limit: Number.isInteger(data.pagination.limit) ? data.pagination.limit : SEARCH_PAGE_SIZE,
+      total,
+      totalPages: Number.isInteger(data.pagination.totalPages) ? data.pagination.totalPages : 1,
+      hasNextPage: data.pagination.hasNextPage === true,
+    },
+    dateRange: data.dateRange ?? null,
+    q: typeof data.q === 'string' ? data.q : null,
+    sortBy: data.sortBy,
+    order: data.order,
+  };
+}
