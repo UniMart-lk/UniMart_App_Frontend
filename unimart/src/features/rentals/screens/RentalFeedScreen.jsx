@@ -450,8 +450,16 @@ export default function RentalFeedScreen() {
         </Pressable>
       </View>
 
-      {/* Category tabs */}
-      <View style={styles.tabRow}>
+      {/* Category tabs. They fit on one line normally; with a large Android font or display size on a narrow
+          phone they scroll sideways instead of pushing the last tab off screen */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.tabScroll}
+        contentContainerStyle={styles.tabRow}
+        // A tab tap still works while the search keyboard is open, as it did before the scroll view
+        keyboardShouldPersistTaps="handled"
+      >
         {RENTAL_TYPE_TABS.map((tab) => {
           const selected = filters.type === tab.value;
           return (
@@ -466,7 +474,7 @@ export default function RentalFeedScreen() {
             </Pressable>
           );
         })}
-      </View>
+      </ScrollView>
 
       {/* Vehicle or equipment type chips for the selected tab */}
       {typeChips ? (
@@ -788,13 +796,16 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: '#2563EB',
   },
-  tabRow: {
-    flexDirection: 'row',
-    paddingHorizontal: 16,
+  // The scroll view carries the full-width underline; the row inside only holds the tabs
+  tabScroll: {
+    flexGrow: 0,
     marginTop: 8,
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
+  },
+  tabRow: {
+    paddingHorizontal: 16,
   },
   tab: {
     paddingVertical: 10,
@@ -853,6 +864,8 @@ const styles = StyleSheet.create({
   datePill: {
     flexDirection: 'row',
     alignItems: 'center',
+    // With large text the period wraps inside the pill instead of pushing the clear button off screen
+    flexShrink: 1,
     gap: 6,
     paddingVertical: 6,
     paddingHorizontal: 12,
@@ -860,6 +873,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#EFF6FF',
   },
   datePillText: {
+    flexShrink: 1,
     fontSize: 13,
     fontWeight: '600',
     color: '#2563EB',
