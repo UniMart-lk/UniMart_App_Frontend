@@ -344,6 +344,9 @@ export default function RentalFeedScreen() {
           // Rendering performance: keep ~5 screens of cards mounted and render new cards 5 at a time
           windowSize={5}
           maxToRenderPerBatch={5}
+          // First render: about 2-3 cards (~320 px each) fit below the search header, so 4 fills the screen with
+          // one spare instead of the default 10. FlatList never unmounts this first batch, so fewer also stays lighter.
+          initialNumToRender={4}
           // Pull-to-refresh: search again from the first page with the same filters
           refreshing={refreshing}
           onRefresh={refreshResults}
