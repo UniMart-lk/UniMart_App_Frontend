@@ -329,7 +329,7 @@ export default function RentalFeedScreen() {
         {/* The list stays mounted but hidden in Map View, so its scroll position and rendered cards survive
             switching views. It keeps the same place in the tree in both views, so React never remounts it. */}
         <FlatList
-          style={[isMapView ? styles.hidden : undefined, searching && styles.dimmed]}
+          style={[isMapView ? styles.hiddenList : undefined, searching && styles.dimmed]}
           data={rentals}
           keyExtractor={keyExtractor}
           renderItem={renderItem}
@@ -418,6 +418,8 @@ export default function RentalFeedScreen() {
             onSubmitEditing={submitKeyword}
             placeholder="Search vehicles, equipment..."
             placeholderTextColor="#94A3B8"
+            // Keeps the Android placeholder on one line with large fonts; otherwise it wraps and is clipped
+            numberOfLines={1}
             returnKeyType="search"
             maxLength={KEYWORD_MAX_LENGTH}
             autoCorrect={false}
@@ -450,8 +452,16 @@ export default function RentalFeedScreen() {
         </Pressable>
       </View>
 
-      {/* Category tabs */}
-      <View style={styles.tabRow}>
+      {/* Category tabs. They fit on one line normally; with a large Android font or display size on a narrow
+          phone they scroll sideways instead of pushing the last tab off screen */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.tabScroll}
+        contentContainerStyle={styles.tabRow}
+        // A tab tap still works while the search keyboard is open, as it did before the scroll view
+        keyboardShouldPersistTaps="handled"
+      >
         {RENTAL_TYPE_TABS.map((tab) => {
           const selected = filters.type === tab.value;
           return (
@@ -466,7 +476,7 @@ export default function RentalFeedScreen() {
             </Pressable>
           );
         })}
-      </View>
+      </ScrollView>
 
       {/* Vehicle or equipment type chips for the selected tab */}
       {typeChips ? (
@@ -646,6 +656,16 @@ const styles = StyleSheet.create({
   hidden: {
     display: 'none',
   },
+  // The list in Map View. With pull-to-refresh on Android, the list sits inside a native refresh wrapper that gets
+  // only the size styles (display goes to the inner list), so the wrapper is also given no size; otherwise it keeps
+  // growing and leaves the map half the screen. flexGrow is set explicitly because the ScrollView's own flexGrow: 1
+  // would win over a flex shorthand.
+  hiddenList: {
+    display: 'none',
+    flexGrow: 0,
+    flexShrink: 0,
+    height: 0,
+  },
   listContent: {
     paddingTop: 4,
   },
@@ -788,13 +808,18 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: '#2563EB',
   },
-  tabRow: {
-    flexDirection: 'row',
-    paddingHorizontal: 16,
+  // The scroll view carries the full-width underline; the row inside only holds the tabs
+  // A ScrollView may shrink by default; without flexShrink 0 the long results list squashes these rows on Android
+  tabScroll: {
+    flexGrow: 0,
+    flexShrink: 0,
     marginTop: 8,
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
+  },
+  tabRow: {
+    paddingHorizontal: 16,
   },
   tab: {
     paddingVertical: 10,
@@ -816,6 +841,7 @@ const styles = StyleSheet.create({
   },
   chipScroll: {
     flexGrow: 0,
+    flexShrink: 0,
     marginTop: 10,
   },
   chipRow: {
@@ -853,6 +879,8 @@ const styles = StyleSheet.create({
   datePill: {
     flexDirection: 'row',
     alignItems: 'center',
+    // With large text the period wraps inside the pill instead of pushing the clear button off screen
+    flexShrink: 1,
     gap: 6,
     paddingVertical: 6,
     paddingHorizontal: 12,
@@ -860,6 +888,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#EFF6FF',
   },
   datePillText: {
+    flexShrink: 1,
     fontSize: 13,
     fontWeight: '600',
     color: '#2563EB',

@@ -571,8 +571,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   // Behind the image (rendered first), so the image fades in over the spinner
+  // absoluteFill, not absoluteFillObject: React Native 0.86 removed absoluteFillObject, and spreading it added nothing
   imageLoading: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
   },

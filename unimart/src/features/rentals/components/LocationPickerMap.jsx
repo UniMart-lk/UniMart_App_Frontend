@@ -233,8 +233,9 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: '#F1F5F9',
   },
+  // absoluteFill, not absoluteFillObject: React Native 0.86 removed absoluteFillObject, and spreading it added nothing
   pinOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
   },
