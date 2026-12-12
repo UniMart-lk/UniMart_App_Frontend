@@ -221,3 +221,60 @@ export function formatBlackoutPeriod(blackout) {
   const toKey = (date) => toDateKey(date.getFullYear(), date.getMonth() + 1, date.getDate());
   return formatRangePeriod({ startKey: toKey(start), endKey: toKey(lastMoment) });
 }
+
+// ---------- availability API (UNI-306) ----------
+
+/**
+ * The device's IANA time zone (e.g. 'Asia/Colombo'), so calendar days match the provider's local days;
+ * null when the runtime cannot tell (the API then uses UTC days)
+ */
+export function getDeviceTimeZone() {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof zone === 'string' && zone.trim() ? zone : null;
+  } catch {
+    return null;
+  }
+}
+
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const count = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
+
+/**
+ * The calendar API's data, checked for the screen: only well-formed days are kept, an unknown status becomes null
+ * (shown as "no data", never guessed), and counts default to 0
+ * @param {object} data - response.data of GET /api/rentals/listings/:id/availability
+ * @returns {object} { listingId, month, year, timeZone, unitTracking, totalAssets, assets, days, bookings, blackouts }
+ */
+export function normalizeAvailability(data) {
+  const days = (Array.isArray(data?.days) ? data.days : [])
+    .filter((day) => day && typeof day.date === 'string' && DATE_KEY_PATTERN.test(day.date))
+    .map((day) => ({
+      date: day.date,
+      status: DAY_STATUSES.includes(day.status) ? day.status : null,
+      totalAssets: count(day.totalAssets),
+      availableAssets: count(day.availableAssets),
+      bookedAssets: count(day.bookedAssets),
+      blackoutAssets: count(day.blackoutAssets),
+      statusUnavailableAssets: count(day.statusUnavailableAssets),
+      assetStatusCounts: {
+        RENTED: count(day.assetStatusCounts?.RENTED),
+        MAINTENANCE: count(day.assetStatusCounts?.MAINTENANCE),
+        RETIRED: count(day.assetStatusCounts?.RETIRED),
+      },
+      bookedAssetIds: Array.isArray(day.bookedAssetIds) ? day.bookedAssetIds : [],
+      blackoutAssetIds: Array.isArray(day.blackoutAssetIds) ? day.blackoutAssetIds : [],
+    }));
+  return {
+    listingId: data?.listingId ?? null,
+    month: data?.month,
+    year: data?.year,
+    timeZone: data?.timeZone ?? null,
+    unitTracking: data?.unitTracking === 'LISTING' ? 'LISTING' : 'ASSETS',
+    totalAssets: count(data?.totalAssets),
+    assets: Array.isArray(data?.assets) ? data.assets : [],
+    days,
+    bookings: Array.isArray(data?.bookings) ? data.bookings : [],
+    blackouts: Array.isArray(data?.blackouts) ? data.blackouts : [],
+  };
+}

@@ -473,3 +473,26 @@ export async function deleteBlackout(listingId, blackoutId) {
   const response = await apiRequest(`${blackoutsPath(listingId)}/${encodeURIComponent(blackoutId)}`, { method: 'DELETE' });
   return response?.data?.blackout ?? null;
 }
+
+// ---------- provider availability calendar (UNI-306): GET /api/rentals/listings/:id/availability ----------
+
+/**
+ * Monthly availability of the provider's listing, day by day (authenticated owner)
+ * @param {number|string} listingId
+ * @param {number} month - 1-12
+ * @param {number} year
+ * @param {string|null} [timeZone] - IANA zone for the calendar days (the device's); omitted: UTC days
+ * @returns {Promise<object>} response.data: { listingId, month, year, timeZone, unitTracking, totalAssets, assets, days, ... }
+ */
+export async function getRentalAvailability(listingId, month, year, timeZone) {
+  const params = [`month=${encodeURIComponent(month)}`, `year=${encodeURIComponent(year)}`];
+  if (timeZone) params.push(`timeZone=${encodeURIComponent(timeZone)}`);
+  const response = await apiRequest(`/rentals/listings/${encodeURIComponent(listingId)}/availability?${params.join('&')}`, {
+    method: 'GET',
+  });
+  const data = response?.data;
+  if (!data || typeof data !== 'object' || !Array.isArray(data.days)) {
+    throw new Error('Invalid availability response from server.');
+  }
+  return data;
+}

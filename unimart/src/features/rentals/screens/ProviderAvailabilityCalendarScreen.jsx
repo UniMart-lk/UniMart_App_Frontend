@@ -20,6 +20,7 @@ import {
   getBlackoutDeleteErrorMessage,
   getBlackoutErrorMessage,
   getLoadedRental,
+  getRentalAvailability,
   getRentalById,
   getRentalErrorMessage,
   listBlackouts,
@@ -31,7 +32,6 @@ import {
   DAY_STATUS_LABELS,
   EMPTY_RANGE,
   WEEKDAYS,
-  blackoutDayKeys,
   buildMonthCells,
   countRangeDays,
   currentMonth,
@@ -40,8 +40,10 @@ import {
   formatDateKey,
   formatMonthLabel,
   formatRangePeriod,
+  getDeviceTimeZone,
   isRangeComplete,
   nextRangeSelection,
+  normalizeAvailability,
   rangeRole,
   rangeToApiPeriod,
   shiftMonth,
@@ -49,9 +51,7 @@ import {
   toDateKey,
   validateBlackoutDraft,
 } from '../utils/availabilityCalendar';
-// TEMPORARY: day statuses still come from mock data until the calendar API (GET /api/rentals/listings/:id/availability)
-// is connected. Assets and saved blackout periods below are real (GET /api/rentals/:id, /blackout-dates).
-import { getMockAvailabilityCalendar } from '../data/providerCalendarMock';
+// Day statuses and counts come from GET /api/rentals/listings/:id/availability (no mock data on this screen)
 
 // UniMart colours (light) and their dark counterparts; status colours follow the renter calendar's soft tones
 const PALETTES = {
@@ -67,6 +67,7 @@ const PALETTES = {
     primarySoft: '#EFF6FF',
     navButton: '#FFFFFF',
     inputBackground: '#FFFFFF',
+    noData: { background: '#FFFFFF', text: '#94A3B8', dot: '#E2E8F0' },
     danger: '#B91C1C',
     dangerSoft: '#FEF2F2',
     success: '#166534',
@@ -91,6 +92,7 @@ const PALETTES = {
     primarySoft: '#172554',
     navButton: '#1F2937',
     inputBackground: '#0F172A',
+    noData: { background: '#111827', text: '#475569', dot: '#1F2937' },
     danger: '#FCA5A5',
     dangerSoft: '#450A0A',
     success: '#86EFAC',
@@ -257,23 +259,59 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
     setAssetsRequest((n) => n + 1);
   };
 
-  const calendar = useMemo(
-    () => getMockAvailabilityCalendar({ listingId: rentalId, year: visibleMonth.year, month: visibleMonth.month }),
-    [rentalId, visibleMonth.year, visibleMonth.month]
-  );
+  // Availability of the visible month from the API. A response is kept with its month, and only shown while that
+  // month is visible, so a slow response for a month the provider has left never paints the wrong month.
+  const timeZone = useMemo(() => getDeviceTimeZone(), []);
+  const [availability, setAvailability] = useState(null);
+  const [availabilityError, setAvailabilityError] = useState(null);
+  const [availabilityRequest, setAvailabilityRequest] = useState(0);
+  const availabilityRequestIdRef = useRef(0);
+  useEffect(() => {
+    if (rentalId === null) return undefined;
+    const requestId = ++availabilityRequestIdRef.current;
+    const { year, month } = visibleMonth;
+    getRentalAvailability(rentalId, month, year, timeZone).then(
+      (data) => {
+        // A newer request (another month, a refresh or a retry) has started: this response is outdated
+        if (requestId !== availabilityRequestIdRef.current) return;
+        setAvailability({ year, month, data: normalizeAvailability(data) });
+        setAvailabilityError(null);
+      },
+      (error) => {
+        if (requestId !== availabilityRequestIdRef.current) return;
+        setAvailabilityError({ year, month, message: getRentalErrorMessage(error, "Couldn't load availability for this month.") });
+      }
+    );
+    return () => {
+      // Leaving the month or the screen makes this request outdated
+      availabilityRequestIdRef.current += 1;
+    };
+  }, [rentalId, visibleMonth, timeZone, availabilityRequest]);
+
+  // The visible month's data, or null while it loads or after an error (never another month's data)
+  const calendar =
+    availability && availability.year === visibleMonth.year && availability.month === visibleMonth.month ? availability.data : null;
+  const monthError =
+    availabilityError && availabilityError.year === visibleMonth.year && availabilityError.month === visibleMonth.month
+      ? availabilityError.message
+      : rentalId === null
+        ? 'This link does not point to a rental listing.'
+        : null;
+  const isLoadingMonth = rentalId !== null && !calendar && !monthError;
+  const refreshAvailability = () => setAvailabilityRequest((n) => n + 1);
+  const retryAvailability = () => {
+    setAvailabilityError(null);
+    refreshAvailability();
+  };
   const summary = summarizeMonth(calendar);
   const cells = buildMonthCells(visibleMonth.year, visibleMonth.month);
   const selectedDay = selectedDateKey ? findDay(calendar, selectedDateKey) : null;
-  const assetName = (id) => calendar.assets.find((asset) => asset.id === id)?.assetIdentifier ?? `Asset ${id}`;
+  const assetName = (id) => calendar?.assets.find((asset) => asset.id === id)?.assetIdentifier ?? `Asset ${id}`;
 
   // The listing name: from the rental request, or the copy already loaded on the details screen meanwhile
   const rental = rentalId === null ? null : getLoadedRental(rentalId);
   const listingName =
     loadedTitle || (typeof rental?.title === 'string' && rental.title.trim()) || (rentalId === null ? 'Rental listing' : `Listing #${rentalId}`);
-  const savedBlackoutKeys = useMemo(
-    () => blackoutDayKeys(savedBlackouts, visibleMonth.year, visibleMonth.month),
-    [savedBlackouts, visibleMonth.year, visibleMonth.month]
-  );
   const selectedAsset = assets.find((asset) => asset.id === selectedAssetId) ?? null;
   const draftProblem = heldRange ? validateBlackoutDraft({ range: heldRange, assetId: selectedAssetId, reason }) : null;
   const reasonLength = Array.from(reason.trim()).length;
@@ -335,8 +373,9 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
       setReason('');
       setShowDraftErrors(false);
       setSuccessMessage(message);
-      // Reload the saved periods so the calendar and Blocked Periods show the new one
+      // Confirmed by the server: reload the saved periods and this month's availability (colours and counts)
       setBlackoutsRequest((n) => n + 1);
+      refreshAvailability();
       Alert.alert('Dates Blocked', message);
     } catch (error) {
       setSaveError(getBlackoutErrorMessage(error));
@@ -360,9 +399,10 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
     const period = formatBlackoutPeriod(blackout) ?? 'these dates';
     try {
       await deleteBlackout(rentalId, blackout.id);
-      // Deleted on the server: drop it now, then reload the list (and the calendar markings) from the API
+      // Deleted on the server: drop it now, then reload the list and this month's availability from the API
       setSavedBlackouts((current) => current.filter((item) => item.id !== blackout.id));
       setBlackoutsRequest((n) => n + 1);
+      refreshAvailability();
       const message = `${assetLabel} is no longer blocked for ${period}.`;
       setUnblockMessage(message);
       Alert.alert('Blackout Removed', message);
@@ -429,11 +469,6 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-        <View style={[styles.notice, { backgroundColor: colors.primarySoft }]}>
-          <Ionicons name="information-circle" size={18} color={colors.primary} style={styles.noticeIcon} />
-          <Text style={[styles.noticeText, { color: colors.primary }]}>Showing sample data until the calendar is connected to your bookings.</Text>
-        </View>
-
         {isSelectingRange ? (
           <View style={[styles.instruction, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]} accessibilityLiveRegion="polite">
             <Ionicons name="hand-left-outline" size={18} color={colors.primary} style={styles.noticeIcon} />
@@ -471,9 +506,12 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
             >
               <Ionicons name="chevron-back" size={16} color={colors.text} />
             </TouchableOpacity>
-            <Text style={[styles.monthLabel, { color: colors.text }]} accessibilityLiveRegion="polite">
-              {formatMonthLabel(visibleMonth)}
-            </Text>
+            <View style={styles.monthLabelRow}>
+              <Text style={[styles.monthLabel, { color: colors.text }]} accessibilityLiveRegion="polite">
+                {formatMonthLabel(visibleMonth)}
+              </Text>
+              {isLoadingMonth ? <ActivityIndicator size="small" color={colors.primary} style={styles.monthSpinner} accessibilityLabel="Loading availability" /> : null}
+            </View>
             <TouchableOpacity
               style={[styles.monthNavButton, { backgroundColor: colors.navButton, borderColor: colors.border }]}
               onPress={() => changeMonth(1)}
@@ -492,13 +530,29 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
             ))}
           </View>
 
+          {monthError ? (
+            <View style={[styles.messageBox, styles.monthErrorBox, { backgroundColor: colors.dangerSoft }]} accessibilityRole="alert">
+              <Text style={[styles.messageText, { color: colors.danger }]}>{monthError}</Text>
+              {rentalId !== null ? (
+                <TouchableOpacity
+                  style={[styles.retryButton, { borderColor: colors.danger }]}
+                  onPress={retryAvailability}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry loading availability"
+                >
+                  <Text style={[styles.retryButtonText, { color: colors.danger }]}>Retry</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
+
           <View style={styles.grid}>
             {cells.map((cell, index) => {
               if (!cell) return <View key={`empty-${index}`} style={styles.dayCell} />;
               const day = findDay(calendar, cell.dateKey);
-              // Days covered by a saved blackout period (real data) use the Blackout style
-              const hasSavedBlackout = savedBlackoutKeys.has(cell.dateKey);
-              const tone = hasSavedBlackout ? colors.status.BLACKOUT : colors.status[day?.status] ?? colors.status.UNAVAILABLE;
+              // Only a status from the API colours a day; while loading, after an error or for a missing day it stays neutral
+              const tone = colors.status[day?.status] ?? colors.noData;
               const isToday = cell.dateKey === todayKey;
               // While blocking dates the range is shown instead of the single selected day
               const isSelected = !isSelectingRange && cell.dateKey === selectedDateKey;
@@ -525,7 +579,7 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
                   activeOpacity={0.75}
                   accessibilityRole="button"
                   accessibilityState={{ selected: isSelected || role !== null, disabled: isBlockedChoice }}
-                  accessibilityLabel={`${formatDateKey(cell.dateKey)}, ${hasSavedBlackout ? 'Blocked' : DAY_STATUS_LABELS[day?.status] ?? 'No data'}${
+                  accessibilityLabel={`${formatDateKey(cell.dateKey)}, ${DAY_STATUS_LABELS[day?.status] ?? 'No availability data'}${
                     role ? `, ${role === 'inside' ? 'in the selected range' : `range ${roleLabel.toLowerCase()}`}` : ''
                   }`}
                 >
@@ -533,7 +587,7 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
                     style={[
                       styles.dayText,
                       { color: filled ? '#FFFFFF' : role === 'inside' ? colors.primary : tone.text },
-                      day?.status === 'BOOKED' && !hasSavedBlackout && !filled && role === null && styles.dayTextBooked,
+                      day?.status === 'BOOKED' && !filled && role === null && styles.dayTextBooked,
                     ]}
                   >
                     {cell.day}
@@ -797,9 +851,9 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
             <>
               <View style={styles.selectedHeader}>
                 <Text style={[styles.selectedDate, { color: colors.text }]}>{formatDateKey(selectedDay.date)}</Text>
-                <View style={[styles.statusPill, { backgroundColor: colors.status[selectedDay.status].background }]}>
-                  <Text style={[styles.statusPillText, { color: colors.status[selectedDay.status].text }]}>
-                    {DAY_STATUS_LABELS[selectedDay.status]}
+                <View style={[styles.statusPill, { backgroundColor: (colors.status[selectedDay.status] ?? colors.noData).background }]}>
+                  <Text style={[styles.statusPillText, { color: (colors.status[selectedDay.status] ?? colors.noData).text }]}>
+                    {DAY_STATUS_LABELS[selectedDay.status] ?? 'No status'}
                   </Text>
                 </View>
               </View>
@@ -823,7 +877,18 @@ export default function ProviderAvailabilityCalendarScreen({ rentalId }) {
                   Blacked out: {selectedDay.blackoutAssetIds.map(assetName).join(', ')}
                 </Text>
               ) : null}
+              {selectedDay.statusUnavailableAssets > 0 ? (
+                <Text style={[styles.assetList, { color: colors.textSecondary }]}>
+                  {`By status: ${selectedDay.assetStatusCounts.RENTED} rented, ${selectedDay.assetStatusCounts.MAINTENANCE} under maintenance, ${selectedDay.assetStatusCounts.RETIRED} retired`}
+                </Text>
+              ) : null}
             </>
+          ) : selectedDateKey && calendar ? (
+            <Text style={[styles.emptyText, { color: colors.textSecondary }]}>No availability data for {formatDateKey(selectedDateKey)}.</Text>
+          ) : selectedDateKey && isLoadingMonth ? (
+            <Text style={[styles.emptyText, { color: colors.textSecondary }]}>Loading availability...</Text>
+          ) : selectedDateKey && monthError ? (
+            <Text style={[styles.emptyText, { color: colors.textSecondary }]}>Availability could not be loaded for this month.</Text>
           ) : (
             <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
               {isCurrentMonth ? 'Tap a date to see its details.' : 'Tap a date in this month to see its details.'}
@@ -969,6 +1034,31 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  monthLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  monthSpinner: {
+    marginLeft: 8,
+  },
+  monthErrorBox: {
+    marginTop: 0,
+    marginBottom: 10,
+  },
+  retryButton: {
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    minHeight: 40,
+    paddingHorizontal: 16,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  retryButtonText: {
+    fontSize: 14,
+    fontWeight: '700',
   },
   monthLabel: {
     fontSize: 15,

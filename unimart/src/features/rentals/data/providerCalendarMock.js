@@ -1,7 +1,6 @@
-// TEMPORARY MOCK DATA for the provider availability calendar (UNI-306 frontend Task 1).
-// Returns the same shape as the backend calendar API, GET /api/rentals/listings/:id/availability, so the screen can
-// switch to the real request later by replacing getMockAvailabilityCalendar with a service call.
-// Delete this file once the calendar is connected to the backend.
+// MOCK DATA for offline checks of the provider availability calendar helpers (UNI-306).
+// Returns the same shape as the backend calendar API, GET /api/rentals/listings/:id/availability.
+// NOT used by the app: the provider calendar screen loads real availability from the API and never falls back to this.
 
 import { buildMonthCells, dayStatusFromCounts } from '../utils/availabilityCalendar';
 
