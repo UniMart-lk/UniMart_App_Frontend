@@ -288,7 +288,7 @@ export default function ProfileScreen() {
           <TouchableOpacity
             style={styles.statsCard}
             activeOpacity={0.8}
-            onPress={() => {}}
+            onPress={() => router.push('/providerDashboard')}
             accessibilityRole="button"
             accessibilityLabel="Open my dashboard"
           >
