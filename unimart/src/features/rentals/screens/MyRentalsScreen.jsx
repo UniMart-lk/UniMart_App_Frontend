@@ -114,4 +114,86 @@ export default function MyRentalsScreen() {
   );
 }
 
-const styles = {};
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  backButton: {
+    width: 40,
+    height: 40,
+    justifyContent: 'center',
+  },
+  headerTitle: {
+    flex: 1,
+    color: '#0F172A',
+    fontSize: 20,
+    fontWeight: '700',
+  },
+  headerSpacer: {
+    width: 24,
+  },
+  loader: {
+    marginTop: 80,
+  },
+  listContent: {
+    padding: 16,
+    paddingBottom: 24,
+    flexGrow: 1,
+  },
+  rentalCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#DCE5F0',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 12,
+  },
+  image: {
+    width: 76,
+    height: 76,
+    borderRadius: 8,
+    backgroundColor: '#E2E8F0',
+  },
+  imageFallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  details: {
+    flex: 1,
+    marginHorizontal: 12,
+  },
+  title: {
+    color: '#0F172A',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  category: {
+    color: '#64748B',
+    fontSize: 12,
+    marginTop: 4,
+  },
+  price: {
+    color: '#2563EB',
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 8,
+  },
+  emptyState: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+});
