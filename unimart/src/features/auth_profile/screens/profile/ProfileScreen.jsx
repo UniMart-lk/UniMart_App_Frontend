@@ -285,7 +285,13 @@ export default function ProfileScreen() {
 
         {/* 3. STATS SUMMARY CARD: Rendered for Providers (Listings, Rentals, Rating) */}
         {isProvider && (
-          <View style={styles.statsCard}>
+          <TouchableOpacity
+            style={styles.statsCard}
+            activeOpacity={0.8}
+            onPress={() => router.push('/providerDashboard')}
+            accessibilityRole="button"
+            accessibilityLabel="Open my dashboard"
+          >
             <View style={styles.statCol}>
               <Text style={styles.statNumber}>{listingsCount}</Text>
               <Text style={styles.statLabel}>Listings</Text>
@@ -307,7 +313,7 @@ export default function ProfileScreen() {
               </View>
               <Text style={styles.statLabel}>Rating</Text>
             </View>
-          </View>
+          </TouchableOpacity>
         )}
 
         {/* 4. INCOMPLETE PROFILE OR PENDING ADMIN VERIFICATION BANNER */}
