@@ -17,6 +17,7 @@ import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
 import { products as fallbackProducts } from '../data/mockData'; 
 import marketplaceService from '../../../services/marketplaceService';
+import WriteReviewModal from '../components/WriteReviewModal';
 
 const { width } = Dimensions.get('window');
 
@@ -36,27 +37,32 @@ export default function ProductDetailsScreen() {
   });
 
 
-  React.useEffect(() => {
-    let isMounted = true;
-    async function fetchLiveProduct() {
-      if (!id) return;
-      try {
+  const [canReview, setCanReview] = useState(false);
+  const [hasReviewed, setHasReviewed] = useState(false);
+  const [isReviewModalVisible, setIsReviewModalVisible] = useState(false);
 
-        const liveData = await marketplaceService.getProductById(id);
-        if (liveData && isMounted) {
-          setProduct(liveData);
-        }
-      } catch (err) {
-        console.warn('Could not fetch live product details:', err.message);
-      } finally {
-
+  const loadProductAndEligibility = React.useCallback(async () => {
+    if (!id) return;
+    try {
+      const [liveData, eligibility] = await Promise.all([
+        marketplaceService.getProductById(id),
+        marketplaceService.checkReviewEligibility(id),
+      ]);
+      if (liveData) {
+        setProduct(liveData);
       }
+      if (eligibility) {
+        setCanReview(Boolean(eligibility.canReview));
+        setHasReviewed(Boolean(eligibility.hasReviewed));
+      }
+    } catch (err) {
+      console.warn('Could not fetch live product details:', err.message);
     }
-    fetchLiveProduct();
-    return () => {
-      isMounted = false;
-    };
   }, [id]);
+
+  React.useEffect(() => {
+    loadProductAndEligibility();
+  }, [loadProductAndEligibility]);
 
   if (!product) {
     return (
@@ -103,9 +109,9 @@ export default function ProductDetailsScreen() {
   };
   const providerDetails = product.provider || {};
 
-  // Reviews data from product or fallback
-  const productReviews = product.reviews || [];
-  const productReviewsCount = product.reviewsCount || (productReviews.length > 0 ? `${productReviews.length}` : '4.8k');
+  // Provider service reviews (shared across all products by the same provider)
+  const productReviews = product.provider?.reviews ?? product.reviews ?? [];
+  const productReviewsCount = product.reviewsCount ?? String(productReviews.length);
   const displayedReviews = productReviews.slice(0, 4);
 
   const navigateToAllReviews = () => {
@@ -303,70 +309,111 @@ export default function ProductDetailsScreen() {
 
           <View style={styles.divider} />
 
-          {/* Reviews Section */}
+          {/* Provider Service Reviews Section */}
           <View style={styles.reviewsSectionHeader}>
             <View style={styles.reviewsTitleRow}>
-              <Text style={styles.sectionTitle}>Reviews</Text>
+              <Text style={styles.sectionTitle}>Provider Reviews</Text>
               <View style={styles.reviewsCountBadge}>
                 <Ionicons name="star" size={13} color="#F59E0B" />
-                <Text style={styles.reviewsRatingText}>{product.rating || '4.8'}</Text>
+                <Text style={styles.reviewsRatingText}>{providerDetails.rating || product.rating || '0.0'}</Text>
                 <Text style={styles.reviewsCountText}>({productReviewsCount} reviews)</Text>
               </View>
             </View>
-            <TouchableOpacity 
-              activeOpacity={0.7} 
-              onPress={navigateToAllReviews}
-            >
-              <Text style={styles.viewAllReviewsLink}>View All</Text>
-            </TouchableOpacity>
+            {productReviews.length > 0 && (
+              <TouchableOpacity 
+                activeOpacity={0.7} 
+                onPress={navigateToAllReviews}
+              >
+                <Text style={styles.viewAllReviewsLink}>View All</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
-          {/* 4 Comment Reviews */}
+          {/* Provider Reviews List */}
           <View style={styles.reviewsListContainer}>
-            {displayedReviews.map((rev) => (
-              <View key={rev.id} style={styles.reviewItemCard}>
-                <View style={styles.reviewItemHeader}>
-                  {rev.avatar ? (
-                    <Image source={{ uri: rev.avatar }} style={styles.reviewItemAvatar} />
-                  ) : (
-                    <View style={styles.reviewItemAvatarFallback}>
-                      <Text style={styles.reviewItemAvatarText}>
-                        {rev.name ? rev.name.charAt(0) : 'U'}
-                      </Text>
-                    </View>
-                  )}
-                  <View style={styles.reviewItemMeta}>
-                    <View style={styles.reviewItemNameRow}>
-                      <Text style={styles.reviewItemName}>{rev.name}</Text>
-                      <Text style={styles.reviewItemDate}>{rev.date}</Text>
-                    </View>
-                    <View style={styles.reviewItemStarsRow}>
-                      {renderReviewStars(rev.rating)}
-                      {rev.verified && (
-                        <View style={styles.reviewVerifiedBadge}>
-                          <Ionicons name="checkmark-circle" size={11} color="#059669" />
-                          <Text style={styles.reviewVerifiedText}>Verified</Text>
-                        </View>
-                      )}
+            {displayedReviews.length > 0 ? (
+              displayedReviews.map((rev) => (
+                <View key={String(rev.id)} style={styles.reviewItemCard}>
+                  <View style={styles.reviewItemHeader}>
+                    {rev.avatar ? (
+                      <Image source={{ uri: rev.avatar }} style={styles.reviewItemAvatar} />
+                    ) : (
+                      <View style={styles.reviewItemAvatarFallback}>
+                        <Text style={styles.reviewItemAvatarText}>
+                          {rev.name ? rev.name.charAt(0) : 'U'}
+                        </Text>
+                      </View>
+                    )}
+                    <View style={styles.reviewItemMeta}>
+                      <View style={styles.reviewItemNameRow}>
+                        <Text style={styles.reviewItemName}>{rev.name}</Text>
+                        <Text style={styles.reviewItemDate}>{rev.date}</Text>
+                      </View>
+                      <View style={styles.reviewItemStarsRow}>
+                        {renderReviewStars(rev.rating)}
+                        {rev.verified && (
+                          <View style={styles.reviewVerifiedBadge}>
+                            <Ionicons name="checkmark-circle" size={11} color="#059669" />
+                            <Text style={styles.reviewVerifiedText}>Verified</Text>
+                          </View>
+                        )}
+                      </View>
                     </View>
                   </View>
+                  <Text style={styles.reviewItemComment}>{rev.comment}</Text>
                 </View>
-                <Text style={styles.reviewItemComment}>{rev.comment}</Text>
-              </View>
-            ))}
+              ))
+            ) : (
+              <Text style={{ color: '#64748B', fontSize: 13, paddingVertical: 8 }}>
+                No reviews for this provider yet.
+              </Text>
+            )}
           </View>
 
           {/* Read More Button under the last comment review */}
-          <TouchableOpacity
-            style={styles.readMoreReviewsButton}
-            activeOpacity={0.8}
-            onPress={navigateToAllReviews}
-          >
-            <Text style={styles.readMoreReviewsButtonText}>
-              Read More Reviews ({productReviewsCount})
-            </Text>
-            <Ionicons name="arrow-forward" size={16} color="#2563EB" />
-          </TouchableOpacity>
+          {productReviews.length > 0 && (
+            <TouchableOpacity
+              style={styles.readMoreReviewsButton}
+              activeOpacity={0.8}
+              onPress={navigateToAllReviews}
+            >
+              <Text style={styles.readMoreReviewsButtonText}>
+                Read More Reviews ({productReviewsCount})
+              </Text>
+              <Ionicons name="arrow-forward" size={16} color="#2563EB" />
+            </TouchableOpacity>
+          )}
+
+          {canReview && (
+            <TouchableOpacity
+              style={{
+                marginTop: 10,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: '#2563EB',
+                paddingVertical: 11,
+                borderRadius: 10,
+                gap: 6,
+              }}
+              activeOpacity={0.85}
+              onPress={() => setIsReviewModalVisible(true)}
+            >
+              <Ionicons name="star-outline" size={16} color="#FFFFFF" />
+              <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '700' }}>
+                Rate Provider Service
+              </Text>
+            </TouchableOpacity>
+          )}
+
+          {!canReview && hasReviewed && (
+            <View style={{ marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Ionicons name="checkmark-circle" size={15} color="#059669" />
+              <Text style={{ color: '#059669', fontSize: 13, fontWeight: '600' }}>
+                You reviewed this provider for this purchase
+              </Text>
+            </View>
+          )}
 
           <View style={styles.divider} />
 
@@ -539,6 +586,18 @@ export default function ProductDetailsScreen() {
           <Ionicons name="flag-outline" size={20} color="#2563EB" />
         </TouchableOpacity>
       </View>
+
+      <WriteReviewModal
+        visible={isReviewModalVisible}
+        onClose={() => setIsReviewModalVisible(false)}
+        productId={product.numericId || product.id}
+        providerName={providerDetails.name}
+        onSuccess={() => {
+          setCanReview(false);
+          setHasReviewed(true);
+          loadProductAndEligibility();
+        }}
+      />
 
     </SafeAreaView>
   );
