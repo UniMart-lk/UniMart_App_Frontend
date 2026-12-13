@@ -82,7 +82,7 @@ export async function getMyRentalListings() {
   if (!Array.isArray(response?.data)) {
     throw new Error('Invalid rental listings response from server.');
   }
-  return response.data;
+  return response.data.filter(isUsableRental);
 }
 
 /**
