@@ -110,7 +110,48 @@ export default function ProviderReviewsScreen() {
                     <Ionicons name="star" size={12} color="#F59E0B" />
                     <View style={styles.barTrack}>
                       <View style={[styles.barFill, { width: `${percentage}%` }]} />
-      />
+                    </View>
+                    <Text style={styles.percentage}>{percentage}%</Text>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+
+          <Text style={styles.filterTitle}>All Reviews ({filteredReviews.length})</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
+            {filters.map((filter) => {
+              const active = selectedFilter === filter;
+              const count = filter === 'All'
+                ? reviews.length
+                : ratingCounts[5 - Number(filter.charAt(0))];
+              return (
+                <TouchableOpacity
+                  key={filter}
+                  style={[styles.filterChip, active && styles.filterChipActive]}
+                  onPress={() => setSelectedFilter(filter)}
+                  activeOpacity={0.75}
+                >
+                  <Text style={[styles.filterText, active && styles.filterTextActive]}>
+                    {filter === 'All' ? `All (${count})` : filter}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          {filteredReviews.length ? (
+            filteredReviews.map((review) => <ProviderReviewCard key={review.id} review={review} />)
+          ) : (
+            <View style={styles.emptyState}>
+              <Ionicons name="chatbubbles-outline" size={40} color="#94A3B8" />
+              <Text style={styles.emptyText}>No reviews found for this rating.</Text>
+            </View>
+          )}
+        </ScrollView>
+      )}
     </SafeAreaView>
   );
 }
+
+const styles = {};
