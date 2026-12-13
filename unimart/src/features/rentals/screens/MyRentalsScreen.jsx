@@ -196,4 +196,38 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 24,
   },
+  emptyText: {
+    color: '#64748B',
+    fontSize: 15,
+    textAlign: 'center',
+    marginTop: 10,
+  },
+  inlineError: {
+    color: '#B91C1C',
+    fontSize: 13,
+    marginBottom: 12,
+  },
+  retryButton: {
+    marginTop: 14,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    backgroundColor: '#2563EB',
+    borderRadius: 8,
+  },
+  retryText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  createButton: {
+    marginTop: 18,
+    backgroundColor: '#2563EB',
+    borderRadius: 8,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+  },
+  createButtonText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
 });
