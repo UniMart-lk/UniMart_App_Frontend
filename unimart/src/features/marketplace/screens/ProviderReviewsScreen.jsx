@@ -268,4 +268,54 @@ const styles = StyleSheet.create({
   },
   barFill: {
     height: '100%',
+    backgroundColor: '#F59E0B',
+    borderRadius: 4,
+  },
+  percentage: {
+    width: 30,
+    color: '#64748B',
+    fontSize: 10,
+    textAlign: 'right',
+  },
+  filterTitle: {
+    color: '#0F172A',
+    fontSize: 18,
+    fontWeight: '700',
+    marginBottom: 10,
+  },
+  filters: {
+    gap: 8,
+    paddingBottom: 14,
+  },
+  filterChip: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 22,
+  },
+  filterChipActive: {
+    backgroundColor: '#2563EB',
+    borderColor: '#2563EB',
+  },
+  filterText: {
+    color: '#475569',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  filterTextActive: {
+    color: '#FFFFFF',
+  },
+  emptyState: {
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 8,
+    padding: 24,
+  },
+  emptyText: {
+    color: '#64748B',
+    fontSize: 14,
+    marginTop: 8,
+  },
 });
