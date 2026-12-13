@@ -65,4 +65,61 @@ export default function ProviderReviewCard({ review }) {
   );
 }
 
-const styles = {};
+const styles = StyleSheet.create({
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#DCE5F0',
+    borderRadius: 8,
+    padding: 16,
+    marginBottom: 12,
+  },
+  reviewerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  avatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#E2E8F0',
+  },
+  avatarFallback: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#EEF2FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarInitial: {
+    color: '#2563EB',
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  reviewerDetails: {
+    flex: 1,
+    marginLeft: 12,
+  },
+  nameAndDate: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  name: {
+    flex: 1,
+    color: '#0F172A',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  date: {
+    color: '#64748B',
+    fontSize: 12,
+  },
+  ratingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+});
