@@ -8,9 +8,11 @@ import {
   ScrollView, 
   FlatList, 
   Dimensions,
-  Alert 
+  Alert,
+  Share,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Linking from 'expo-linking';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -27,6 +29,7 @@ export default function ProductDetailsScreen() {
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [isExpanded, setIsExpanded] = useState(false);
   const [isFavorite, setIsFavorite] = useState(false);
+  const [isUpdatingFavorite, setIsUpdatingFavorite] = useState(false);
   const [similarFavorites, setSimilarFavorites] = useState({});
 
   // Product state: initialize from fallback, then update with live API response
@@ -36,10 +39,74 @@ export default function ProductDetailsScreen() {
       : fallbackProducts[0];
   });
 
+  const shareProduct = async () => {
+    const productUrl = Linking.createURL('/productDetails', {
+      queryParams: { id: String(product.numericId || product.id) },
+    });
+
+    try {
+      await Share.share(
+        {
+          title: `Share ${product.title}`,
+          message: `${product.title}${product.price ? ` - ${product.price}` : ''}\n${productUrl}`,
+        },
+        { dialogTitle: 'Share product' }
+      );
+    } catch (error) {
+      console.error('Failed to share product:', error);
+      Alert.alert('Share failed', 'This product could not be shared. Please try again.');
+    }
+  };
 
   const [canReview, setCanReview] = useState(false);
   const [hasReviewed, setHasReviewed] = useState(false);
   const [isReviewModalVisible, setIsReviewModalVisible] = useState(false);
+
+  const favoriteProductId = id || product?.numericId || product?.id;
+
+  React.useEffect(() => {
+    let isCurrent = true;
+    setIsFavorite(false);
+
+    if (favoriteProductId) {
+      marketplaceService.getFavoriteStatus(favoriteProductId)
+        .then((saved) => {
+          if (isCurrent) setIsFavorite(saved);
+        })
+        .catch((error) => {
+          if (error.status !== 401) {
+            console.warn('Could not load product favorite status:', error.message);
+          }
+        });
+    }
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [favoriteProductId]);
+
+  const toggleFavorite = async () => {
+    if (isUpdatingFavorite) return;
+
+    setIsUpdatingFavorite(true);
+    try {
+      const saved = await marketplaceService.setFavorite(
+        product.numericId || product.id,
+        !isFavorite
+      );
+      setIsFavorite(saved);
+    } catch (error) {
+      console.warn('Could not update product favorite:', error.message);
+      Alert.alert(
+        error.status === 401 ? 'Sign in required' : 'Favorites unavailable',
+        error.status === 401
+          ? 'Please sign in to save products to your favorites.'
+          : error.message || 'Could not update your favorites. Please try again.'
+      );
+    } finally {
+      setIsUpdatingFavorite(false);
+    }
+  };
 
   const loadProductAndEligibility = React.useCallback(async () => {
     if (!id) return;
@@ -179,13 +246,22 @@ export default function ProductDetailsScreen() {
               </TouchableOpacity>
               
               <View style={styles.rightIcons}>
-                <TouchableOpacity style={styles.iconBtn} activeOpacity={0.8}>
+                <TouchableOpacity
+                  style={styles.iconBtn}
+                  activeOpacity={0.8}
+                  onPress={shareProduct}
+                  accessibilityRole="button"
+                  accessibilityLabel="Share this product"
+                >
                   <Ionicons name="share-social-outline" size={20} color="#0F172A" />
                 </TouchableOpacity>
                 <TouchableOpacity 
                   style={styles.iconBtn} 
                   activeOpacity={0.8}
-                  onPress={() => setIsFavorite(!isFavorite)}
+                  onPress={toggleFavorite}
+                  disabled={isUpdatingFavorite}
+                  accessibilityRole="button"
+                  accessibilityLabel={isFavorite ? 'Remove from favourites' : 'Add to favourites'}
                 >
                   <Ionicons 
                     name={isFavorite ? "heart" : "heart-outline"} 

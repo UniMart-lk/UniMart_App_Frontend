@@ -3,19 +3,30 @@ import { View, Text, StyleSheet, TouchableOpacity, Image } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 
-export default function ProductCard({ item }) {
-      const [isFavorite, setIsFavorite] = useState(false);
-       const router = useRouter();
+export default function ProductCard({ item, isFavorite = false, onToggleFavorite }) {
+  const [isUpdatingFavorite, setIsUpdatingFavorite] = useState(false);
+  const router = useRouter();
 
-    const handlePress = () => {
-      router.push({
+  const handlePress = () => {
+    router.push({
       pathname: '/productDetails',
-      params: { id: item.id } // Pass the ID to the next screen
+      params: { id: item.id },
     });
   };
 
+  const handleToggleFavorite = async () => {
+    if (!onToggleFavorite || isUpdatingFavorite) return;
+
+    setIsUpdatingFavorite(true);
+    try {
+      await onToggleFavorite();
+    } finally {
+      setIsUpdatingFavorite(false);
+    }
+  };
+
   return (
-   <TouchableOpacity style={styles.cardContainer} onPress={handlePress} activeOpacity={0.8}>
+    <TouchableOpacity style={styles.cardContainer} onPress={handlePress} activeOpacity={0.8}>
          {/* Image & Badges */}
          <View style={styles.imageContainer}>
           <Image 
@@ -28,11 +39,16 @@ export default function ProductCard({ item }) {
              <Text style={styles.conditionText}>{item.condition}</Text>
            </View>
    
-           {/* Heart Icon (Mock) */}
-           <TouchableOpacity 
+           <TouchableOpacity
              style={styles.heartIcon}
-             onPress={() => setIsFavorite(!isFavorite)}
+             onPress={(event) => {
+               event.stopPropagation?.();
+               handleToggleFavorite();
+             }}
+             disabled={isUpdatingFavorite}
              activeOpacity={0.7}
+             accessibilityRole="button"
+             accessibilityLabel={isFavorite ? 'Remove from favourites' : 'Add to favourites'}
            >
              <Ionicons 
                name={isFavorite ? "heart" : "heart-outline"} 
@@ -71,7 +87,7 @@ export default function ProductCard({ item }) {
 
            </View>
          </View>
-       </TouchableOpacity>
+    </TouchableOpacity>
   );
 }
 

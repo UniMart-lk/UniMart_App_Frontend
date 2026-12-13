@@ -5,6 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useChat } from './ChatContext';
+import BottomNav from '@/components/BottomNav';
 
 const COLORS = {
   primary: '#2563EB',
@@ -102,7 +103,7 @@ export function ConversationList() {
   }
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+    <View style={[styles.screen, { paddingTop: insets.top }]}>
       <StatusBar style="dark" backgroundColor="#FFFFFF" />
 
       {/* 1. Header */}
@@ -400,6 +401,8 @@ export function ConversationList() {
           </View>
         </View>
       </Modal>
+
+      <BottomNav activeTab="messages" />
     </View>
   );
 }

@@ -144,6 +144,47 @@ const marketplaceService = {
   },
 
   /**
+   * Fetch the authenticated user's favorite marketplace products
+   * @returns {Promise<Array>}
+   */
+  async getMyFavorites() {
+    const response = await apiRequest('/marketplace/favorites', { method: 'GET' });
+    if (!Array.isArray(response?.data)) {
+      throw new Error('Invalid favorites response from server.');
+    }
+    return response.data;
+  },
+
+  /**
+   * Check whether the authenticated user has favorited a product
+   * @param {string|number} id
+   * @returns {Promise<boolean>}
+   */
+  async getFavoriteStatus(id) {
+    const response = await apiRequest(`/marketplace/favorites/${id}`, { method: 'GET' });
+    if (typeof response?.data?.isFavorite !== 'boolean') {
+      throw new Error('Invalid favorite status response from server.');
+    }
+    return response.data.isFavorite;
+  },
+
+  /**
+   * Add or remove a product from the authenticated user's favorites
+   * @param {string|number} id
+   * @param {boolean} isFavorite
+   * @returns {Promise<boolean>}
+   */
+  async setFavorite(id, isFavorite) {
+    const response = await apiRequest(`/marketplace/favorites/${id}`, {
+      method: isFavorite ? 'POST' : 'DELETE',
+    });
+    if (typeof response?.data?.isFavorite !== 'boolean') {
+      throw new Error('Invalid favorite update response from server.');
+    }
+    return response.data.isFavorite;
+  },
+
+  /**
    * Fetch candidate buyers for a product listing (chat participants first)
    * @param {string|number} productId
    * @returns {Promise<Array>}
