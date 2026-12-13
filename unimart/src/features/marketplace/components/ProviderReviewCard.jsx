@@ -122,4 +122,34 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    marginTop: 4,
+  },
+  stars: {
+    flexDirection: 'row',
+    gap: 1,
+  },
+  verifiedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#10B981',
+    borderRadius: 15,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  verifiedText: {
+    color: '#064E3B',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  comment: {
+    color: '#0F172A',
+    fontSize: 15,
+    lineHeight: 22,
+    marginBottom: 8,
+  },
+  itemName: {
+    color: '#64748B',
+    fontSize: 13,
+  },
 });
