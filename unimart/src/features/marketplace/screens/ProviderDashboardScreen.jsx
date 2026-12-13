@@ -73,5 +73,35 @@ export default function ProviderDashboardScreen() {
           <RefreshControl refreshing={refreshing} onRefresh={() => loadDashboard(true)} tintColor="#2563EB" />
         }
       >
-  return null;
+        {loading && !dashboard ? (
+          <ActivityIndicator size="large" color="#2563EB" style={styles.loader} />
+        ) : error && !dashboard ? (
+          <View style={styles.errorState}>
+            <Text style={styles.errorText}>{error}</Text>
+            <TouchableOpacity style={styles.retryButton} onPress={() => loadDashboard()}>
+              <Text style={styles.retryText}>Try again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <>
+            {!!error && <Text style={styles.inlineError}>{error}</Text>}
+            <View style={styles.statsRow}>
+              <StatCard icon="archive" value={stats.listingsCount} label="Listed Items" />
+              <StatCard icon="car" value={stats.rentalsCount} label="Rentals" />
+              <StatCard icon="star" value={Number(stats.rating || 0).toFixed(1)} label="Ratings" />
+            </View>
+
+            <View style={styles.linksCard}>
+              <DashboardLink
+                icon="archive"
+                label="Go to My Listings"
+                onPress={() => router.push('/myListings')}
+              />
+              <View style={styles.divider} />
+              <DashboardLink
+                icon="car"
+                label="Go to My Rentals"
+      </ScrollView>
+    </SafeAreaView>
+  );
 }
