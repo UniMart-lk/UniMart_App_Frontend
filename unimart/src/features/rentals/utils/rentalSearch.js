@@ -135,30 +135,37 @@ export function countActiveFilters(filters) {
 }
 
 /**
- * Availability text for a search result, based on what the backend actually checked:
- * - REQUESTED_DATES: free units for the requested period ("for your dates")
- * - CURRENT_STATUS: no dates were searched, only the units' current status; never claims availability for dates
+ * Availability of a search result, based on what the backend actually checked:
+ * - REQUESTED_DATES: free units for the requested period. No free unit means every unit is booked (or blocked)
+ *   for those dates, shown as "Booked".
+ * - CURRENT_STATUS: no dates were searched, only the units' current status (bookings are not checked), so a listing
+ *   with no unit in service is "Unavailable", never "Booked"; never claims availability for dates.
  * unitTracking LISTING means the listing is a single unit without asset records.
  * @param {object} search - result.search from GET /api/rentals/search
- * @returns {{ text: string, tone: 'good'|'none' }|null} null when there is nothing honest to say
+ * @returns {{ label: string, detail: string|null, text: string, a11y: string, tone: 'good'|'none' }|null}
+ *   label is the status ("Available", "Booked", "Unavailable"), detail the unit count shown after it, text both
+ *   together and a11y a fuller description for screen readers; null when there is nothing honest to say
  */
 export function describeSearchAvailability(search) {
   if (!search || typeof search !== 'object') return null;
   const available = Number.isInteger(search.availableAssets) ? search.availableAssets : null;
   const total = Number.isInteger(search.totalAssets) ? search.totalAssets : null;
+  const result = (label, detail, a11y, tone) => ({ label, detail, text: detail ? `${label} · ${detail}` : label, a11y, tone });
 
   if (search.availabilityBasis === 'REQUESTED_DATES') {
-    if (search.unitTracking === 'LISTING') return { text: 'Available for your dates', tone: 'good' };
+    if (search.unitTracking === 'LISTING') return result('Available', null, 'Available for your dates', 'good');
     if (available === null || total === null) return null;
     return available > 0
-      ? { text: `${available} of ${total} available for your dates`, tone: 'good' }
-      : { text: 'Not available for your dates', tone: 'none' };
+      ? result('Available', `${available} of ${total} units`, `Available for your dates, ${available} of ${total} units free`, 'good')
+      : result('Booked', null, 'Booked for your dates', 'none');
   }
 
   if (search.availabilityBasis === 'CURRENT_STATUS') {
     // A single-unit listing has no unit status to report
     if (search.unitTracking === 'LISTING' || available === null || total === null) return null;
-    return available > 0 ? { text: `${available} of ${total} units in service`, tone: 'good' } : { text: 'No units in service', tone: 'none' };
+    return available > 0
+      ? result('Available', `${available} of ${total} units`, `Available, ${available} of ${total} units in service`, 'good')
+      : result('Unavailable', null, 'Unavailable, no units in service', 'none');
   }
 
   return null;

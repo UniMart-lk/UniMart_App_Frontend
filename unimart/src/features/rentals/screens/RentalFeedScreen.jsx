@@ -103,6 +103,9 @@ export default function RentalFeedScreen() {
   // While the renter's location is being read for "Nearest"
   const [locating, setLocating] = useState(false);
   const isLocating = useRef(false);
+  // The renter's last known location, so cards can show distances; only ever read with permission already granted
+  // or after the renter chose "Nearest" (read in callbacks only)
+  const renterLocation = useRef(null);
 
   // Each search gets an id; only the latest may update the screen (unmount makes every request outdated)
   const latestRequestId = useRef(0);
@@ -152,15 +155,37 @@ export default function RentalFeedScreen() {
 
   // First load: every rental, ranked by relevance (state only changes once the request has finished)
   useEffect(() => {
+    let mounted = true;
     const requestId = ++latestRequestId.current;
     fetchSearchPage(EMPTY_SEARCH_FILTERS, DEFAULT_SORT_KEY, 1).then(
       (result) => applyFirstPage(requestId, result),
       (searchFailure) => applyFirstPage(requestId, { error: searchFailure }, 'Something went wrong while loading rentals.')
     );
+
+    // Distances on the cards: only when location permission was already granted (never prompts here; the renter
+    // is asked only when choosing "Nearest"). Any failure (location off, no fix) leaves the cards as they are.
+    (async () => {
+      if (!(await hasLocationPermission())) return;
+      const result = await getRenterLocation();
+      if (!mounted || !result.ok) return;
+      const location = { latitude: result.latitude, longitude: result.longitude };
+      renterLocation.current = location;
+      if (latestRequestId.current === requestId) {
+        // The renter has not searched yet: show the same results again, now with distances
+        const next = { ...EMPTY_SEARCH_FILTERS, ...location };
+        setFilters(next);
+        runSearch(next, DEFAULT_SORT_KEY);
+      } else {
+        // A search started meanwhile: keep it, and send the location with the next one
+        setFilters((current) => (Number.isFinite(current.latitude) ? current : { ...current, ...location }));
+      }
+    })();
+
     return () => {
+      mounted = false;
       latestRequestId.current += 1;
     };
-  }, [applyFirstPage]);
+  }, [applyFirstPage, runSearch]);
 
   // Changes the search in use and searches once
   const updateSearch = useCallback(
@@ -219,7 +244,8 @@ export default function RentalFeedScreen() {
       return;
     }
     // Sent as the search's latitude/longitude; the backend measures each rental's pickup point from here
-    updateSearch({ latitude: result.latitude, longitude: result.longitude }, option.key);
+    renterLocation.current = { latitude: result.latitude, longitude: result.longitude };
+    updateSearch(renterLocation.current, option.key);
   };
 
   // Explains why location is needed before Android's permission prompt appears (not again once granted)
@@ -249,9 +275,10 @@ export default function RentalFeedScreen() {
     updateSearch({}, option.key);
   };
 
+  // Clears every filter; a known location is kept so the cards still show distances
   const clearAllFilters = () => {
     setKeywordInput('');
-    updateSearch(EMPTY_SEARCH_FILTERS, DEFAULT_SORT_KEY);
+    updateSearch({ ...EMPTY_SEARCH_FILTERS, latitude: null, longitude: null, ...renterLocation.current }, DEFAULT_SORT_KEY);
   };
 
   const retry = () => runSearch(filters, sortKey);
