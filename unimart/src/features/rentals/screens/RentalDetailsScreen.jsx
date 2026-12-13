@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Platform, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Platform, ActivityIndicator, Share } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
@@ -18,8 +17,21 @@ import { formatRentalPrice, formatVehicleType, getRentalPriceParts, getValidImag
 import RentalPickupMap from '../components/RentalPickupMap';
 import RentalAssetSummary from '../components/RentalAssetSummary';
 import BookRentalModal from '../components/BookRentalModal';
+import RentalImageCarousel from '../components/RentalImageCarousel';
+import RentalAvailabilityCalendar from '../components/RentalAvailabilityCalendar';
+import RentalProviderCard from '../components/RentalProviderCard';
+import RentalReviewsSection from '../components/RentalReviewsSection';
 import { getRentalDirectionsUrl } from '../utils/rentalDirections';
 import { getAvailableAssetCount, getTotalAssetCount } from '../utils/rentalAssets';
+import { EMPTY_RANGE, countRangeDays } from '../utils/availabilityCalendar';
+import {
+  estimateRentalTotal,
+  formatLkr,
+  formatShortDateKey,
+  getRentalHighlights,
+  getRentalImageUrls,
+  getSpecificationRows,
+} from '../utils/rentalDetails';
 
 const IMAGE_HEIGHT = 320;
 
@@ -105,6 +117,11 @@ export default function RentalDetailsScreen() {
   // Whether the logged-in provider owns this listing (decides the management buttons; the backend checks again)
   const [isOwner, setIsOwner] = useState(false);
   const [descriptionExpanded, setDescriptionExpanded] = useState(false);
+  // Rental period picked in the availability calendar: { startKey, endKey } date keys, both days included
+  const [range, setRange] = useState(EMPTY_RANGE);
+  const scrollRef = useRef(null);
+  // Top of the Availability section inside the details container, for "Check Availability"
+  const availabilityOffset = useRef(0);
   // Each request gets an id; only the latest one may update the screen
   const requestIdRef = useRef(0);
 
@@ -114,6 +131,7 @@ export default function RentalDetailsScreen() {
     setShownRentalId(rentalId);
     setRental(rentalId === null ? null : getLoadedRental(rentalId));
     setLoadError(null);
+    setRange(EMPTY_RANGE);
   }
 
   const loadRental = useCallback(async () => {
@@ -160,10 +178,6 @@ export default function RentalDetailsScreen() {
     };
   }, [providerId]);
 
-  // Remember which image url failed, so a different rental or url tries again (same approach as RentalCard)
-  const [failedImageUrl, setFailedImageUrl] = useState(null);
-  // The url whose image has finished loading; until then a spinner shows under the image
-  const [loadedImageUrl, setLoadedImageUrl] = useState(null);
   const [isBookModalVisible, setIsBookModalVisible] = useState(false);
   // True while a directions link is being opened, so rapid taps do not open Maps several times.
   // A ref, not state: it changes synchronously and needs no re-render or loading UI.
@@ -232,20 +246,33 @@ export default function RentalDetailsScreen() {
   const title = toText(rental.title) || 'Untitled rental';
   const price = formatRentalPrice(rental.rentalPrice, rental.rentalPeriod);
   const priceParts = getRentalPriceParts(rental.rentalPrice, rental.rentalPeriod);
-  const condition = toText(rental.condition);
-  // vehicle is null for equipment rentals, so every read is optional
+  const isEquipment = rental.itemType === 'EQUIPMENT';
+  // vehicle is null for equipment rentals and equipment for vehicles, so every read is optional
   const vehicleType = formatVehicleType(rental.vehicle?.vehicleType);
-  const makeModel = toText(rental.vehicle?.makeModel);
+  const equipmentType = rental.equipment?.equipmentType ? formatVehicleType(rental.equipment.equipmentType) : null;
+  const typeLabel = isEquipment ? equipmentType : vehicleType;
   // Vehicle listings keep their pickup location with the vehicle details, equipment listings with the equipment details
   const pickupLocation = toText(rental.vehicle?.pickupLocationName) || toText(rental.equipment?.pickupLocationName);
   const description = toText(rental.description);
-  const specifications = toText(rental.vehicle?.specifications) || toText(rental.equipment?.specifications);
-  const equipmentType = rental.equipment?.equipmentType ? formatVehicleType(rental.equipment.equipmentType) : null;
   const categoryName = toText(rental.category?.name);
   const isLongDescription =
     description.length > DESCRIPTION_PREVIEW_CHARACTERS || description.split('\n').length > DESCRIPTION_PREVIEW_LINES;
-  // null when the rental has no valid pickup coordinates, which hides the Get Directions button
+  // null when the rental has no valid pickup coordinates, which hides the View on Map link
   const directionsUrl = getRentalDirectionsUrl(rental);
+  const imageUrls = getRentalImageUrls(rental, getValidImageUrl);
+
+  // Shown only when the rental has asset records, so availability is never made up
+  const totalAssets = Array.isArray(rental.assets) ? getTotalAssetCount(rental.assets) : 0;
+  const availableAssets = totalAssets > 0 ? getAvailableAssetCount(rental.assets) : 0;
+
+  // Tiles under the price and rows of the Specifications table: only values the listing actually has
+  const highlights = getRentalHighlights(rental, { typeLabel, totalUnits: totalAssets });
+  const specRows = getSpecificationRows(rental, { typeLabel, categoryName, totalUnits: totalAssets });
+
+  // Rental period estimate from the days picked in the calendar
+  const rentalDays = countRangeDays(range);
+  const isHourly = String(rental.rentalPeriod || '').toUpperCase() === 'HOURLY';
+  const estimate = isHourly ? null : estimateRentalTotal(rental.rentalPrice, rental.rentalPeriod, rentalDays);
 
   // Opens the Google Maps app when installed, otherwise Google Maps in the browser
   const handleGetDirections = async () => {
@@ -265,33 +292,26 @@ export default function RentalDetailsScreen() {
     }
   };
 
-  const imageUrl = getValidImageUrl(rental.primaryImageUrl);
-  const showImage = imageUrl !== null && failedImageUrl !== imageUrl;
-  const imageLoading = showImage && loadedImageUrl !== imageUrl;
+  // Shares the listing's title, price and a link that opens it in the app
+  const handleShare = async () => {
+    const link = Linking.createURL('/rentalDetails', { queryParams: { id: String(rental.id) } });
+    try {
+      await Share.share({ message: `${title}${price ? ` (${price})` : ''} on UniMart\n${link}` });
+    } catch (error) {
+      console.warn('Could not share rental:', error?.message);
+      Alert.alert('Could Not Share', 'Please try again.');
+    }
+  };
 
-  // Shown only when the rental has asset records, so availability is never made up
-  const totalAssets = Array.isArray(rental.assets) ? getTotalAssetCount(rental.assets) : 0;
-  const availableAssets = totalAssets > 0 ? getAvailableAssetCount(rental.assets) : 0;
+  const scrollToAvailability = () => {
+    scrollRef.current?.scrollTo({ y: Math.max(IMAGE_HEIGHT + availabilityOffset.current - 12, 0), animated: true });
+  };
 
-  // Highlight tiles under the price; only values the rental actually has
-  const highlights = [
-    { key: 'condition', label: 'Condition', value: condition, icon: 'checkmark-circle' },
-    { key: 'type', label: 'Type', value: vehicleType, icon: 'car-sport' },
-  ].filter((item) => item.value);
-
-  // Equipment listings have no vehicle fields; their rows describe the equipment instead
-  const details =
-    rental.itemType === 'EQUIPMENT'
-      ? [
-          { label: 'Equipment Type', value: equipmentType },
-          { label: 'Category', value: categoryName },
-          { label: 'Condition', value: condition },
-        ]
-      : [
-          { label: 'Vehicle Type', value: vehicleType },
-          { label: 'Make & Model', value: makeModel },
-          { label: 'Condition', value: condition },
-        ];
+  // "Start Date" starts a new period; "End Date" goes to the calendar to pick the end
+  const handlePickStart = () => {
+    setRange(EMPTY_RANGE);
+    scrollToAvailability();
+  };
 
   const openOwnerRoute = (pathname) => router.push({ pathname, params: { id: String(rental.id) } });
 
@@ -299,38 +319,20 @@ export default function RentalDetailsScreen() {
     <SafeAreaView style={styles.safeArea} edges={['bottom', 'left', 'right']}>
       <StatusBar style="light" />
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
-        {/* 1. IMAGE */}
+      <ScrollView ref={scrollRef} showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+        {/* 1. PHOTOS */}
         <View style={styles.imageSection}>
-          {imageLoading ? (
-            <View style={styles.imageLoading} pointerEvents="none">
-              <ActivityIndicator size="small" color="#64748B" accessibilityLabel="Loading image" />
-            </View>
-          ) : null}
-          {showImage ? (
-            <Image
-              source={{ uri: imageUrl }}
-              style={styles.rentalImage}
-              contentFit="cover"
-              cachePolicy="memory-disk"
-              // The screen's main image: fetched ahead of other pending image requests on slow networks
-              priority="high"
-              transition={200}
-              onLoad={() => setLoadedImageUrl(imageUrl)}
-              onError={() => setFailedImageUrl(imageUrl)}
-              accessibilityLabel={title}
-            />
-          ) : (
-            <View style={[styles.rentalImage, styles.imagePlaceholder]}>
-              <Ionicons name="car-outline" size={48} color="#94A3B8" />
-              <Text style={styles.imagePlaceholderText}>No image available</Text>
-            </View>
-          )}
+          <RentalImageCarousel
+            imageUrls={imageUrls}
+            title={title}
+            height={IMAGE_HEIGHT}
+            placeholderIcon={isEquipment ? 'cube-outline' : 'car-outline'}
+          />
 
           {/* Overlay top bar, below the status bar */}
-          <LinearGradient colors={['rgba(0,0,0,0.6)', 'transparent']} style={styles.gradientOverlay}>
-            <SafeAreaView edges={['top']}>
-              <View style={styles.overlayHeader}>
+          <LinearGradient colors={['rgba(0,0,0,0.55)', 'transparent']} style={styles.gradientOverlay} pointerEvents="box-none">
+            <SafeAreaView edges={['top']} pointerEvents="box-none">
+              <View style={styles.overlayHeader} pointerEvents="box-none">
                 <TouchableOpacity
                   style={styles.iconBtn}
                   onPress={handleGoBack}
@@ -338,7 +340,16 @@ export default function RentalDetailsScreen() {
                   accessibilityRole="button"
                   accessibilityLabel="Go back"
                 >
-                  <Ionicons name="arrow-back" size={22} color="#0F172A" />
+                  <Ionicons name="arrow-back" size={22} color="#FFFFFF" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.iconBtn}
+                  onPress={handleShare}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Share this rental"
+                >
+                  <Ionicons name="share-social" size={20} color="#FFFFFF" />
                 </TouchableOpacity>
               </View>
             </SafeAreaView>
@@ -348,7 +359,7 @@ export default function RentalDetailsScreen() {
         {/* 2. RENTAL DETAILS */}
         <View style={styles.detailsContainer}>
           <Text style={styles.title}>{title}</Text>
-          {vehicleType ? <Text style={styles.category}>{vehicleType}</Text> : null}
+          {typeLabel ? <Text style={styles.category}>{typeLabel}</Text> : null}
 
           {priceParts ? (
             <View style={styles.priceRow} accessible accessibilityLabel={price}>
@@ -365,7 +376,8 @@ export default function RentalDetailsScreen() {
             <View style={styles.availabilityRow}>
               <View style={[styles.statusDot, availableAssets === 0 && styles.statusDotNone]} />
               <Text style={styles.availabilityText}>
-                {availableAssets === 0 ? 'None available' : `${availableAssets} of ${totalAssets} available`}
+                {availableAssets === 0 ? 'None available' : 'Available'}
+                <Text style={styles.availabilityDetail}>{` \u2022 ${availableAssets} of ${totalAssets} ${totalAssets === 1 ? 'unit' : 'units'}`}</Text>
               </Text>
             </View>
           ) : null}
@@ -413,6 +425,31 @@ export default function RentalDetailsScreen() {
             </>
           ) : null}
 
+          <View style={styles.divider} />
+
+          {/* Specifications */}
+          <Text style={styles.sectionTitle}>Specifications</Text>
+          {specRows.length > 0 ? (
+            <View style={styles.detailsTable}>
+              {specRows.map((item, index) => (
+                <View key={`${item.label}-${index}`}>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>{item.label}</Text>
+                    <Text style={styles.detailValue} numberOfLines={3}>
+                      {item.value}
+                    </Text>
+                  </View>
+                  {index < specRows.length - 1 ? <View style={styles.detailRowDivider} /> : null}
+                </View>
+              ))}
+            </View>
+          ) : (
+            <Text style={styles.detailValueMissing}>No specifications provided</Text>
+          )}
+
+          {/* Physical assets from GET /api/rentals/:id: counts by status plus every asset; nothing until assets load */}
+          <RentalAssetSummary assets={rental.assets} style={styles.assetSummary} showAssetList />
+
           {description ? (
             <>
               <View style={styles.divider} />
@@ -437,30 +474,41 @@ export default function RentalDetailsScreen() {
 
           <View style={styles.divider} />
 
-          {/* Specifications */}
-          <Text style={styles.sectionTitle}>Specifications</Text>
-          <View style={styles.detailsTable}>
-            {details.map((item, index) => (
-              <View key={item.label}>
-                <View style={styles.detailRow}>
-                  <Text style={styles.detailLabel}>{item.label}</Text>
-                  {item.value ? (
-                    <Text style={styles.detailValue} numberOfLines={2}>
-                      {item.value}
-                    </Text>
-                  ) : (
-                    <Text style={styles.detailValueMissing}>Not specified</Text>
-                  )}
-                </View>
-                {index < details.length - 1 ? <View style={styles.detailRowDivider} /> : null}
-              </View>
-            ))}
+          {/* Rental period: an estimate from the days picked in the calendar below */}
+          <Text style={styles.sectionTitle}>Rental Period</Text>
+          <View style={styles.dateRow}>
+            <DateBox label="Start Date" value={formatShortDateKey(range.startKey)} onPress={handlePickStart} />
+            <DateBox label="End Date" value={formatShortDateKey(range.endKey)} onPress={scrollToAvailability} />
           </View>
+          <View style={styles.durationRow}>
+            <Text style={styles.durationText}>
+              {`Duration: ${rentalDays > 0 ? `${rentalDays} ${rentalDays === 1 ? 'day' : 'days'}` : '\u2014'}`}
+            </Text>
+            {range.startKey ? (
+              <TouchableOpacity onPress={() => setRange(EMPTY_RANGE)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Clear the rental dates">
+                <Text style={styles.clearText}>Clear</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+          {isHourly ? (
+            <Text style={styles.periodNote}>This rental is priced by the hour. You choose the hours when you request to rent.</Text>
+          ) : (
+            <>
+              <Text style={styles.totalText}>{`Total: ${estimate ? formatLkr(estimate.total) : 'LKR \u2014'}`}</Text>
+              {estimate && estimate.unitLabel !== 'day' && estimate.unitLabel !== 'days' ? (
+                <Text style={styles.periodNote}>{`${estimate.units} ${estimate.unitLabel} at ${price}`}</Text>
+              ) : null}
+              <Text style={styles.periodNote}>Estimate only. You confirm the dates and pickup time when you request to rent.</Text>
+            </>
+          )}
 
-          {specifications ? <Text style={styles.specificationsText}>{specifications}</Text> : null}
+          <View style={styles.divider} />
 
-          {/* Physical assets from GET /api/rentals/:id: counts by status plus every asset; nothing until assets load */}
-          <RentalAssetSummary assets={rental.assets} style={styles.assetSummary} showAssetList />
+          {/* Availability calendar */}
+          <View onLayout={(event) => (availabilityOffset.current = event.nativeEvent.layout.y)}>
+            <Text style={styles.sectionTitle}>Availability</Text>
+            <RentalAvailabilityCalendar rentalId={rental.id} range={range} onRangeChange={setRange} />
+          </View>
 
           <View style={styles.divider} />
 
@@ -479,22 +527,20 @@ export default function RentalDetailsScreen() {
             ) : (
               <Text style={styles.locationMissing}>Pickup location not provided</Text>
             )}
+            {directionsUrl ? (
+              <TouchableOpacity
+                style={styles.directionsLink}
+                onPress={handleGetDirections}
+                activeOpacity={0.7}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={pickupLocation ? `View ${pickupLocation} on Google Maps` : 'View the pickup location on Google Maps'}
+                accessibilityHint="Opens directions in Google Maps"
+              >
+                <Text style={styles.directionsLinkText}>View on Map</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
-          {/* On its own line under the location name, so it never pushes past the screen edge */}
-          {directionsUrl ? (
-            <TouchableOpacity
-              style={styles.directionsLink}
-              onPress={handleGetDirections}
-              activeOpacity={0.7}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={pickupLocation ? `Get directions to ${pickupLocation}` : 'Get directions to the pickup location'}
-              accessibilityHint="Opens directions in Google Maps"
-            >
-              <Ionicons name="navigate" size={14} color="#2563EB" style={styles.directionsIcon} />
-              <Text style={styles.directionsLinkText}>Get Directions</Text>
-            </TouchableOpacity>
-          ) : null}
           {showLocationNote ? (
             <View style={styles.locationNote}>
               <Ionicons name="information-circle" size={18} color="#2563EB" style={styles.locationNoteIcon} />
@@ -511,27 +557,40 @@ export default function RentalDetailsScreen() {
               </TouchableOpacity>
             </View>
           ) : null}
+
+          {rental.provider ? (
+            <>
+              <View style={styles.divider} />
+              <RentalProviderCard provider={rental.provider} />
+            </>
+          ) : null}
+
+          <View style={styles.divider} />
+
+          <RentalReviewsSection rentalId={rental.id} />
         </View>
       </ScrollView>
 
-      {/* 3. FIXED BOTTOM BOOKING BAR */}
+      {/* 3. FIXED BOTTOM BAR */}
       <View style={styles.bottomBar}>
-        <View style={styles.bottomBarPriceCol}>
-          <Text style={styles.bottomBarPriceLabel}>Rental Rate</Text>
-          <Text style={styles.bottomBarPriceValue} numberOfLines={1}>
-            {price || 'Contact for rate'}
-          </Text>
-        </View>
-
         <TouchableOpacity
-          style={styles.bookNowButton}
+          style={[styles.bottomButton, styles.checkButton]}
+          onPress={scrollToAvailability}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="Check availability"
+          accessibilityHint="Scrolls to the availability calendar"
+        >
+          <Text style={styles.checkButtonText}>Check Availability</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.bottomButton, styles.requestButton]}
           onPress={() => setIsBookModalVisible(true)}
           activeOpacity={0.85}
           accessibilityRole="button"
-          accessibilityLabel="Book this rental"
+          accessibilityLabel="Request to rent"
         >
-          <Ionicons name="calendar" size={18} color="#FFFFFF" style={styles.bookNowIcon} />
-          <Text style={styles.bookNowButtonText}>Book Now</Text>
+          <Text style={styles.requestButtonText}>Request to Rent</Text>
         </TouchableOpacity>
       </View>
 
@@ -545,13 +604,36 @@ export default function RentalDetailsScreen() {
   );
 }
 
+// Start / End box of the Rental Period section
+function DateBox({ label, value, onPress }) {
+  return (
+    <View style={styles.dateBoxColumn}>
+      <Text style={styles.dateLabel}>{label}</Text>
+      <TouchableOpacity
+        style={styles.dateBox}
+        onPress={onPress}
+        activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}: ${value || 'not selected'}`}
+        accessibilityHint="Pick the day in the availability calendar"
+      >
+        <Ionicons name="calendar-outline" size={20} color="#64748B" />
+        <Text style={[styles.dateValue, !value && styles.datePlaceholder]} numberOfLines={1}>
+          {value || 'Select'}
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: '#FFFFFF',
   },
+  // Room for the fixed bottom bar
   scrollContent: {
-    paddingBottom: 90,
+    paddingBottom: 110,
   },
 
   // --- IMAGE STYLES ---
@@ -560,28 +642,6 @@ const styles = StyleSheet.create({
     height: IMAGE_HEIGHT,
     position: 'relative',
     backgroundColor: '#E2E8F0',
-  },
-  rentalImage: {
-    width: '100%',
-    height: IMAGE_HEIGHT,
-  },
-  imagePlaceholder: {
-    backgroundColor: '#F1F5F9',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  // Behind the image (rendered first), so the image fades in over the spinner
-  // absoluteFill, not absoluteFillObject: React Native 0.86 removed absoluteFillObject, and spreading it added nothing
-  imageLoading: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  imagePlaceholderText: {
-    marginTop: 8,
-    fontSize: 13,
-    fontWeight: '500',
-    color: '#94A3B8',
   },
   gradientOverlay: {
     position: 'absolute',
@@ -601,7 +661,7 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: 'rgba(255, 255, 255, 0.9)',
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -665,8 +725,13 @@ const styles = StyleSheet.create({
     backgroundColor: '#94A3B8',
   },
   availabilityText: {
-    fontSize: 14,
-    color: '#334155',
+    fontSize: 15,
+    fontWeight: '500',
+    color: '#0F172A',
+  },
+  availabilityDetail: {
+    fontWeight: '400',
+    color: '#475569',
   },
   highlightRow: {
     flexDirection: 'row',
@@ -765,21 +830,13 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: '#64748B',
   },
-  // Lined up with the location name above (icon 18 + gap 6); shrinks and wraps instead of overflowing
+  // At the end of the location row; the name shrinks and wraps first
   directionsLink: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    flexShrink: 1,
-    maxWidth: '100%',
     minHeight: 44,
-    marginLeft: 24,
-  },
-  directionsIcon: {
-    marginRight: 4,
+    justifyContent: 'center',
+    marginLeft: 12,
   },
   directionsLinkText: {
-    flexShrink: 1,
     fontSize: 14,
     fontWeight: '600',
     color: '#2563EB',
@@ -931,11 +988,67 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#2563EB',
   },
-  specificationsText: {
-    marginTop: 10,
+  // --- RENTAL PERIOD STYLES ---
+  dateRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  dateBoxColumn: {
+    flex: 1,
+  },
+  dateLabel: {
+    marginBottom: 6,
     fontSize: 14,
-    lineHeight: 20,
-    color: '#475569',
+    fontWeight: '500',
+    color: '#0F172A',
+  },
+  dateBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 48,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
+  },
+  dateValue: {
+    flexShrink: 1,
+    fontSize: 15,
+    fontWeight: '500',
+    color: '#0F172A',
+  },
+  datePlaceholder: {
+    fontWeight: '400',
+    color: '#64748B',
+  },
+  durationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 12,
+  },
+  durationText: {
+    fontSize: 13,
+    color: '#64748B',
+  },
+  clearText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#2563EB',
+  },
+  totalText: {
+    marginTop: 8,
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#2563EB',
+  },
+  periodNote: {
+    marginTop: 6,
+    fontSize: 12,
+    lineHeight: 17,
+    color: '#64748B',
   },
 
   // --- FIXED BOTTOM BOOKING BAR STYLES ---
@@ -959,40 +1072,29 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     elevation: 8,
   },
-  bottomBarPriceCol: {
+  bottomButton: {
     flex: 1,
-    marginRight: 16,
-  },
-  bottomBarPriceLabel: {
-    fontSize: 12,
-    color: '#64748B',
-    fontWeight: '500',
-  },
-  bottomBarPriceValue: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#0F172A',
-    marginTop: 2,
-  },
-  bookNowButton: {
-    flexDirection: 'row',
+    minHeight: 52,
     alignItems: 'center',
     justifyContent: 'center',
+    borderRadius: 8,
+    paddingHorizontal: 8,
+  },
+  checkButton: {
+    marginRight: 12,
+    borderWidth: 1.5,
+    borderColor: '#2563EB',
+    backgroundColor: '#FFFFFF',
+  },
+  checkButtonText: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#2563EB',
+  },
+  requestButton: {
     backgroundColor: '#2563EB',
-    paddingHorizontal: 24,
-    paddingVertical: 14,
-    borderRadius: 14,
-    minWidth: 140,
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-    elevation: 4,
   },
-  bookNowIcon: {
-    marginRight: 8,
-  },
-  bookNowButtonText: {
+  requestButtonText: {
     fontSize: 16,
     fontWeight: '700',
     color: '#FFFFFF',
