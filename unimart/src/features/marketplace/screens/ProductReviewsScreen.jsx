@@ -12,7 +12,6 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { products as fallbackProducts } from '../data/mockData';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import marketplaceService from '../../../services/marketplaceService';
 import WriteReviewModal from '../components/WriteReviewModal';
@@ -26,33 +25,40 @@ export default function ProductReviewsScreen() {
   const [helpfulMap, setHelpfulMap] = useState({});
   const [canReview, setCanReview] = useState(false);
   const [isReviewModalVisible, setIsReviewModalVisible] = useState(false);
-
-  // Locate the product by ID or fallback
-  const [product, setProduct] = useState(() => {
-    return id
-      ? fallbackProducts.find((p) => String(p.id) === String(id)) || fallbackProducts[0]
-      : fallbackProducts[0];
-  });
+  const [isLoadingProduct, setIsLoadingProduct] = useState(true);
+  const [productError, setProductError] = useState('');
+  const [product, setProduct] = useState(null);
 
   const fetchReviews = React.useCallback(async () => {
-    if (!id) return;
+    if (!id) {
+      setProductError('Product not found.');
+      setIsLoadingProduct(false);
+      return;
+    }
+    setIsLoadingProduct(true);
+    setProductError('');
     try {
       const [live, eligibility] = await Promise.all([
         marketplaceService.getProductById(id),
         marketplaceService.checkReviewEligibility(id),
       ]);
       if (live) setProduct(live);
+      else setProduct(null);
       if (eligibility) setCanReview(Boolean(eligibility.canReview));
     } catch (e) {
       console.warn('Failed to load live product reviews:', e.message);
+      setProduct(null);
+      setProductError(e.message || 'Could not load product reviews.');
+    } finally {
+      setIsLoadingProduct(false);
     }
   }, [id]);
 
   React.useEffect(() => {
-    fetchReviews();
+    Promise.resolve().then(fetchReviews);
   }, [fetchReviews]);
 
-  if (!product) {
+  if (isLoadingProduct || !product) {
     return (
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.header}>
@@ -61,7 +67,9 @@ export default function ProductReviewsScreen() {
           </TouchableOpacity>
           <Text style={styles.headerTitle}>Reviews</Text>
         </View>
-        <Text style={styles.emptyText}>Product not found</Text>
+        <Text style={styles.emptyText}>
+          {isLoadingProduct ? 'Loading reviews...' : productError || 'Product not found.'}
+        </Text>
       </SafeAreaView>
     );
   }

@@ -17,6 +17,8 @@ import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 import authService from '@/services/authService';
 
 // All 8 Sabaragamuwa University Faculties and their Departments
@@ -269,6 +271,7 @@ export default function StudentDetailsScreen() {
 
   // Loading & Modal states
   const [saving, setSaving] = useState(false);
+  const [isUploadingProfilePhoto, setIsUploadingProfilePhoto] = useState(false);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
 
   // Profile Type flags
@@ -420,6 +423,87 @@ export default function StudentDetailsScreen() {
     }
   };
 
+  const handleChooseProfilePhoto = async (source) => {
+    try {
+      let selectedAsset;
+      if (source === 'files') {
+        const result = await DocumentPicker.getDocumentAsync({
+          type: ['image/jpeg', 'image/png', 'image/webp'],
+          copyToCacheDirectory: true,
+          multiple: false,
+        });
+        if (result.canceled || !result.assets?.[0]) return;
+        const asset = result.assets[0];
+        const fileName = asset.name || `profile-photo-${Date.now()}.jpg`;
+        const extension = fileName.split('.').pop()?.toLowerCase();
+        selectedAsset = {
+          uri: asset.uri,
+          fileName,
+          mimeType:
+            asset.mimeType ||
+            (extension === 'png'
+              ? 'image/png'
+              : extension === 'webp'
+                ? 'image/webp'
+                : 'image/jpeg'),
+        };
+      } else {
+        const permission =
+          source === 'camera'
+            ? await ImagePicker.requestCameraPermissionsAsync()
+            : await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!permission.granted) {
+          Alert.alert(
+            source === 'camera' ? 'Camera permission required' : 'Gallery permission required',
+            source === 'camera'
+              ? 'Allow camera access to take a profile photo.'
+              : 'Allow photo access to choose a profile photo.'
+          );
+          return;
+        }
+
+        const pickerOptions = {
+          mediaTypes: ['images'],
+          quality: 0.8,
+          preferredAssetRepresentationMode:
+            ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+        };
+        const result =
+          source === 'camera'
+            ? await ImagePicker.launchCameraAsync(pickerOptions)
+            : await ImagePicker.launchImageLibraryAsync(pickerOptions);
+        if (result.canceled || !result.assets?.[0]) return;
+        selectedAsset = result.assets[0];
+      }
+
+      setIsUploadingProfilePhoto(true);
+      const { imageUrl, cleanupWarning } = await authService.uploadProfilePhoto(selectedAsset);
+      setProfilePhotoUrl(imageUrl);
+      if (cleanupWarning) {
+        Alert.alert(
+          'Photo updated',
+          `Your new photo is saved, but the previous photo could not be removed: ${cleanupWarning}`
+        );
+      } else {
+        Alert.alert('Photo updated', 'Your new profile photo has been saved.');
+      }
+    } catch (error) {
+      Alert.alert('Photo upload failed', error.message || 'Could not save your profile photo.');
+    } finally {
+      setIsUploadingProfilePhoto(false);
+    }
+  };
+
+  const showProfilePhotoOptions = () => {
+    if (isUploadingProfilePhoto) return;
+    Alert.alert('Change Photo', 'Choose how to add your profile photo.', [
+      { text: 'Take Photo', onPress: () => handleChooseProfilePhoto('camera') },
+      { text: 'Choose from Gallery', onPress: () => handleChooseProfilePhoto('gallery') },
+      { text: 'Browse phone storage', onPress: () => handleChooseProfilePhoto('files') },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
   const handleSave = async () => {
     // 1. Verify Full Name is entered
     const trimmedName = fullName.trim();
@@ -490,7 +574,15 @@ export default function StudentDetailsScreen() {
       }
       setIsProfileCompleted(true);
       setSaving(false);
-      setShowSuccessModal(true);
+      if (result?.cleanupWarning) {
+        Alert.alert(
+          'Profile saved',
+          `Your profile was saved, but the previous photo could not be removed: ${result.cleanupWarning}`,
+          [{ text: 'OK', onPress: () => setShowSuccessModal(true) }]
+        );
+      } else {
+        setShowSuccessModal(true);
+      }
     } catch (error) {
       setSaving(false);
       Alert.alert('Error', error.message || 'Failed to update profile details.');
@@ -517,7 +609,7 @@ export default function StudentDetailsScreen() {
         <TouchableOpacity
           style={styles.saveHeaderBtn}
           onPress={handleSave}
-          disabled={saving}
+          disabled={saving || isUploadingProfilePhoto}
           activeOpacity={0.7}
         >
           {saving ? (
@@ -552,41 +644,39 @@ export default function StudentDetailsScreen() {
               <TouchableOpacity
                 style={styles.cameraIconBadge}
                 activeOpacity={0.8}
-                onPress={() =>
-                  Alert.alert('Change Photo', 'Select a new photo for your profile.', [
-                    {
-                      text: 'Take Photo',
-                      onPress: () => Alert.alert('Camera', 'Photo captured.'),
-                    },
-                    {
-                      text: 'Choose from Gallery',
-                      onPress: () => Alert.alert('Gallery', 'Photo selected.'),
-                    },
-                    { text: 'Cancel', style: 'cancel' },
-                  ])
-                }
+                onPress={showProfilePhotoOptions}
+                disabled={isUploadingProfilePhoto}
               >
-                <Ionicons name="camera" size={15} color="#FFFFFF" />
+                {isUploadingProfilePhoto ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Ionicons name="camera" size={15} color="#FFFFFF" />
+                )}
               </TouchableOpacity>
             </View>
 
             {/* Photo Action Links */}
             <View style={styles.photoActionsRow}>
               <TouchableOpacity
-                onPress={() =>
-                  Alert.alert('Change Photo', 'Select a new profile photo from your library.')
-                }
+                onPress={showProfilePhotoOptions}
                 activeOpacity={0.7}
+                disabled={isUploadingProfilePhoto}
               >
-                <Text style={styles.changePhotoText}>Change Photo</Text>
+                <Text style={styles.changePhotoText}>
+                  {isUploadingProfilePhoto ? 'Uploading...' : 'Change Photo'}
+                </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 onPress={() => {
                   setProfilePhotoUrl(null);
-                  Alert.alert('Photo Removed', 'Default avatar has been restored.');
+                  Alert.alert(
+                    'Photo Removed',
+                    'Save your profile to remove the current photo from storage.'
+                  );
                 }}
                 activeOpacity={0.7}
+                disabled={isUploadingProfilePhoto}
               >
                 <Text style={styles.removePhotoText}>Remove</Text>
               </TouchableOpacity>
@@ -874,7 +964,7 @@ export default function StudentDetailsScreen() {
             <TouchableOpacity
               style={styles.saveChangesBtn}
               onPress={handleSave}
-              disabled={saving}
+              disabled={saving || isUploadingProfilePhoto}
               activeOpacity={0.85}
             >
               {saving ? (

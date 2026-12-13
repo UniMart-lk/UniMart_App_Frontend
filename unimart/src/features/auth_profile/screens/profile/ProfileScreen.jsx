@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import authService from '@/services/authService';
+import providerService from '@/services/providerService';
 import BottomNav from '@/components/BottomNav';
 import { parseUniversityEmail } from './StudentDetailsScreen';
 
@@ -30,6 +31,7 @@ export default function ProfileScreen() {
   const [profileCompletedLocal, setProfileCompletedLocal] = useState(false);
   const [storedBadge, setStoredBadge] = useState(null);
   const [isDarkMode, setIsDarkMode] = useState(false);
+  const [providerStats, setProviderStats] = useState(null);
 
   const loadUserData = useCallback(async () => {
     try {
@@ -62,6 +64,18 @@ export default function ProfileScreen() {
               ? 'EXTERNAL_PROVIDER'
               : 'STUDENT';
         setStoredBadge(resolvedBadge);
+      }
+
+      const currentUser = fresh || stored;
+      if (currentUser?.role === 'PROVIDER' || currentUser?.providerProfile) {
+        try {
+          setProviderStats(await providerService.getDashboard());
+        } catch (error) {
+          console.warn('Failed to load provider profile statistics:', error.message);
+          setProviderStats(null);
+        }
+      } else {
+        setProviderStats(null);
       }
     } catch (err) {
       console.log('Error loading profile info:', err.message);
@@ -196,9 +210,12 @@ export default function ProfileScreen() {
     ? Boolean(isProfileCompleted && isProviderAdminVerified)
     : isProfileCompleted;
 
-  const listingsCount = user?.providerProfile?.totalListings || 0;
-  const rentalsCount = 3;
-  const ratingScore = '4.8';
+  const listingsCount = providerStats?.listingsCount ?? '—';
+  const rentalsCount = providerStats?.rentalsCount ?? '—';
+  const ratingScore =
+    providerStats?.rating === undefined
+      ? '—'
+      : Number(providerStats.rating).toFixed(1);
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
@@ -227,7 +244,11 @@ export default function ProfileScreen() {
         <View style={styles.profileSection}>
           <View style={styles.avatarWrapper}>
             <Image
-              source={require('../../../../../assets/images/student_avatar.jpg')}
+              source={
+                user?.userProfile?.profilePictureUrl
+                  ? { uri: user.userProfile.profilePictureUrl }
+                  : require('../../../../../assets/images/student_avatar.jpg')
+              }
               style={styles.avatarImage}
               resizeMode="cover"
             />
@@ -485,7 +506,7 @@ export default function ProfileScreen() {
           {/* Row 5: Notifications */}
           <TouchableOpacity
             style={styles.menuRow}
-            onPress={() => Alert.alert('Notifications', 'You have no new notifications.')}
+            onPress={() => router.push('/notifications')}
             activeOpacity={0.7}
           >
             <View style={styles.menuIconBox}>

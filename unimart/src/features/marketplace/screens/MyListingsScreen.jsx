@@ -15,42 +15,44 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter, useFocusEffect } from 'expo-router';
-import { products as fallbackProducts } from '../data/mockData';
 import marketplaceService from '../../../services/marketplaceService';
 
-
+function formatListingDate(value) {
+  if (!value) return 'Date unavailable';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? 'Date unavailable'
+    : date.toLocaleDateString();
+}
 
 export default function MyListingsScreen() {
   const router = useRouter();
 
-  const [activeTab, setActiveTab] = useState('active'); // 'active' | 'drafts' | 'sold'
+  const [activeTab, setActiveTab] = useState('active');
   const [refreshing, setRefreshing] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [listingsError, setListingsError] = useState('');
   const [soldModalProductId, setSoldModalProductId] = useState(null);
   const [buyerCandidates, setBuyerCandidates] = useState([]);
   const [loadingBuyers, setLoadingBuyers] = useState(false);
   const [markingSold, setMarkingSold] = useState(false);
 
-  const [myProducts, setMyProducts] = useState(() => {
-    return fallbackProducts.map((item, idx) => ({
-      ...item,
-      viewsCount: 24 + idx * 17,
-      status: idx === 3 ? 'sold' : 'active',
-      inquiriesCount: 2 + idx,
-    }));
-  });
+  const [myProducts, setMyProducts] = useState([]);
 
   const loadListings = useCallback(async (isRefresh = false) => {
     try {
+      setListingsError('');
+      setLoading(true);
       if (isRefresh) setRefreshing(true);
       const data = await marketplaceService.getMyListings();
-      if (Array.isArray(data) && data.length > 0) {
-        setMyProducts(data);
-      }
+      setMyProducts(data);
     } catch (e) {
-      console.warn('Failed to load my listings:', e.message);
+      console.error('Failed to load my listings:', e.message);
+      setMyProducts([]);
+      setListingsError(e.message || 'Could not load your listings.');
     } finally {
-      if (isRefresh) setRefreshing(false);
-
+      setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
@@ -62,7 +64,12 @@ export default function MyListingsScreen() {
 
   const activeCount = myProducts.filter((p) => p.status === 'active').length;
   const soldCount = myProducts.filter((p) => p.status === 'sold').length;
-  const draftsCount = 1; // 1 saved draft
+  const totalViews = myProducts.reduce(
+    (total, product) => total + (Number(product.viewsCount) || 0),
+    0
+  );
+  const statsReady = !loading && !listingsError;
+  const displayedCount = (count) => (statsReady ? count : '—');
 
   const displayedListings = myProducts.filter((item) => {
     if (activeTab === 'active') return item.status === 'active';
@@ -88,16 +95,13 @@ export default function MyListingsScreen() {
     if (!id) return;
 
     setMarkingSold(true);
-    // Optimistic update
-    setMyProducts((prev) =>
-      prev.map((item) =>
-        item.id === id ? { ...item, status: 'sold', buyerId } : item
-      )
-    );
     try {
       await marketplaceService.updateProductStatus(id, 'sold', buyerId);
+      await loadListings();
     } catch (err) {
-      console.warn('Backend mark as sold update failed:', err.message);
+      console.error('Backend mark as sold update failed:', err.message);
+      Alert.alert('Update failed', err.message || 'Could not mark this listing as sold.');
+      await loadListings();
     } finally {
       setMarkingSold(false);
       setSoldModalProductId(null);
@@ -115,12 +119,13 @@ export default function MyListingsScreen() {
           text: 'Delete',
           style: 'destructive',
           onPress: async () => {
-            // Optimistic update
-            setMyProducts((prev) => prev.filter((item) => item.id !== id));
             try {
               await marketplaceService.deleteProduct(id);
+              await loadListings();
             } catch (err) {
-              console.warn('Backend delete listing failed:', err.message);
+              console.error('Backend delete listing failed:', err.message);
+              Alert.alert('Delete failed', err.message || 'Could not delete this listing.');
+              await loadListings();
             }
           },
         },
@@ -169,7 +174,7 @@ export default function MyListingsScreen() {
         <View style={styles.cardInfo}>
           <View style={styles.cardHeaderRow}>
             <Text style={styles.cardCategory}>{item.category}</Text>
-            <Text style={styles.cardDate}>2 days ago</Text>
+            <Text style={styles.cardDate}>{formatListingDate(item.createdAt)}</Text>
           </View>
 
           <Text style={styles.cardTitle} numberOfLines={1}>
@@ -182,11 +187,11 @@ export default function MyListingsScreen() {
           <View style={styles.statsRow}>
             <View style={styles.statItem}>
               <Ionicons name="eye-outline" size={13} color="#64748B" />
-              <Text style={styles.statText}>{item.viewsCount || 38} views</Text>
+              <Text style={styles.statText}>{Number(item.viewsCount) || 0} views</Text>
             </View>
             <View style={styles.statItem}>
               <Ionicons name="chatbubble-ellipses-outline" size={13} color="#64748B" />
-              <Text style={styles.statText}>{item.inquiriesCount || 3} inquiries</Text>
+              <Text style={styles.statText}>{Number(item.inquiriesCount) || 0} inquiries</Text>
             </View>
           </View>
 
@@ -248,23 +253,23 @@ export default function MyListingsScreen() {
           <Text style={styles.headerTitle}>My Listings</Text>
         </View>
 
-         <View style={{width: 25, borderWidth:1, borderColor:'#ffffff'}}></View>
+        <View style={styles.headerSpacer} />
       </View>
 
       {/* --- 2. STATS SUMMARY ROW --- */}
       <View style={styles.summaryBar}>
         <View style={styles.summaryBox}>
-          <Text style={styles.summaryValue}>{activeCount}</Text>
+          <Text style={styles.summaryValue}>{displayedCount(activeCount)}</Text>
           <Text style={styles.summaryLabel}>Active Items</Text>
         </View>
         <View style={styles.summaryDivider} />
         <View style={styles.summaryBox}>
-          <Text style={styles.summaryValue}>142</Text>
+          <Text style={styles.summaryValue}>{displayedCount(totalViews)}</Text>
           <Text style={styles.summaryLabel}>Total Views</Text>
         </View>
         <View style={styles.summaryDivider} />
         <View style={styles.summaryBox}>
-          <Text style={styles.summaryValue}>{soldCount}</Text>
+          <Text style={styles.summaryValue}>{displayedCount(soldCount)}</Text>
           <Text style={styles.summaryLabel}>Items Sold</Text>
         </View>
       </View>
@@ -279,19 +284,7 @@ export default function MyListingsScreen() {
           <Text
             style={[styles.tabText, activeTab === 'active' && styles.tabTextActive]}
           >
-            Active ({activeCount})
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.tabButton, activeTab === 'drafts' && styles.tabButtonActive]}
-          onPress={() => setActiveTab('drafts')}
-          activeOpacity={0.7}
-        >
-          <Text
-            style={[styles.tabText, activeTab === 'drafts' && styles.tabTextActive]}
-          >
-            Drafts ({draftsCount})
+            Active ({displayedCount(activeCount)})
           </Text>
         </TouchableOpacity>
 
@@ -303,71 +296,69 @@ export default function MyListingsScreen() {
           <Text
             style={[styles.tabText, activeTab === 'sold' && styles.tabTextActive]}
           >
-            Sold ({soldCount})
+            Sold ({displayedCount(soldCount)})
           </Text>
         </TouchableOpacity>
       </View>
 
       {/* --- 4. LISTINGS FEED --- */}
-      {activeTab === 'drafts' ? (
-        <View style={styles.draftsContainer}>
-          <View style={styles.draftCard}>
-            <View style={styles.draftIconWrap}>
-              <Ionicons name="document-text-outline" size={24} color="#2563EB" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.draftTitle}>Unpublished Draft</Text>
-              <Text style={styles.draftSubtitle}>
-                Engineering Graphics Kit • Saved today
-              </Text>
-            </View>
-            <TouchableOpacity
-              style={styles.draftResumeBtn}
-              onPress={() => router.push('/postProduct')}
-            >
-              <Text style={styles.draftResumeText}>Resume</Text>
-            </TouchableOpacity>
+      <FlatList
+        data={displayedListings}
+        renderItem={renderListingCard}
+        keyExtractor={(item) => item.id}
+        contentContainerStyle={styles.listContent}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadListings(true)}
+            colors={['#2563EB']}
+            tintColor="#2563EB"
+          />
+        }
+        ListEmptyComponent={
+          <View style={styles.emptyContainer}>
+            {loading ? (
+              <ActivityIndicator size="large" color="#2563EB" />
+            ) : (
+              <>
+                <View style={styles.emptyIconCircle}>
+                  <Ionicons
+                    name={listingsError ? 'alert-circle-outline' : 'file-tray-outline'}
+                    size={36}
+                    color="#94A3B8"
+                  />
+                </View>
+                <Text style={styles.emptyTitle}>
+                  {listingsError ? 'Could not load listings' : 'No listings found'}
+                </Text>
+                <Text style={styles.emptySubtitle}>
+                  {listingsError ||
+                    (activeTab === 'active'
+                      ? "You don't have any active listings currently. Post an item to start selling on campus."
+                      : 'You have not marked any items as sold yet.')}
+                </Text>
+                {listingsError ? (
+                  <TouchableOpacity
+                    style={styles.emptyAddBtn}
+                    onPress={() => loadListings()}
+                  >
+                    <Text style={styles.emptyAddBtnText}>Try Again</Text>
+                  </TouchableOpacity>
+                ) : activeTab === 'active' ? (
+                  <TouchableOpacity
+                    style={styles.emptyAddBtn}
+                    onPress={() => router.push('/postProduct')}
+                  >
+                    <Ionicons name="add-circle" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
+                    <Text style={styles.emptyAddBtnText}>Post a Product</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </>
+            )}
           </View>
-        </View>
-      ) : (
-        <FlatList
-          data={displayedListings}
-          renderItem={renderListingCard}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => loadListings(true)}
-              colors={['#2563EB']}
-              tintColor="#2563EB"
-            />
-          }
-          ListEmptyComponent={
-            <View style={styles.emptyContainer}>
-              <View style={styles.emptyIconCircle}>
-                <Ionicons name="file-tray-outline" size={36} color="#94A3B8" />
-              </View>
-              <Text style={styles.emptyTitle}>No listings found</Text>
-              <Text style={styles.emptySubtitle}>
-                {activeTab === 'active'
-                  ? "You don't have any active listings currently. Post an item to start selling on campus."
-                  : 'You have not marked any items as sold yet.'}
-              </Text>
-              {activeTab === 'active' && (
-                <TouchableOpacity
-                  style={styles.emptyAddBtn}
-                  onPress={() => router.push('/postProduct')}
-                >
-                  <Ionicons name="add-circle" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
-                  <Text style={styles.emptyAddBtnText}>Post a Product</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          }
-        />
-      )}
+        }
+      />
 
       {/* Floating Action Button */}
       <TouchableOpacity
@@ -762,57 +753,6 @@ const styles = StyleSheet.create({
 
   actionBtnDelete: {
     padding: 4,
-  },
-
-  // Drafts
-  draftsContainer: {
-    paddingHorizontal: 16,
-    paddingTop: 10,
-  },
-
-  draftCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    padding: 14,
-    gap: 12,
-  },
-
-  draftIconWrap: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#EFF6FF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  draftTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#0F172A',
-  },
-
-  draftSubtitle: {
-    fontSize: 12,
-    color: '#64748B',
-    marginTop: 2,
-  },
-
-  draftResumeBtn: {
-    backgroundColor: '#2563EB',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 6,
-  },
-
-  draftResumeText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#FFFFFF',
   },
 
   // Empty State
