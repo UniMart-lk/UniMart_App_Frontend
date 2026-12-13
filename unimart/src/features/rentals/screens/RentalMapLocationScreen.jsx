@@ -12,7 +12,7 @@ const PICKUP_NAME_MAX_LENGTH = 255;
 const MAP_MIN_HEIGHT = 220;
 
 /**
- * Screen where a provider chooses a rental vehicle's pickup location on a map and names it
+ * Screen where a provider chooses a rental listing's pickup location on a map and names it
  * Nothing is saved here: the confirmed location is handed to the caller (e.g. the rental form), which saves it.
  * @param {object} props
  * @param {{ latitude?: number|string, longitude?: number|string, pickupLocationName?: string }|null} [props.initialLocation]
@@ -79,7 +79,7 @@ export default function RentalMapLocationScreen({ initialLocation, onConfirm, on
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Pickup Location</Text>
         <Text style={styles.headerSubtitle}>
-          Drag the map so the pin sits where renters will collect the vehicle, then give the spot a name.
+          Drag the map so the pin sits where renters will collect the item, then give the spot a name.
         </Text>
       </View>
 

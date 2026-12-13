@@ -24,7 +24,7 @@ export const EQUIPMENT_TYPE_OPTIONS = [
 ];
 
 // Sort choices shown to the renter, as backend sortBy / order values.
-// "Nearest" (distance) needs the renter's location; the app does not read device location yet.
+// "Nearest" (distance) needs the renter's location, read only when it is chosen (utils/deviceLocation.js).
 export const SORT_OPTIONS = [
   { key: 'relevance', label: 'Relevance', sortBy: 'relevance' },
   { key: 'price_asc', label: 'Price: Low to High', sortBy: 'price', order: 'asc' },
