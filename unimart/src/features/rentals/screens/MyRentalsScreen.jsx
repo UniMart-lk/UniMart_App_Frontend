@@ -56,5 +56,62 @@ export default function MyRentalsScreen() {
           <Ionicons name="car-outline" size={28} color="#64748B" />
         </View>
       )}
-  return null;
+      <View style={styles.details}>
+        <Text style={styles.title} numberOfLines={1}>{item.title}</Text>
+        <Text style={styles.category}>{item.itemType || 'Rental'}</Text>
+        <Text style={styles.price}>
+          LKR {Number(item.rentalPrice || 0).toLocaleString()} / {String(item.rentalPeriod || 'day').toLowerCase()}
+        </Text>
+      </View>
+      <Ionicons name="chevron-forward" size={20} color="#64748B" />
+    </TouchableOpacity>
+  );
+
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <StatusBar style="dark" />
+      <View style={styles.header}>
+        <TouchableOpacity style={styles.backButton} onPress={() => router.back()} accessibilityLabel="Go back">
+          <Ionicons name="arrow-back" size={24} color="#0F172A" />
+        </TouchableOpacity>
+        <Text style={styles.headerTitle}>My Rentals</Text>
+        <View style={styles.headerSpacer} />
+      </View>
+
+      {loading && rentals.length === 0 ? (
+        <ActivityIndicator size="large" color="#2563EB" style={styles.loader} />
+      ) : error && rentals.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Text style={styles.emptyText}>{error}</Text>
+          <TouchableOpacity style={styles.retryButton} onPress={() => loadRentals()}>
+            <Text style={styles.retryText}>Try again</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <FlatList
+          data={rentals}
+          renderItem={renderRental}
+          keyExtractor={(item) => String(item.id)}
+          contentContainerStyle={styles.listContent}
+          showsVerticalScrollIndicator={false}
+          ListHeaderComponent={!!error ? <Text style={styles.inlineError}>{error}</Text> : null}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={() => loadRentals(true)} tintColor="#2563EB" />
+          }
+          ListEmptyComponent={
+            <View style={styles.emptyState}>
+              <Ionicons name="car-outline" size={42} color="#94A3B8" />
+              <Text style={styles.emptyText}>You have no rental listings yet.</Text>
+              <TouchableOpacity style={styles.createButton} onPress={() => router.push('/createRental')}>
+                <Text style={styles.createButtonText}>Add New Rental</Text>
+              </TouchableOpacity>
+            </View>
+          }
+        />
+      )}
+      <BottomNav activeTab="rentals" />
+    </SafeAreaView>
+  );
 }
+
+const styles = {};
