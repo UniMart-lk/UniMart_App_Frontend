@@ -1,5 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, FlatList, ActivityIndicator, Pressable, TextInput, ScrollView, Modal } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  FlatList,
+  ActivityIndicator,
+  Pressable,
+  TextInput,
+  ScrollView,
+  Modal,
+  Alert,
+  Linking,
+} from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -21,6 +33,7 @@ import {
   formatSearchPeriod,
   toLocalIsoString,
 } from '../utils/rentalSearch';
+import { describeLocationFailure, getRenterLocation, hasLocationPermission } from '../utils/deviceLocation';
 
 // Defined outside the component so FlatList receives the same function on every render
 const keyExtractor = (item) => String(item.id);
@@ -87,6 +100,12 @@ export default function RentalFeedScreen() {
   const [filterSheetVisible, setFilterSheetVisible] = useState(false);
   const [datePickerVisible, setDatePickerVisible] = useState(false);
   const [sortSheetVisible, setSortSheetVisible] = useState(false);
+  // While the renter's location is being read for "Nearest"
+  const [locating, setLocating] = useState(false);
+  const isLocating = useRef(false);
+  // The renter's last known location, so cards can show distances; only ever read with permission already granted
+  // or after the renter chose "Nearest" (read in callbacks only)
+  const renterLocation = useRef(null);
 
   // Each search gets an id; only the latest may update the screen (unmount makes every request outdated)
   const latestRequestId = useRef(0);
@@ -136,15 +155,37 @@ export default function RentalFeedScreen() {
 
   // First load: every rental, ranked by relevance (state only changes once the request has finished)
   useEffect(() => {
+    let mounted = true;
     const requestId = ++latestRequestId.current;
     fetchSearchPage(EMPTY_SEARCH_FILTERS, DEFAULT_SORT_KEY, 1).then(
       (result) => applyFirstPage(requestId, result),
       (searchFailure) => applyFirstPage(requestId, { error: searchFailure }, 'Something went wrong while loading rentals.')
     );
+
+    // Distances on the cards: only when location permission was already granted (never prompts here; the renter
+    // is asked only when choosing "Nearest"). Any failure (location off, no fix) leaves the cards as they are.
+    (async () => {
+      if (!(await hasLocationPermission())) return;
+      const result = await getRenterLocation();
+      if (!mounted || !result.ok) return;
+      const location = { latitude: result.latitude, longitude: result.longitude };
+      renterLocation.current = location;
+      if (latestRequestId.current === requestId) {
+        // The renter has not searched yet: show the same results again, now with distances
+        const next = { ...EMPTY_SEARCH_FILTERS, ...location };
+        setFilters(next);
+        runSearch(next, DEFAULT_SORT_KEY);
+      } else {
+        // A search started meanwhile: keep it, and send the location with the next one
+        setFilters((current) => (Number.isFinite(current.latitude) ? current : { ...current, ...location }));
+      }
+    })();
+
     return () => {
+      mounted = false;
       latestRequestId.current += 1;
     };
-  }, [applyFirstPage]);
+  }, [applyFirstPage, runSearch]);
 
   // Changes the search in use and searches once
   const updateSearch = useCallback(
@@ -176,15 +217,68 @@ export default function RentalFeedScreen() {
 
   const toggleTypeChip = (field, value) => updateSearch({ [field]: filters[field] === value ? null : value });
 
+  // "Nearest": read the renter's location (a fresh reading each time), then search with it.
+  // Nothing about location happens until the renter picks this sort, and a failure leaves the current sort as it is.
+  const sortByDistance = async (option) => {
+    if (isLocating.current) return;
+    isLocating.current = true;
+    setLocating(true);
+    const requestId = latestRequestId.current;
+    const result = await getRenterLocation();
+    isLocating.current = false;
+    setLocating(false);
+    // Leaving the screen, or starting another search while waiting, makes this reading outdated
+    if (requestId !== latestRequestId.current) return;
+    if (!result.ok) {
+      const { title, message, offerSettings } = describeLocationFailure(result.reason);
+      Alert.alert(
+        title,
+        message,
+        offerSettings
+          ? [
+              { text: 'Not Now', style: 'cancel' },
+              { text: 'Open Settings', onPress: () => Linking.openSettings().catch(() => {}) },
+            ]
+          : undefined
+      );
+      return;
+    }
+    // Sent as the search's latitude/longitude; the backend measures each rental's pickup point from here
+    renterLocation.current = { latitude: result.latitude, longitude: result.longitude };
+    updateSearch(renterLocation.current, option.key);
+  };
+
+  // Explains why location is needed before Android's permission prompt appears (not again once granted)
+  const requestNearestSort = async (option) => {
+    if (isLocating.current) return;
+    if (await hasLocationPermission()) {
+      sortByDistance(option);
+      return;
+    }
+    Alert.alert(
+      'Use Your Location?',
+      'UniMart uses your location only to sort rentals by how far their pickup point is from you. It is not saved or shared.',
+      [
+        { text: 'Not Now', style: 'cancel' },
+        { text: 'Continue', onPress: () => sortByDistance(option) },
+      ]
+    );
+  };
+
   const selectSort = (option) => {
     setSortSheetVisible(false);
-    if (option.needsLocation || option.key === sortKey) return;
+    if (option.needsLocation) {
+      requestNearestSort(option);
+      return;
+    }
+    if (option.key === sortKey) return;
     updateSearch({}, option.key);
   };
 
+  // Clears every filter; a known location is kept so the cards still show distances
   const clearAllFilters = () => {
     setKeywordInput('');
-    updateSearch(EMPTY_SEARCH_FILTERS, DEFAULT_SORT_KEY);
+    updateSearch({ ...EMPTY_SEARCH_FILTERS, latitude: null, longitude: null, ...renterLocation.current }, DEFAULT_SORT_KEY);
   };
 
   const retry = () => runSearch(filters, sortKey);
@@ -519,7 +613,14 @@ export default function RentalFeedScreen() {
       <View style={styles.resultsRow}>
         <View style={styles.resultsCount}>
           {pagination && !loading ? <Text style={styles.resultsText}>{resultLabel(pagination.total)}</Text> : null}
-          {searching ? <ActivityIndicator size="small" color="#2563EB" style={styles.searchingSpinner} /> : null}
+          {searching || locating ? (
+            <ActivityIndicator size="small" color="#2563EB" style={styles.searchingSpinner} />
+          ) : null}
+          {locating ? (
+            <Text style={styles.locatingText} accessibilityLiveRegion="polite">
+              Finding your location...
+            </Text>
+          ) : null}
         </View>
         <Pressable
           style={styles.sortButton}
@@ -568,19 +669,18 @@ export default function RentalFeedScreen() {
             <Text style={styles.sortSheetTitle}>Sort by</Text>
             {SORT_OPTIONS.map((option) => {
               const selected = option.key === sortKey;
-              const disabled = Boolean(option.needsLocation);
               return (
                 <Pressable
                   key={option.key}
-                  style={[styles.sortOption, disabled && styles.sortOptionDisabled]}
+                  style={styles.sortOption}
                   onPress={() => selectSort(option)}
-                  disabled={disabled}
                   accessibilityRole="button"
-                  accessibilityState={{ selected, disabled }}
+                  accessibilityState={{ selected }}
+                  accessibilityHint={option.needsLocation ? 'Uses your location to sort by distance' : undefined}
                 >
                   <View style={styles.sortOptionTextWrap}>
                     <Text style={[styles.sortOptionText, selected && styles.sortOptionTextActive]}>{option.label}</Text>
-                    {disabled ? <Text style={styles.sortOptionHint}>Needs your location (not available yet)</Text> : null}
+                    {option.needsLocation ? <Text style={styles.sortOptionHint}>Uses your location</Text> : null}
                   </View>
                   {selected ? <Ionicons name="checkmark" size={18} color="#2563EB" /> : null}
                 </Pressable>
@@ -955,8 +1055,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
   },
-  sortOptionDisabled: {
-    opacity: 0.5,
+  locatingText: {
+    marginLeft: 6,
+    fontSize: 13,
+    color: '#64748B',
+    flexShrink: 1,
   },
   sortOptionTextWrap: {
     flex: 1,

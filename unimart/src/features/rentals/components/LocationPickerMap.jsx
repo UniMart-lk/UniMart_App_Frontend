@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, Platform } from 'react-native';
+import { View, Text, StyleSheet, Platform, ActivityIndicator } from 'react-native';
 import MapView, { PROVIDER_GOOGLE } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
 import { getValidCoordinate, isValidRegion } from './RentalMap';
@@ -18,6 +18,11 @@ const DEFAULT_REGION = {
 // Duration of the camera move when the map is tapped or the value changes from outside
 const REGION_ANIMATION_MS = 300;
 const PIN_SIZE = 44;
+// A working map reports where its camera stopped (onRegionChangeComplete) moments after a drag ends. If none arrives
+// this long after the last drag event, the map is not responding: e.g. when Google Maps rejects the app's API key,
+// drags still arrive and onRegionChangeStart/onRegionChange still fire, but the camera stays put and never reports
+// a finished move
+const MAP_RESPONSE_TIMEOUT_MS = 4000;
 
 /**
  * Round a coordinate to the backend's precision and keep it within world bounds
@@ -80,6 +85,15 @@ function LocationPickerMap({ value, onChange, fallbackRegion, showCoordinates = 
 
   const mapRef = useRef(null);
   const isMapReady = useRef(false);
+  // Shown as a loading indicator until the native map reports it is ready
+  const [mapReady, setMapReady] = useState(false);
+  // True once a drag got no finished camera move; cleared as soon as the map reports one
+  const [mapUnresponsive, setMapUnresponsive] = useState(false);
+  // Counts finished camera moves reported by the map; the response check compares it before and after a drag
+  const cameraReports = useRef(0);
+  const responseTimer = useRef(null);
+  // Reports counted when the current drag began (null when no check is waiting)
+  const reportsAtDragStart = useRef(null);
   // Last region reported by the map, so camera moves keep the user's zoom level
   const currentRegion = useRef(initialRegion);
   // Coordinate the map is centred on as far as this component knows (last emitted or last moved to)
@@ -121,9 +135,35 @@ function LocationPickerMap({ value, onChange, fallbackRegion, showCoordinates = 
     }
   }, [selectedKey, moveCameraTo]);
 
+  useEffect(() => () => clearTimeout(responseTimer.current), []);
+
+  // A finished camera move proves the map responds
+  const noteCameraReport = useCallback(() => {
+    cameraReports.current += 1;
+    setMapUnresponsive(false);
+  }, []);
+
+  // Each drag event restarts the wait, so it only runs out once the drag has ended; a long drag on a working map
+  // never trips it
+  const checkMapResponds = useCallback(() => {
+    if (reportsAtDragStart.current === null) {
+      reportsAtDragStart.current = cameraReports.current;
+    }
+    clearTimeout(responseTimer.current);
+    responseTimer.current = setTimeout(() => {
+      responseTimer.current = null;
+      const reportsBefore = reportsAtDragStart.current;
+      reportsAtDragStart.current = null;
+      if (cameraReports.current === reportsBefore) {
+        setMapUnresponsive(true);
+      }
+    }, MAP_RESPONSE_TIMEOUT_MS);
+  }, []);
+
   // A value that arrived before the native map was ready would have been lost by animateToRegion
   const handleMapReady = useCallback(() => {
     isMapReady.current = true;
+    setMapReady(true);
     if (latestSelected.current && getCoordinateKey(latestSelected.current) !== getCoordinateKey(initialRegion)) {
       moveCameraTo(latestSelected.current);
     }
@@ -131,6 +171,7 @@ function LocationPickerMap({ value, onChange, fallbackRegion, showCoordinates = 
 
   // onRegionChangeComplete fires once per finished pan/zoom (not every frame)
   const handleRegionChangeComplete = useCallback((nextRegion) => {
+    noteCameraReport();
     if (!isValidRegion(nextRegion)) {
       return;
     }
@@ -151,7 +192,7 @@ function LocationPickerMap({ value, onChange, fallbackRegion, showCoordinates = 
     if (typeof onChangeRef.current === 'function') {
       onChangeRef.current(coordinate);
     }
-  }, []);
+  }, [noteCameraReport]);
 
   // isGesture is false for this component's own animateToRegion (reported by Google Maps, i.e. Android);
   // onPanDrag also catches drags on iOS
@@ -163,7 +204,8 @@ function LocationPickerMap({ value, onChange, fallbackRegion, showCoordinates = 
 
   const handlePanDrag = useCallback(() => {
     userMovedMap.current = true;
-  }, []);
+    checkMapResponds();
+  }, [checkMapResponds]);
 
   // Tapping a spot centres the map there, which then selects it like a pan
   const handleMapPress = useCallback(
@@ -208,6 +250,26 @@ function LocationPickerMap({ value, onChange, fallbackRegion, showCoordinates = 
         </View>
         <View style={styles.pinDot} />
       </View>
+
+      {!mapReady ? (
+        <View style={styles.statusOverlay} pointerEvents="none" accessibilityLiveRegion="polite">
+          <ActivityIndicator size="small" color="#2563EB" />
+          <Text style={styles.statusText}>Loading map...</Text>
+        </View>
+      ) : null}
+
+      {mapUnresponsive ? (
+        <View style={styles.errorBanner} pointerEvents="none" accessibilityRole="alert" accessibilityLiveRegion="assertive">
+          <Ionicons name="warning-outline" size={18} color="#B45309" style={styles.errorIcon} />
+          <View style={styles.errorTextBox}>
+            <Text style={styles.errorTitle}>{"Map isn't responding"}</Text>
+            <Text style={styles.errorMessage}>
+              The map could not load, so the pin cannot be moved. Check your internet connection and open this
+              screen again.
+            </Text>
+          </View>
+        </View>
+      ) : null}
 
       {showCoordinates ? (
         <View style={styles.readout} pointerEvents="none" accessibilityLiveRegion="polite">
@@ -255,6 +317,49 @@ const styles = StyleSheet.create({
     backgroundColor: '#2563EB',
     borderWidth: 2,
     borderColor: '#FFFFFF',
+  },
+  statusOverlay: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(241, 245, 249, 0.85)',
+  },
+  statusText: {
+    marginTop: 8,
+    fontSize: 13,
+    fontWeight: '500',
+    color: '#64748B',
+  },
+  errorBanner: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    right: 12,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+  },
+  errorIcon: {
+    marginTop: 1,
+    marginRight: 8,
+  },
+  errorTextBox: {
+    flex: 1,
+  },
+  errorTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#92400E',
+  },
+  errorMessage: {
+    marginTop: 2,
+    fontSize: 13,
+    color: '#92400E',
   },
   readout: {
     position: 'absolute',
