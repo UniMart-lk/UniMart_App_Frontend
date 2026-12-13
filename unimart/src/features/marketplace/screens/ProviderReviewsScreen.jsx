@@ -73,5 +73,44 @@ export default function ProviderReviewsScreen() {
         <Text style={styles.headerTitle}>Ratings and Reviews for You</Text>
       </View>
 
-  return null;
+      {loading && !dashboard ? (
+        <ActivityIndicator size="large" color="#2563EB" style={styles.loader} />
+      ) : error && !dashboard ? (
+        <View style={styles.errorState}>
+          <Text style={styles.errorText}>{error}</Text>
+          <TouchableOpacity style={styles.retryButton} onPress={loadReviews}>
+            <Text style={styles.retryText}>Try again</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+          {!!error && <Text style={styles.inlineError}>{error}</Text>}
+          <View style={styles.summaryCard}>
+            <View style={styles.summaryScore}>
+              <Text style={styles.average}>{averageRating.toFixed(1)}</Text>
+              <View style={styles.largeStars}>
+                {Array.from({ length: 5 }, (_, index) => (
+                  <Ionicons
+                    key={index}
+                    name={index + 1 <= Math.round(averageRating) ? 'star' : 'star-outline'}
+                    size={21}
+                    color="#F59E0B"
+                  />
+                ))}
+              </View>
+              <Text style={styles.basedOn}>Based on {reviews.length} reviews</Text>
+            </View>
+            <View style={styles.ratingBreakdown}>
+              {ratingCounts.map((count, index) => {
+                const rating = 5 - index;
+                const percentage = reviews.length ? Math.round((count / reviews.length) * 100) : 0;
+                return (
+                  <View key={rating} style={styles.breakdownRow}>
+                    <Text style={styles.breakdownLabel}>{rating}</Text>
+                    <Ionicons name="star" size={12} color="#F59E0B" />
+                    <View style={styles.barTrack}>
+                      <View style={[styles.barFill, { width: `${percentage}%` }]} />
+      />
+    </SafeAreaView>
+  );
 }
