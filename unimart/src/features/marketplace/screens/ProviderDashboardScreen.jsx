@@ -101,7 +101,73 @@ export default function ProviderDashboardScreen() {
               <DashboardLink
                 icon="car"
                 label="Go to My Rentals"
+                onPress={() => router.push('/myRentals')}
+              />
+            </View>
+
+            <TouchableOpacity
+              style={styles.primaryAction}
+              onPress={() => router.push('/postProduct')}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="add" size={22} color="#FFFFFF" />
+              <Text style={styles.primaryActionText}>Add New Product</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.secondaryAction}
+              onPress={() => router.push('/createRental')}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="add" size={22} color="#2563EB" />
+              <Text style={styles.secondaryActionText}>Add New Rental</Text>
+            </TouchableOpacity>
+
+            <Text style={styles.sectionTitle}>Ratings and reviews</Text>
+            {recentReviews.length ? (
+              recentReviews.map((review) => <ProviderReviewCard key={review.id} review={review} />)
+            ) : (
+              <View style={styles.emptyState}>
+                <Ionicons name="chatbubbles-outline" size={36} color="#94A3B8" />
+                <Text style={styles.emptyText}>You have no reviews yet.</Text>
+              </View>
+            )}
+
+            {stats.totalReviews > 0 && (
+              <TouchableOpacity
+                style={styles.readMoreButton}
+                onPress={() => router.push('/providerReviews')}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.readMoreText}>Read More Reviews ({stats.totalReviews})</Text>
+                <Ionicons name="arrow-forward" size={20} color="#2563EB" />
+              </TouchableOpacity>
+            )}
+          </>
+        )}
       </ScrollView>
+      <BottomNav activeTab="profile" />
     </SafeAreaView>
   );
 }
+
+function StatCard({ icon, value, label }) {
+  return (
+    <View style={styles.statCard}>
+      <Ionicons name={icon} size={22} color="#2563EB" />
+      <Text style={styles.statValue}>{value}</Text>
+      <Text style={styles.statLabel}>{label}</Text>
+    </View>
+  );
+}
+
+function DashboardLink({ icon, label, onPress }) {
+  return (
+    <TouchableOpacity style={styles.dashboardLink} onPress={onPress} activeOpacity={0.7}>
+      <Ionicons name={icon} size={22} color="#64748B" />
+      <Text style={styles.dashboardLinkText}>{label} →</Text>
+      <Ionicons name="chevron-forward" size={20} color="#64748B" />
+    </TouchableOpacity>
+  );
+}
+
+const styles = {};
