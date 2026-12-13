@@ -144,17 +144,64 @@ const marketplaceService = {
   },
 
   /**
+   * Fetch candidate buyers for a product listing (chat participants first)
+   * @param {string|number} productId
+   * @returns {Promise<Array>}
+   */
+  async getBuyerCandidates(productId) {
+    try {
+      const response = await apiRequest(`/marketplace/${productId}/buyers`, { method: 'GET' });
+      return Array.isArray(response?.data) ? response.data : [];
+    } catch (error) {
+      console.warn('Failed to load buyer candidates:', error.message);
+      return [];
+    }
+  },
+
+  /**
    * Update product status (e.g. mark as sold or available)
    * @param {string|number} id
    * @param {string} status - 'active' | 'sold'
+   * @param {number|null} [buyerId]
    * @returns {Promise<Object>}
    */
-  async updateProductStatus(id, status) {
+  async updateProductStatus(id, status, buyerId = null) {
     const response = await apiRequest(`/marketplace/${id}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, ...(buyerId ? { buyerId } : {}) }),
     });
 
+    return response?.data;
+  },
+
+  /**
+   * Check whether the current logged-in user can review the provider for this product
+   * @param {string|number} productId
+   * @returns {Promise<{ canReview: boolean, hasReviewed: boolean, reason: string|null }>}
+   */
+  async checkReviewEligibility(productId) {
+    try {
+      const numericId = Number(productId);
+      if (isNaN(numericId) || numericId <= 0) {
+        return { canReview: false, hasReviewed: false, reason: null };
+      }
+      const response = await apiRequest(`/reviews/eligibility/${numericId}`, { method: 'GET' });
+      return response?.data || { canReview: false, hasReviewed: false, reason: null };
+    } catch {
+      return { canReview: false, hasReviewed: false, reason: null };
+    }
+  },
+
+  /**
+   * Submit a provider service review after purchasing a product
+   * @param {{ productId: number, rating: number, comment?: string }} payload
+   * @returns {Promise<Object>}
+   */
+  async submitProviderReview({ productId, rating, comment }) {
+    const response = await apiRequest('/reviews', {
+      method: 'POST',
+      body: JSON.stringify({ productId, rating, comment }),
+    });
     return response?.data;
   },
 
