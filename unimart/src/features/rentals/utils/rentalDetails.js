@@ -219,3 +219,51 @@ export function getInitials(name) {
   const letters = words.length === 1 ? words[0].slice(0, 2) : words[0][0] + words[words.length - 1][0];
   return letters.toUpperCase();
 }
+
+// ---------- aerial pickup preview ----------
+
+// Esri World Imagery: satellite / aerial photos, usable without an API key (attribution required)
+const AERIAL_TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile';
+export const AERIAL_ATTRIBUTION = 'Imagery \u00A9 Esri, Maxar, Earthstar Geographics';
+
+/**
+ * Map tiles covering a box of width x height (in screen points) centred on a coordinate, in Web Mercator.
+ * Each tile is drawn tileSize points wide; a zoom one level above the drawn scale keeps photos sharp on
+ * high-density screens.
+ * @returns {{ key: string, url: string, left: number, top: number, size: number }[]} empty for invalid input
+ */
+export function getAerialTiles(latitude, longitude, width, height, { zoom = 18, tileSize = 128 } = {}) {
+  // null, undefined and '' are missing, not 0
+  const isMissing = (value) => value === null || value === undefined || (typeof value === 'string' && value.trim() === '');
+  if (isMissing(latitude) || isMissing(longitude)) return [];
+  const lat = Number(latitude);
+  const lon = Number(longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 85 || Math.abs(lon) > 180) return [];
+  if (!(width > 0) || !(height > 0)) return [];
+
+  const count = 2 ** zoom;
+  const radians = (lat * Math.PI) / 180;
+  // Position of the coordinate in tile units, then in points
+  const centerX = ((lon + 180) / 360) * count * tileSize;
+  const centerY = ((1 - Math.log(Math.tan(radians) + 1 / Math.cos(radians)) / Math.PI) / 2) * count * tileSize;
+  const originX = centerX - width / 2;
+  const originY = centerY - height / 2;
+
+  const tiles = [];
+  const firstY = Math.max(Math.floor(originY / tileSize), 0);
+  const lastY = Math.min(Math.floor((originY + height) / tileSize), count - 1);
+  for (let y = firstY; y <= lastY; y += 1) {
+    for (let x = Math.floor(originX / tileSize); x <= Math.floor((originX + width) / tileSize); x += 1) {
+      // Wrap across the 180th meridian
+      const wrappedX = ((x % count) + count) % count;
+      tiles.push({
+        key: `${zoom}/${y}/${x}`,
+        url: `${AERIAL_TILE_URL}/${zoom}/${y}/${wrappedX}`,
+        left: Math.round((x * tileSize - originX) * 100) / 100,
+        top: Math.round((y * tileSize - originY) * 100) / 100,
+        size: tileSize,
+      });
+    }
+  }
+  return tiles;
+}

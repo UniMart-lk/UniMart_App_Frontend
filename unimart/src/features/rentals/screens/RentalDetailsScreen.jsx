@@ -14,7 +14,7 @@ import {
   parseRentalId,
 } from '../services/rentalService';
 import { formatRentalPrice, formatVehicleType, getRentalPriceParts, getValidImageUrl } from '../components/RentalCard';
-import RentalPickupMap from '../components/RentalPickupMap';
+import PickupAerialPreview from '../components/PickupAerialPreview';
 import RentalAssetSummary from '../components/RentalAssetSummary';
 import BookRentalModal from '../components/BookRentalModal';
 import RentalImageCarousel from '../components/RentalImageCarousel';
@@ -514,11 +514,12 @@ export default function RentalDetailsScreen() {
 
           {/* Pickup location */}
           <Text style={styles.sectionTitle}>Pickup Location</Text>
-          {/* Equipment rentals have vehicle: null, so the map shows its "unavailable" message */}
-          <RentalPickupMap
+          {/* Aerial photo with a pin; equipment rentals have vehicle: null, so it shows its "unavailable" message */}
+          <PickupAerialPreview
             latitude={rental.vehicle?.latitude}
             longitude={rental.vehicle?.longitude}
             locationName={pickupLocation}
+            onPress={directionsUrl ? handleGetDirections : undefined}
           />
           <View style={styles.locationRow}>
             <Ionicons name="location-sharp" size={18} color="#64748B" style={styles.locationIcon} />
