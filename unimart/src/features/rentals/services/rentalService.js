@@ -509,3 +509,40 @@ export async function getRentalAvailability(listingId, month, year, timeZone) {
   }
   return data;
 }
+
+/**
+ * Free units per day of an ACTIVE listing, for renters (no sign-in), shown on the rental details screen
+ * GET /api/rentals/:id/availability?month&year&timeZone
+ * @param {number|string} rentalId
+ * @param {number} month - 1-12
+ * @param {number} year
+ * @param {string|null} [timeZone] - IANA zone for the calendar days (the device's); omitted: UTC days
+ * @returns {Promise<object>} { listingId, month, year, timeZone, totalAssets, days: [{ date, available, availableAssets, totalAssets }] }
+ */
+export async function getRentalPublicAvailability(rentalId, month, year, timeZone) {
+  const params = [`month=${encodeURIComponent(month)}`, `year=${encodeURIComponent(year)}`];
+  if (timeZone) params.push(`timeZone=${encodeURIComponent(timeZone)}`);
+  const response = await apiRequest(`${rentalPath(rentalId)}/availability?${params.join('&')}`, { method: 'GET' });
+  const data = response?.data;
+  if (!data || typeof data !== 'object' || !Array.isArray(data.days)) {
+    throw new Error('Invalid availability response from server.');
+  }
+  return data;
+}
+
+/**
+ * Published reviews of the listing's provider, newest first (no sign-in)
+ * GET /api/rentals/:id/reviews?limit
+ * @param {number|string} rentalId
+ * @param {number} [limit] - 1-20, default 10 on the server
+ * @returns {Promise<{ total: number, reviews: object[] }>}
+ */
+export async function getRentalReviews(rentalId, limit) {
+  const query = limit ? `?limit=${encodeURIComponent(limit)}` : '';
+  const response = await apiRequest(`${rentalPath(rentalId)}/reviews${query}`, { method: 'GET' });
+  const data = response?.data;
+  if (!data || typeof data !== 'object' || !Array.isArray(data.reviews)) {
+    throw new Error('Invalid reviews response from server.');
+  }
+  return { total: Number.isInteger(data.total) ? data.total : data.reviews.length, reviews: data.reviews };
+}
