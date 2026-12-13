@@ -53,6 +53,55 @@ export const EMPTY_SEARCH_FILTERS = {
   endDate: null,
 };
 
+/**
+ * The list screen's search, passed to Rentals Near You as a JSON route parameter, read back into search filters.
+ * Unknown keys and values of the wrong type are dropped, so a hand-edited link can only narrow the search.
+ * @param {string|string[]|undefined} raw - route parameter (Expo Router gives an array for a repeated parameter)
+ * @returns {object} EMPTY_SEARCH_FILTERS with the valid values, plus latitude/longitude when both are valid
+ */
+export function parseSearchFilters(raw) {
+  const filters = { ...EMPTY_SEARCH_FILTERS };
+  let parsed;
+  try {
+    parsed = JSON.parse(Array.isArray(raw) ? raw[0] : raw);
+  } catch {
+    return filters;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return filters;
+
+  const text = (value) => (typeof value === 'string' ? value : '');
+  const option = (value) => (typeof value === 'string' && value !== '' ? value : null);
+  const date = (value) => {
+    const day = typeof value === 'string' ? new Date(value) : null;
+    return day && !Number.isNaN(day.getTime()) ? day : null;
+  };
+
+  filters.q = text(parsed.q).slice(0, KEYWORD_MAX_LENGTH);
+  filters.type = option(parsed.type);
+  filters.vehicleType = option(parsed.vehicleType);
+  filters.equipmentType = option(parsed.equipmentType);
+  filters.categoryId = Number.isInteger(parsed.categoryId) ? parsed.categoryId : null;
+  filters.minPrice = text(parsed.minPrice);
+  filters.maxPrice = text(parsed.maxPrice);
+  filters.minRating = Number.isFinite(parsed.minRating) ? parsed.minRating : 0;
+  // Dates only as a pair, as the search sends them
+  const startDate = date(parsed.startDate);
+  const endDate = date(parsed.endDate);
+  if (startDate && endDate) {
+    filters.startDate = startDate;
+    filters.endDate = endDate;
+  }
+  const { latitude, longitude } = parsed;
+  if (
+    Number.isFinite(latitude) && Number.isFinite(longitude) &&
+    Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180
+  ) {
+    filters.latitude = latitude;
+    filters.longitude = longitude;
+  }
+  return filters;
+}
+
 const pad = (value) => String(value).padStart(2, '0');
 
 /**
