@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -18,7 +18,6 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { getRentalErrorMessage, searchRentals } from '../services/rentalService';
 import RentalCard from '../components/RentalCard';
-import RentalMap from '../components/RentalMap';
 import RentalSearchFilterModal from '../components/RentalSearchFilterModal';
 import RentalDateRangeModal from '../components/RentalDateRangeModal';
 import {
@@ -70,7 +69,7 @@ const resultLabel = (total) => (total === 1 ? '1 result' : `${total.toLocaleStri
 
 /**
  * Rental Home (Figma: Rental / 01 Rental Home (Buyer)): keyword search, type tabs, vehicle/equipment chips,
- * filters, search dates and sorting over GET /api/rentals/search, shown as a list or on the map.
+ * filters, search dates and sorting over GET /api/rentals/search. The map icons open Rentals Near You (RentalsNearbyScreen).
  * A search runs when the renter submits the keyword or confirms a choice (tab, chip, sort, filters, dates),
  * never on every keystroke.
  */
@@ -85,8 +84,6 @@ export default function RentalFeedScreen() {
 
   const [rentals, setRentals] = useState([]);
   const [pagination, setPagination] = useState(null);
-  // 'list' (default) or 'map'; both views show the same loaded rentals
-  const [viewMode, setViewMode] = useState('list');
   // First load: full-screen spinner; later searches keep the results visible with a small spinner
   const [loading, setLoading] = useState(true);
   const [searching, setSearching] = useState(false);
@@ -331,28 +328,10 @@ export default function RentalFeedScreen() {
 
   const renderItem = useCallback(({ item }) => <RentalCard item={item} onPress={openRentalDetails} />, [openRentalDetails]);
 
-  const isMapView = viewMode === 'map';
-
-  // The map is created the first time Map View opens (list-only visits never load Google Maps),
-  // then stays mounted and hidden in List View so its pan and zoom survive switching
-  const [hasOpenedMap, setHasOpenedMap] = useState(false);
-  const selectView = useCallback((mode) => {
-    setViewMode(mode);
-    if (mode === 'map') {
-      setHasOpenedMap(true);
-    }
-  }, []);
-
-  // Rentals given to the map. While the map is hidden they stay as they were, so pages loaded in the list
-  // do not recluster or move a map nobody can see; it catches up when Map View opens again.
-  const [mapRentals, setMapRentals] = useState(rentals);
-  if (isMapView && mapRentals !== rentals) {
-    setMapRentals(rentals);
-  }
-
-  // Stable style arrays, so the memoized RentalMap skips re-rendering while its props are unchanged
-  const mapStyle = useMemo(() => [styles.map, { marginBottom: Math.max(insets.bottom, 16) }], [insets.bottom]);
-  const hiddenMapStyle = useMemo(() => [mapStyle, styles.hidden], [mapStyle]);
+  // The map icons open "Rentals Near You" (a full-screen map) with the current search, so the same filters apply there
+  const openNearbyMap = useCallback(() => {
+    router.push({ pathname: '/rentalsNearby', params: { filters: JSON.stringify(filters) } });
+  }, [router, filters]);
 
   const activeFilterCount = countActiveFilters(filters);
   const hasDates = Boolean(filters.startDate && filters.endDate);
@@ -420,10 +399,8 @@ export default function RentalFeedScreen() {
     content = (
       <>
         {banner}
-        {/* The list stays mounted but hidden in Map View, so its scroll position and rendered cards survive
-            switching views. It keeps the same place in the tree in both views, so React never remounts it. */}
         <FlatList
-          style={[isMapView ? styles.hiddenList : undefined, searching && styles.dimmed]}
+          style={searching ? styles.dimmed : undefined}
           data={rentals}
           keyExtractor={keyExtractor}
           renderItem={renderItem}
@@ -444,9 +421,8 @@ export default function RentalFeedScreen() {
           // Pull-to-refresh: search again from the first page with the same filters
           refreshing={refreshing}
           onRefresh={refreshResults}
-          // Infinite scroll: request the next page when within half a screen of the end.
-          // Off while hidden: a hidden list measures 0 px tall and would otherwise load pages nobody sees.
-          onEndReached={isMapView ? undefined : handleEndReached}
+          // Infinite scroll: request the next page when within half a screen of the end
+          onEndReached={handleEndReached}
           onEndReachedThreshold={0.5}
           ListFooterComponent={
             loadingMore ? (
@@ -469,11 +445,6 @@ export default function RentalFeedScreen() {
             ) : null
           }
         />
-        {/* Map of the results loaded so far; it follows every search. Hidden (not unmounted) in List View, in the
-            same place in the tree, so the native map keeps its camera. */}
-        {hasOpenedMap ? (
-          <RentalMap rentals={mapRentals} onRentalPress={openRentalDetails} style={isMapView ? mapStyle : hiddenMapStyle} />
-        ) : null}
       </>
     );
   }
@@ -491,12 +462,12 @@ export default function RentalFeedScreen() {
         <View style={[styles.headerSide, styles.headerSideRight]}>
           <Pressable
             style={({ pressed }) => [styles.headerIconButton, pressed && styles.headerIconButtonPressed]}
-            onPress={() => selectView(isMapView ? 'list' : 'map')}
+            onPress={openNearbyMap}
             hitSlop={8}
             accessibilityRole="button"
-            accessibilityLabel={isMapView ? 'Show List View' : 'Show Map View'}
+            accessibilityLabel="Show rentals near you on a map"
           >
-            <Ionicons name={isMapView ? 'list' : 'map'} size={22} color="#0F172A" />
+            <Ionicons name="map" size={22} color="#0F172A" />
           </Pressable>
         </View>
       </View>
@@ -636,15 +607,15 @@ export default function RentalFeedScreen() {
 
       {content}
 
-      {/* Floating view switch from the design; only once rentals have loaded, like the views it switches */}
+      {/* Floating map button from the design; only once rentals have loaded */}
       {!loading && !showFullError ? (
         <Pressable
           style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
-          onPress={() => selectView(isMapView ? 'list' : 'map')}
+          onPress={openNearbyMap}
           accessibilityRole="button"
-          accessibilityLabel={isMapView ? 'Show List View' : 'Show Map View'}
+          accessibilityLabel="Show rentals near you on a map"
         >
-          <Ionicons name={isMapView ? 'list' : 'map'} size={24} color="#FFFFFF" />
+          <Ionicons name="map" size={24} color="#FFFFFF" />
         </Pressable>
       ) : null}
 
@@ -748,23 +719,6 @@ const styles = StyleSheet.create({
   },
   fabPressed: {
     opacity: 0.85,
-  },
-  map: {
-    marginHorizontal: 16,
-    borderRadius: 16,
-  },
-  hidden: {
-    display: 'none',
-  },
-  // The list in Map View. With pull-to-refresh on Android, the list sits inside a native refresh wrapper that gets
-  // only the size styles (display goes to the inner list), so the wrapper is also given no size; otherwise it keeps
-  // growing and leaves the map half the screen. flexGrow is set explicitly because the ScrollView's own flexGrow: 1
-  // would win over a flex shorthand.
-  hiddenList: {
-    display: 'none',
-    flexGrow: 0,
-    flexShrink: 0,
-    height: 0,
   },
   listContent: {
     paddingTop: 4,

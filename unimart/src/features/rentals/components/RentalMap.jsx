@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, Platform } from 'react-native';
-import MapView, { Marker, Callout, PROVIDER_GOOGLE } from 'react-native-maps';
+import { View, Text, Image, StyleSheet, Platform } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 import Supercluster from 'supercluster';
-import { formatRentalPrice } from './RentalCard';
+import { formatRentalPrice, getValidImageUrl } from './RentalCard';
 
 // Smallest zoom span so a single rental (or rentals at one spot) is not zoomed in to street level
 const MIN_REGION_DELTA = 0.02;
@@ -29,6 +30,11 @@ const CLUSTER_BOUNDS_PADDING = 0.5;
 const MARKER_SPREAD_PX = 28;
 // Map tiles are 256 px, so the world is 256 * 2^zoom pixels wide
 const TILE_SIZE = 256;
+// Android draws a custom pin as a bitmap snapshot. A pin keeps redrawing until its photo has loaded (or failed)
+// and for this long after it is selected or deselected, then stops, so panning stays smooth.
+const PIN_REDRAW_MS = 500;
+// Shown in a pin when the rental has no usable photo
+const PIN_FALLBACK_ICONS = { VEHICLE: 'car', EQUIPMENT: 'cube', OTHER: 'pricetag' };
 
 // Plain decimal text such as "6.9271000", "-33.86" or "1e-7" (how a Prisma Decimal prints)
 const DECIMAL_PATTERN = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i;
@@ -144,6 +150,9 @@ function toRentalLocation(rental, id, coordinate) {
     price: formatRentalPrice(rental.rentalPrice, rental.rentalPeriod),
     // empty string when there is no pickup name; the callout hides that line
     pickupLocation,
+    // null when the rental has no usable photo; the pin then shows an icon for its type
+    imageUrl: getValidImageUrl(rental.primaryImageUrl),
+    itemType: rental.itemType,
     coordinate,
     rental,
   };
@@ -400,43 +409,59 @@ const ClusterMarker = React.memo(function ClusterMarker({ clusterId, latitude, l
 });
 
 /**
- * One rental pin with its callout
- * Memoized: re-renders only when its location object or the select handler changes
+ * One rental pin, as in the Rentals Near You design: the rental's photo in a blue ring with a pointer underneath
+ * Memoized: re-renders only when its location, position, selection or press handler changes
  * @param {object} props
  * @param {object} props.location - item from getRentalLocations
  * @param {object} [props.coordinate] - display position when the pin is fanned out; defaults to the rental's own
- * @param {function} [props.onSelect] - called with the rental when the callout is tapped
+ * @param {boolean} [props.selected] - drawn larger, in front of the other pins
+ * @param {function} [props.onSelect] - called with the rental when the pin is tapped
  */
-const RentalMarker = React.memo(function RentalMarker({ location, coordinate, onSelect }) {
-  const handleCalloutPress = useCallback(() => onSelect(location.rental), [onSelect, location]);
+const RentalMarker = React.memo(function RentalMarker({ location, coordinate, selected = false, onSelect }) {
+  const handlePress = useCallback(() => onSelect(location.rental), [onSelect, location]);
+
+  // Pins without a photo have nothing to wait for
+  const [imageSettled, setImageSettled] = useState(location.imageUrl === null);
+  const [imageFailed, setImageFailed] = useState(false);
+  // Redraw for PIN_REDRAW_MS whenever the selection or photo state changes, i.e. until this key has settled
+  const drawKey = `${selected}:${imageSettled}`;
+  const [settledDrawKey, setSettledDrawKey] = useState(null);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettledDrawKey(drawKey), PIN_REDRAW_MS);
+    return () => clearTimeout(timer);
+  }, [drawKey]);
+  const redrawing = settledDrawKey !== drawKey;
+
+  const showPhoto = location.imageUrl !== null && !imageFailed;
 
   return (
     <Marker
       coordinate={coordinate ?? location.coordinate}
-      // Tapping the pin opens the callout; tapping the callout selects the rental
-      onCalloutPress={onSelect ? handleCalloutPress : undefined}
+      onPress={onSelect ? handlePress : undefined}
+      // The pointer's tip marks the pickup point
+      anchor={{ x: 0.5, y: 1 }}
+      tracksViewChanges={!imageSettled || redrawing}
+      zIndex={selected ? 2 : 1}
+      accessibilityLabel={`${location.title}, ${location.price ?? 'price not available'}`}
     >
-      <Callout>
-        <View style={styles.callout} accessibilityLabel={`${location.title}, ${location.price ?? 'Price not available'}`}>
-          <Text style={styles.calloutTitle} numberOfLines={2}>
-            {location.title}
-          </Text>
-
-          {location.price ? (
-            <Text style={styles.calloutPrice}>{location.price}</Text>
+      <View style={styles.pin}>
+        <View style={[styles.pinCircle, selected && styles.pinCircleSelected]}>
+          {showPhoto ? (
+            <Image
+              source={{ uri: location.imageUrl }}
+              style={styles.pinPhoto}
+              onLoad={() => setImageSettled(true)}
+              onError={() => {
+                setImageFailed(true);
+                setImageSettled(true);
+              }}
+            />
           ) : (
-            <Text style={styles.calloutPriceUnavailable}>Price not available</Text>
+            <Ionicons name={PIN_FALLBACK_ICONS[location.itemType] ?? 'pricetag'} size={22} color="#2563EB" />
           )}
-
-          {location.pickupLocation ? (
-            <Text style={styles.calloutPickup} numberOfLines={2}>
-              Pickup: {location.pickupLocation}
-            </Text>
-          ) : null}
-
-          {onSelect ? <Text style={styles.calloutAction}>Tap to view details</Text> : null}
         </View>
-      </Callout>
+        <View style={[styles.pinPointer, selected && styles.pinPointerSelected]} />
+      </View>
     </Marker>
   );
 });
@@ -445,10 +470,15 @@ const RentalMarker = React.memo(function RentalMarker({ location, coordinate, on
  * Map of rental pickup locations
  * @param {object} props
  * @param {object[]} props.rentals - rental feed items (same shape as RentalFeedScreen uses)
- * @param {function} [props.onRentalPress] - called with the rental when its marker callout is tapped
+ * @param {function} [props.onRentalPress] - called with the rental when its pin is tapped
+ * @param {number|string|null} [props.selectedRentalId] - rental whose pin is highlighted
+ * @param {object} [props.mapPadding] - space covered by overlays ({ top, right, bottom, left }), kept clear of the
+ *   Google logo and centring; give it a stable object so the memoized map does not re-render
+ * @param {boolean} [props.showsUserLocation] - show the renter's position (only once location permission is granted)
  * @param {object} [props.style] - style for the outer container (give it a height or flex)
  */
-function RentalMap({ rentals, onRentalPress, style }) {
+function RentalMap({ rentals, onRentalPress, selectedRentalId = null, mapPadding, showsUserLocation = false, style }) {
+  const selectedKey = toRentalKey(selectedRentalId);
   const locations = useMemo(() => getRentalLocations(rentals), [rentals]);
 
   // Region that fits every valid rental; recalculated whenever the locations change
@@ -612,6 +642,9 @@ function RentalMap({ rentals, onRentalPress, style }) {
         onPanDrag={handlePanDrag}
         onRegionChangeComplete={handleRegionChangeComplete}
         toolbarEnabled={false}
+        mapPadding={mapPadding}
+        showsUserLocation={showsUserLocation}
+        showsMyLocationButton={false}
       >
         {clusters.map((feature) => {
           const [longitude, latitude] = feature.geometry.coordinates;
@@ -638,6 +671,7 @@ function RentalMap({ rentals, onRentalPress, style }) {
               location={location}
               // undefined for pins that do not overlap, so they keep their memoized props
               coordinate={spreadCoordinates.get(location.id)}
+              selected={location.id === selectedKey}
               onSelect={hasPressHandler ? selectRental : undefined}
             />
           ) : null;
@@ -667,38 +701,43 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#FFFFFF',
   },
-  // Fixed width: Android draws the callout as a snapshot and clips content sized to fit its text
-  callout: {
-    width: 220,
-    paddingVertical: 4,
+  // Photo pin: a 52 px ring and a diamond pointer whose bottom tip is the anchor
+  pin: {
+    alignItems: 'center',
+    paddingHorizontal: 4,
+    paddingTop: 4,
   },
-  calloutTitle: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#0F172A',
+  pinCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    borderWidth: 3,
+    borderColor: '#2563EB',
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
   },
-  calloutPrice: {
-    marginTop: 4,
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#2563EB',
+  pinCircleSelected: {
+    width: 62,
+    height: 62,
+    borderRadius: 31,
+    borderWidth: 4,
+    borderColor: '#1D4ED8',
   },
-  calloutPriceUnavailable: {
-    marginTop: 4,
-    fontSize: 13,
-    fontWeight: '500',
-    color: '#64748B',
+  pinPhoto: {
+    width: '100%',
+    height: '100%',
   },
-  calloutPickup: {
-    marginTop: 4,
-    fontSize: 13,
-    color: '#64748B',
+  pinPointer: {
+    width: 14,
+    height: 14,
+    marginTop: -8,
+    backgroundColor: '#2563EB',
+    transform: [{ rotate: '45deg' }],
   },
-  calloutAction: {
-    marginTop: 6,
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#2563EB',
+  pinPointerSelected: {
+    backgroundColor: '#1D4ED8',
   },
   emptyState: {
     alignItems: 'center',
