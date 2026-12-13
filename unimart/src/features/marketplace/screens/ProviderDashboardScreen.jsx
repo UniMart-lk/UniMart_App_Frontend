@@ -170,4 +170,119 @@ function DashboardLink({ icon, label, onPress }) {
   );
 }
 
-const styles = {};
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  backButton: {
+    width: 40,
+    height: 40,
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+  },
+  headerTitle: {
+    flex: 1,
+    color: '#0F172A',
+    fontSize: 20,
+    fontWeight: '700',
+  },
+  headerSpacer: {
+    width: 24,
+  },
+  content: {
+    padding: 16,
+    paddingBottom: 24,
+  },
+  loader: {
+    marginTop: 80,
+  },
+  errorState: {
+    alignItems: 'center',
+    marginTop: 60,
+  },
+  errorText: {
+    color: '#475569',
+    fontSize: 15,
+    textAlign: 'center',
+  },
+  inlineError: {
+    color: '#B91C1C',
+    fontSize: 13,
+    marginBottom: 12,
+  },
+  retryButton: {
+    marginTop: 14,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    backgroundColor: '#2563EB',
+    borderRadius: 8,
+  },
+  retryText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  statsRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginBottom: 24,
+  },
+  statCard: {
+    flex: 1,
+    minHeight: 136,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#DCE5F0',
+    borderRadius: 8,
+    padding: 10,
+  },
+  statValue: {
+    color: '#0F172A',
+    fontSize: 29,
+    fontWeight: '700',
+    marginTop: 6,
+  },
+  statLabel: {
+    color: '#64748B',
+    fontSize: 13,
+    marginTop: 4,
+  },
+  linksCard: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#DCE5F0',
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    marginBottom: 24,
+  },
+  dashboardLink: {
+    minHeight: 68,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  dashboardLinkText: {
+    flex: 1,
+    color: '#0F172A',
+    fontSize: 17,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: '#E2E8F0',
+  },
+  primaryAction: {
+    minHeight: 60,
+    flexDirection: 'row',
+    alignItems: 'center',
+});
