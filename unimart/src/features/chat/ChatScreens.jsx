@@ -1,11 +1,13 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import {View,Text,StyleSheet,FlatList,TouchableOpacity,TextInput,Image,KeyboardAvoidingView,Platform,Modal,Alert, ScrollView,} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import { useChat } from './ChatContext';
-import BottomNav from '@/components/BottomNav';
+import chatService from '../../services/chatService';
+import BottomNav from '../../components/BottomNav';
 
 const COLORS = {
   primary: '#2563EB',
@@ -48,12 +50,20 @@ function formatTime(isoString) {
 // -------------------------------------------------------------
 export function ConversationList() {
   const insets = useSafeAreaInsets();
-  const { conversations, createOrGetConversation } = useChat();
+  const { conversations, createOrGetConversation, refreshConversations } = useChat();
 
   const [activeTab, setActiveTab] = useState('All'); // 'All' | 'Sellers' | 'Admins'
   const [searchQuery, setSearchQuery] = useState('');
   const [isNewChatModalOpen, setIsNewChatModalOpen] = useState(false);
   const [newSellerName, setNewSellerName] = useState('');
+
+  useFocusEffect(
+    useCallback(() => {
+      refreshConversations().catch((error) => {
+        console.warn('Could not load persisted conversations:', error.message);
+      });
+    }, [refreshConversations])
+  );
 
   // Filter conversations
   const filteredConversations = useMemo(() => {
@@ -303,9 +313,9 @@ export function ConversationList() {
                   >
                     {lastMessage ? (
                       lastMessage.sender === 'user' ? (
-                        `You: ${lastMessage.text}`
+                        `You: ${lastMessage.imageUrl ? 'Photo' : lastMessage.text}`
                       ) : (
-                        lastMessage.text
+                        lastMessage.imageUrl ? 'Photo' : lastMessage.text
                       )
                     ) : (
                       'Tap to send a message'
@@ -412,14 +422,24 @@ export function ConversationList() {
 // -------------------------------------------------------------
 export function ChatScreen() {
   const { id } = useLocalSearchParams();
-  const { conversations, sendMessage, markAsRead } = useChat();
+  const { conversations, sendMessage, markAsRead, refreshConversation } = useChat();
   const insets = useSafeAreaInsets();
 
   const conversation = conversations.find((c) => c.id === id);
   const [inputText, setInputText] = useState('');
+  const [isSendingImage, setIsSendingImage] = useState(false);
   const flatListRef = useRef(null);
 
   const isAdmin = conversation?.role === 'admin';
+
+  useEffect(() => {
+    if (!/^\d+$/.test(String(id || ''))) return;
+    refreshConversation(id).catch((error) => {
+      if (error.status !== 404) {
+        console.warn('Could not load persisted conversation:', error.message);
+      }
+    });
+  }, [id, refreshConversation]);
 
   // Mark unread messages as read upon entering
   useEffect(() => {
@@ -428,15 +448,76 @@ export function ChatScreen() {
     }
   }, [conversation, markAsRead]);
 
-  function handleSend() {
+  async function handleSend() {
     if (!inputText.trim() || !conversation) return;
-    sendMessage(conversation.id, inputText);
-    setInputText('');
+    try {
+      await sendMessage(conversation.id, inputText);
+      setInputText('');
+    } catch (error) {
+      Alert.alert('Message not sent', error.message || 'Please try again.');
+    }
   }
 
-  function handleQuickPrompt(text) {
+  async function handleQuickPrompt(text) {
     if (!conversation) return;
-    sendMessage(conversation.id, text);
+    try {
+      await sendMessage(conversation.id, text);
+    } catch (error) {
+      Alert.alert('Message not sent', error.message || 'Please try again.');
+    }
+  }
+
+  async function handlePickImage(source) {
+    if (!conversation || isSendingImage) return;
+    setIsSendingImage(true);
+    try {
+      const permission =
+        source === 'camera'
+          ? await ImagePicker.requestCameraPermissionsAsync()
+          : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert(
+          source === 'camera' ? 'Camera permission required' : 'Gallery permission required',
+          source === 'camera'
+            ? 'Allow camera access to take a photo.'
+            : 'Allow photo access to choose an image.'
+        );
+        return;
+      }
+
+      const options = {
+        mediaTypes: ['images'],
+        quality: 0.8,
+        preferredAssetRepresentationMode:
+          ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+      };
+      const result =
+        source === 'camera'
+          ? await ImagePicker.launchCameraAsync(options)
+          : await ImagePicker.launchImageLibraryAsync(options);
+      const asset = result.canceled ? null : result.assets?.[0];
+      if (!asset) return;
+
+      const imageUrl = conversation.isPersistent
+        ? await chatService.uploadImage(conversation.id, asset)
+        : asset.uri;
+      await sendMessage(
+        conversation.id,
+        JSON.stringify({ type: 'unimart-chat-image', url: imageUrl })
+      );
+    } catch (error) {
+      Alert.alert('Image not sent', error.message || 'Could not send the selected image.');
+    } finally {
+      setIsSendingImage(false);
+    }
+  }
+
+  function showImageOptions() {
+    Alert.alert('Send an image', 'Choose how to add a photo.', [
+      { text: 'Choose from gallery', onPress: () => handlePickImage('gallery') },
+      { text: 'Take a photo', onPress: () => handlePickImage('camera') },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
   }
 
   // Quick inquiry chips based on role
@@ -516,29 +597,13 @@ export function ChatScreen() {
                   isAdmin ? styles.roleBadgeTextAdmin : styles.roleBadgeTextSeller,
                 ]}
               >
-                {isAdmin ? 'UniMart Admin' : 'Seller'}
+                {conversation.roleLabel || (isAdmin ? 'UniMart Admin' : 'Seller')}
               </Text>
             </View>
             <Text style={styles.chatHeaderStatus}>{conversation.onlineStatus || 'Online'}</Text>
           </View>
         </View>
 
-        {/* Call / Action Icon */}
-        <TouchableOpacity
-          style={styles.headerActionBtn}
-          onPress={() => {
-            Alert.alert(
-              conversation.role === 'admin' ? 'UniMart Helpdesk' : 'Call Partner',
-              `Simulate calling ${conversation.name}?`
-            );
-          }}
-        >
-          <Ionicons
-            name={isAdmin ? 'shield-outline' : 'call-outline'}
-            size={20}
-            color={COLORS.primary}
-          />
-        </TouchableOpacity>
       </View>
 
       {/* 2. Item Banner (if chatting with a seller about a product or rental) */}
@@ -567,9 +632,14 @@ export function ChatScreen() {
 
           <TouchableOpacity
             style={styles.itemBannerAction}
-            onPress={() => {
-              Alert.alert('Item Details', `Opening listing for ${conversation.item.title}`);
-            }}
+            onPress={() =>
+              router.push({
+                pathname: '/productDetails',
+                params: { id: conversation.item.id },
+              })
+            }
+            accessibilityRole="button"
+            accessibilityLabel={`View ${conversation.item.title} details`}
           >
             <Text style={styles.itemBannerActionText}>View</Text>
           </TouchableOpacity>
@@ -620,19 +690,28 @@ export function ChatScreen() {
                   </View>
                 )}
 
-                <Text
-                  style={[
-                    styles.messageText,
-                    isMe
-                      ? styles.messageTextMe
-                      : isSenderAdmin
-                      ? styles.messageTextAdmin
-                      : styles.messageTextPartner,
-                  ]}
-                  selectable
-                >
-                  {item.text}
-                </Text>
+                {item.imageUrl ? (
+                  <Image
+                    source={{ uri: item.imageUrl }}
+                    style={styles.messageImage}
+                    resizeMode="cover"
+                    accessibilityLabel="Image attachment"
+                  />
+                ) : (
+                  <Text
+                    style={[
+                      styles.messageText,
+                      isMe
+                        ? styles.messageTextMe
+                        : isSenderAdmin
+                        ? styles.messageTextAdmin
+                        : styles.messageTextPartner,
+                    ]}
+                    selectable
+                  >
+                    {item.text}
+                  </Text>
+                )}
 
                 <View style={styles.messageFooter}>
                   <Text
@@ -681,11 +760,16 @@ export function ChatScreen() {
       <View style={styles.composerContainer}>
         <TouchableOpacity
           style={styles.composerAttachBtn}
-          onPress={() => {
-            Alert.alert('Attach File/Photo', 'Take photo or choose from gallery to send.');
-          }}
+          onPress={showImageOptions}
+          disabled={isSendingImage}
+          accessibilityRole="button"
+          accessibilityLabel={isSendingImage ? 'Sending image' : 'Send an image'}
         >
-          <Ionicons name="camera-outline" size={22} color={COLORS.textSecondary} />
+          <Ionicons
+            name={isSendingImage ? 'time-outline' : 'image-outline'}
+            size={22}
+            color={COLORS.textSecondary}
+          />
         </TouchableOpacity>
 
         <TextInput style={styles.composerInput} placeholder={isAdmin ? 'Message UniMart Support...' : 'Message seller...'} placeholderTextColor={COLORS.textMuted} value={inputText} onChangeText={setInputText} multiline maxLength={1000}/>
@@ -1164,15 +1248,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: COLORS.textSecondary,
   },
-  headerActionBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: COLORS.primaryLight,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
   // Item Banner in Chat
   itemBanner: {
     flexDirection: 'row',
@@ -1290,6 +1365,12 @@ const styles = StyleSheet.create({
   messageText: {
     fontSize: 14,
     lineHeight: 20,
+  },
+  messageImage: {
+    width: 160,
+    height: 160,
+    borderRadius: 10,
+    backgroundColor: '#E2E8F0',
   },
   messageTextMe: {
     color: '#FFFFFF',

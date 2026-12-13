@@ -2,12 +2,21 @@ import React, { useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Image } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import marketplaceService from '../../../services/marketplaceService';
 
-export default function ProductCard({ item, isFavorite = false, onToggleFavorite }) {
+export default function ProductCard({
+  item,
+  isFavorite = false,
+  onToggleFavorite,
+  showFavorite = true,
+}) {
   const [isUpdatingFavorite, setIsUpdatingFavorite] = useState(false);
   const router = useRouter();
 
   const handlePress = () => {
+    marketplaceService.recordProductView(item.numericId || item.id).catch((error) => {
+      console.warn('Could not record marketplace product view:', error.message);
+    });
     router.push({
       pathname: '/productDetails',
       params: { id: item.id },
@@ -39,23 +48,25 @@ export default function ProductCard({ item, isFavorite = false, onToggleFavorite
              <Text style={styles.conditionText}>{item.condition}</Text>
            </View>
    
-           <TouchableOpacity
-             style={styles.heartIcon}
-             onPress={(event) => {
-               event.stopPropagation?.();
-               handleToggleFavorite();
-             }}
-             disabled={isUpdatingFavorite}
-             activeOpacity={0.7}
-             accessibilityRole="button"
-             accessibilityLabel={isFavorite ? 'Remove from favourites' : 'Add to favourites'}
-           >
-             <Ionicons 
-               name={isFavorite ? "heart" : "heart-outline"} 
-               size={15}
-               color={isFavorite ? "#EF4444" : "#0F172A"} 
-             />
-           </TouchableOpacity>
+           {showFavorite ? (
+             <TouchableOpacity
+               style={styles.heartIcon}
+               onPress={(event) => {
+                 event.stopPropagation?.();
+                 handleToggleFavorite();
+               }}
+               disabled={isUpdatingFavorite}
+               activeOpacity={0.7}
+               accessibilityRole="button"
+               accessibilityLabel={isFavorite ? 'Remove from favourites' : 'Add to favourites'}
+             >
+               <Ionicons 
+                 name={isFavorite ? "heart" : "heart-outline"} 
+                 size={15}
+                 color={isFavorite ? "#EF4444" : "#0F172A"} 
+               />
+             </TouchableOpacity>
+           ) : null}
          </View>
    
          {/* Details */}

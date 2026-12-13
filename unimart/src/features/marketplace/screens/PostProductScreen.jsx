@@ -20,12 +20,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { products } from '../data/mockData';
+import * as ImagePicker from 'expo-image-picker';
 import marketplaceService from '../../../services/marketplaceService';
 
 
 
-// Available categories matching mockData and marketplace
+// Available marketplace product categories
 const CATEGORIES = [
   { name: 'Books', icon: 'book-open-page-variant', iconFamily: 'MaterialCommunityIcons' },
   { name: 'Electronics', icon: 'cellphone', iconFamily: 'MaterialCommunityIcons' },
@@ -54,7 +54,7 @@ const CAMPUS_PRESETS = [
   'Colombo',
 ];
 
-// Suggested specifications by category to automatically provide fields for mockData `details`
+// Suggested specifications by category to help providers describe their products
 const CATEGORY_DEFAULT_SPECS = {
   Books: [
     { label: 'Subject', value: '' },
@@ -97,26 +97,11 @@ const CATEGORY_DEFAULT_SPECS = {
   ],
 };
 
-// Preset sample photos for easy preview / photo adding in student app
-const SAMPLE_PRESET_PHOTOS = [
-  { label: 'Textbook', uri: 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=800&q=80' },
-  { label: 'Notes/Study', uri: 'https://images.unsplash.com/photo-1589998059171-988d887df646?w=800&q=80' },
-  { label: 'iPhone', uri: 'https://images.unsplash.com/photo-1592750475338-74b7b21085ab?w=800&q=80' },
-  { label: 'Gadget Back', uri: 'https://images.unsplash.com/photo-1510557880182-3d4d3cba35a5?w=800&q=80' },
-  { label: 'Study Table', uri: 'https://images.unsplash.com/photo-1518455027359-f3f8164ba6bd?w=800&q=80' },
-  { label: 'Desk & Chair', uri: 'https://images.unsplash.com/photo-1505693314120-0d443867891c?w=800&q=80' },
-  { label: 'Mountain Bike', uri: 'https://images.unsplash.com/photo-1485965120184-e220f721d03e?w=800&q=80' },
-];
-
 export default function PostProductScreen() {
   const router = useRouter();
 
   // --- FORM STATE ---
-  // Default to two demo photos to match the design screenshot
-  const [photos, setPhotos] = useState([
-    'https://images.unsplash.com/photo-1592750475338-74b7b21085ab?w=800&q=80',
-    'https://images.unsplash.com/photo-1518455027359-f3f8164ba6bd?w=800&q=80',
-  ]);
+  const [photos, setPhotos] = useState([]);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('');
   const [description, setDescription] = useState('');
@@ -127,7 +112,7 @@ export default function PostProductScreen() {
   const [providerType, setProviderType] = useState('student'); // 'student' or 'external'
   const [allowNegotiation, setAllowNegotiation] = useState(true);
 
-  // Details section (specifications key-value pairs from mockData)
+  // Details section (product specifications)
   const [details, setDetails] = useState([
     { label: 'Subject', value: '' },
     { label: 'Edition', value: '' },
@@ -140,7 +125,7 @@ export default function PostProductScreen() {
   const [isCategoryModalVisible, setIsCategoryModalVisible] = useState(false);
   const [isConditionModalVisible, setIsConditionModalVisible] = useState(false);
   const [isPhotoModalVisible, setIsPhotoModalVisible] = useState(false);
-  const [customPhotoUrl, setCustomPhotoUrl] = useState('');
+  const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
   const [isPublishSuccessVisible, setIsPublishSuccessVisible] = useState(false);
   const [publishedProductId, setPublishedProductId] = useState(null);
   const [savedDraftAlert, setSavedDraftAlert] = useState(false);
@@ -183,15 +168,57 @@ export default function PostProductScreen() {
     setPhotos(photos.filter((_, i) => i !== index));
   };
 
-  const handleAddPhotoUri = (uri) => {
-    if (!uri) return;
-    if (photos.length >= 5) {
+  const handleChoosePhotos = async (source) => {
+    const remainingSlots = 5 - photos.length;
+    if (remainingSlots <= 0) {
       Alert.alert('Limit Reached', 'You can upload up to 5 photos.');
       return;
     }
-    setPhotos([...photos, uri]);
-    setCustomPhotoUrl('');
-    setIsPhotoModalVisible(false);
+
+    setIsUploadingPhotos(true);
+    try {
+      if (source === 'camera') {
+        const permission = await ImagePicker.requestCameraPermissionsAsync();
+        if (!permission.granted) {
+          Alert.alert('Camera permission required', 'Allow camera access to take a product photo.');
+          return;
+        }
+      } else {
+        const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!permission.granted) {
+          Alert.alert('Gallery permission required', 'Allow photo access to choose product images.');
+          return;
+        }
+      }
+
+      const pickerOptions = {
+        mediaTypes: ['images'],
+        quality: 0.8,
+        preferredAssetRepresentationMode:
+          ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+      };
+      const result =
+        source === 'camera'
+          ? await ImagePicker.launchCameraAsync(pickerOptions)
+          : await ImagePicker.launchImageLibraryAsync({
+              ...pickerOptions,
+              allowsMultipleSelection: true,
+              selectionLimit: remainingSlots,
+            });
+
+      if (result.canceled || !result.assets?.length) return;
+
+      setIsPhotoModalVisible(false);
+      for (const asset of result.assets.slice(0, remainingSlots)) {
+        const imageUrl = await marketplaceService.uploadProductImage(asset);
+        setPhotos((currentPhotos) => [...currentPhotos, imageUrl]);
+      }
+    } catch (error) {
+      console.error('Product photo upload failed:', error.message);
+      Alert.alert('Photo upload failed', error.message || 'Could not upload the selected photo.');
+    } finally {
+      setIsUploadingPhotos(false);
+    }
   };
 
   // --- SAVE DRAFT ---
@@ -233,6 +260,10 @@ export default function PostProductScreen() {
       Alert.alert('Required Field', 'Please specify the item location.');
       return;
     }
+    if (photos.length === 0) {
+      Alert.alert('Required Field', 'Add at least one product photo from your camera or gallery.');
+      return;
+    }
 
     // Filter valid key-value details
     const validDetails = details.filter(
@@ -257,59 +288,14 @@ export default function PostProductScreen() {
         providerType,
       });
 
-      if (created) {
-        products.unshift(created);
-        setPublishedProductId(created.id);
-      } else {
-        const newId = (Date.now()).toString();
-        setPublishedProductId(newId);
+      if (!created?.id) {
+        throw new Error('The server did not confirm that the product was saved.');
       }
+      setPublishedProductId(created.id);
       setIsPublishSuccessVisible(true);
     } catch (apiError) {
-      console.warn('API publish encountered error, fallback to local save:', apiError.message);
-
-      // Local fallback in case user is offline or not logged in
-      const newId = (Date.now()).toString();
-      const newProduct = {
-        id: newId,
-        title: title.trim(),
-        price: `LKR ${numPrice.toLocaleString()}`,
-        numericPrice: numPrice,
-        condition: condition,
-        location: location.trim(),
-        providerType: providerType, // 'student' or 'external'
-        category: category,
-        rating: '5.0',
-        description: description.trim(),
-        images: photos.length > 0
-          ? photos
-          : ['https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=800&q=80'],
-        details: validDetails.length > 0 ? validDetails : [
-          { label: 'Category', value: category },
-          { label: 'Condition', value: condition },
-        ],
-        locationDetails: {
-          address: detailedAddress.trim()
-            ? `${detailedAddress.trim()}, ${location.trim()}`
-            : `${location.trim()}, Campus Area`,
-          mapImage: 'https://images.unsplash.com/photo-1524661135-423995f22d0b?w=800&q=80',
-        },
-        provider: {
-          name: providerType === 'student' ? 'Dilshan Silva (Student)' : 'Campus Mart Vendor',
-          type: providerType === 'student' ? 'Student Provider' : 'External Provider',
-          isVerified: true,
-          rating: '5.0',
-          reviewsCount: 1,
-          memberSince: 'Oct 2026',
-          avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400&q=80',
-        },
-        allowNegotiation: allowNegotiation,
-        createdAt: new Date().toISOString(),
-      };
-
-      products.unshift(newProduct);
-      setPublishedProductId(newId);
-      setIsPublishSuccessVisible(true);
+      console.error('Product publish failed:', apiError.message);
+      Alert.alert('Publish failed', apiError.message || 'Could not save your product listing.');
     } finally {
       setIsSubmitting(false);
     }
@@ -367,6 +353,7 @@ export default function PostProductScreen() {
                 <TouchableOpacity
                   style={styles.removePhotoButton}
                   onPress={() => handleRemovePhoto(index)}
+                  disabled={isUploadingPhotos}
                   activeOpacity={0.8}
                 >
                   <Ionicons name="close" size={14} color="#FFFFFF" />
@@ -374,11 +361,19 @@ export default function PostProductScreen() {
               </View>
             ))}
 
+            {isUploadingPhotos && (
+              <View style={styles.photoUploadStatus}>
+                <ActivityIndicator size="small" color="#2563EB" />
+                <Text style={styles.photoUploadStatusText}>Uploading...</Text>
+              </View>
+            )}
+
             {/* "Add Photo" Card */}
             {photos.length < 5 && (
               <TouchableOpacity
                 style={styles.addPhotoCard}
                 onPress={() => setIsPhotoModalVisible(true)}
+                disabled={isUploadingPhotos}
                 activeOpacity={0.8}
               >
                 <View style={styles.addPhotoIconCircle}>
@@ -575,7 +570,7 @@ export default function PostProductScreen() {
             </View>
           </View>
 
-          {/* --- 9. DETAILS & SPECIFICATIONS (Missing section from mockData.js) --- */}
+          {/* --- 9. DETAILS & SPECIFICATIONS --- */}
           <View style={styles.fieldGroup}>
             <View style={styles.detailsHeaderRow}>
               <View>
@@ -763,7 +758,7 @@ export default function PostProductScreen() {
         <TouchableOpacity
           style={[styles.publishBtn, isSubmitting && { opacity: 0.7 }]}
           onPress={handlePublish}
-          disabled={isSubmitting}
+          disabled={isSubmitting || isUploadingPhotos}
           activeOpacity={0.85}
         >
           {isSubmitting ? (
@@ -899,55 +894,36 @@ export default function PostProductScreen() {
               <View style={[styles.modalSheet, { maxHeight: '80%' }]}>
                 <View style={styles.modalHeaderRow}>
                   <Text style={styles.modalSheetTitle}>Add Product Photo</Text>
-                  <TouchableOpacity onPress={() => setIsPhotoModalVisible(false)}>
+                  <TouchableOpacity
+                    onPress={() => setIsPhotoModalVisible(false)}
+                    disabled={isUploadingPhotos}
+                  >
                     <Ionicons name="close" size={22} color="#0F172A" />
                   </TouchableOpacity>
                 </View>
 
-                {/* Option A: Enter Custom Image URL */}
-                <Text style={styles.photoModalSubhead}>Add via Image Web URL</Text>
-                <View style={styles.inputContainer}>
-                  <Ionicons name="link-outline" size={18} color="#64748B" style={{ marginRight: 6 }} />
-                  <TextInput
-                    style={styles.textInput}
-                    placeholder="https://images.unsplash.com/..."
-                    placeholderTextColor="#94A3B8"
-                    value={customPhotoUrl}
-                    onChangeText={setCustomPhotoUrl}
-                    autoCapitalize="none"
-                  />
-                </View>
+                <Text style={styles.photoModalSubhead}>
+                  Photos upload to Supabase Storage. Choose up to {5 - photos.length} more.
+                </Text>
                 <TouchableOpacity
-                  style={[
-                    styles.primarySmallBtn,
-                    { marginTop: 8, opacity: customPhotoUrl ? 1 : 0.6 },
-                  ]}
-                  onPress={() => handleAddPhotoUri(customPhotoUrl.trim())}
-                  disabled={!customPhotoUrl.trim()}
+                  style={styles.photoSourceButton}
+                  onPress={() => handleChoosePhotos('camera')}
+                  disabled={isUploadingPhotos}
                 >
-                  <Text style={styles.primarySmallBtnText}>Add Image URL</Text>
+                  <Ionicons name="camera-outline" size={22} color="#2563EB" />
+                  <Text style={styles.photoSourceButtonText}>Take a photo</Text>
                 </TouchableOpacity>
-
-                <View style={styles.divider} />
-
-                {/* Option B: Choose from Campus Item Presets */}
-                <Text style={styles.photoModalSubhead}>Or Choose From Sample Photos</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8 }}>
-                  <View style={{ flexDirection: 'row', gap: 10 }}>
-                    {SAMPLE_PRESET_PHOTOS.map((preset, idx) => (
-                      <TouchableOpacity
-                        key={idx}
-                        style={styles.presetPhotoCard}
-                        onPress={() => handleAddPhotoUri(preset.uri)}
-                      >
-                        <Image source={{ uri: preset.uri }} style={styles.presetPhotoImage} />
-                        <Text style={styles.presetPhotoLabel} numberOfLines={1}>
-                          {preset.label}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                </ScrollView>
+                <TouchableOpacity
+                  style={styles.photoSourceButton}
+                  onPress={() => handleChoosePhotos('gallery')}
+                  disabled={isUploadingPhotos}
+                >
+                  <Ionicons name="images-outline" size={22} color="#2563EB" />
+                  <Text style={styles.photoSourceButtonText}>Choose from gallery</Text>
+                </TouchableOpacity>
+                {isUploadingPhotos && (
+                  <ActivityIndicator size="small" color="#2563EB" style={{ marginTop: 12 }} />
+                )}
               </View>
             </TouchableWithoutFeedback>
           </View>
@@ -1080,6 +1056,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 12,
     alignItems: 'center',
+  },
+
+  photoUploadStatus: {
+    height: 86,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: '#EFF6FF',
+  },
+
+  photoUploadStatusText: {
+    color: '#2563EB',
+    fontSize: 12,
+    fontWeight: '600',
   },
 
   photoThumbnailContainer: {
@@ -1584,46 +1576,23 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
 
-  primarySmallBtn: {
-    backgroundColor: '#2563EB',
-    paddingVertical: 10,
-    borderRadius: 8,
+  photoSourceButton: {
+    minHeight: 52,
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  primarySmallBtnText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '600',
-  },
-
-  divider: {
-    height: 1,
-    backgroundColor: '#E2E8F0',
-    marginVertical: 14,
-  },
-
-  presetPhotoCard: {
-    width: 90,
-    borderRadius: 8,
+    gap: 12,
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    overflow: 'hidden',
-    backgroundColor: '#F8FAFC',
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    marginTop: 10,
   },
 
-  presetPhotoImage: {
-    width: '100%',
-    height: 70,
-  },
-
-  presetPhotoLabel: {
-    fontSize: 11,
+  photoSourceButtonText: {
     color: '#0F172A',
-    fontWeight: '500',
-    textAlign: 'center',
-    paddingVertical: 4,
+    fontSize: 14,
+    fontWeight: '600',
   },
 
   // Success Modal

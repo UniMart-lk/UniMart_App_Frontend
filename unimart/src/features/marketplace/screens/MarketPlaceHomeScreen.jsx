@@ -21,7 +21,6 @@ import { Ionicons } from '@expo/vector-icons';
 import BottomNav from '../../../components/BottomNav';
 import ProductCard from '../components/ProductCard';
 import FilterModal from '../components/FilterModal'; // 👈 Import FilterModal
-import { products as fallbackProducts } from '../data/mockData';
 import { useRouter, useFocusEffect } from 'expo-router';
 import marketplaceService from '../../../services/marketplaceService';
 import authService from '../../../services/authService';
@@ -37,7 +36,8 @@ export default function MarketplaceHomeScreen() {
   const [sortOption, setSortOption] = useState('Newest');
   const [isDropdownVisible, setIsDropdownVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [productsList, setProductsList] = useState(fallbackProducts);
+  const [productsList, setProductsList] = useState([]);
+  const [productsError, setProductsError] = useState('');
   const [favoriteProducts, setFavoriteProducts] = useState([]);
   const [loadingFavorites, setLoadingFavorites] = useState(false);
   const [favoritesError, setFavoritesError] = useState('');
@@ -73,12 +73,12 @@ export default function MarketplaceHomeScreen() {
       if (isRefresh) {
         setRefreshing(true);
       }
+      setProductsError('');
       const data = await marketplaceService.getProducts();
-      if (Array.isArray(data) && data.length > 0) {
-        setProductsList(data);
-      }
+      setProductsList(data);
     } catch (err) {
       console.warn('Error fetching live marketplace products:', err.message);
+      setProductsError(err.message || 'Could not load products. Please try again.');
     } finally {
       if (isRefresh) setRefreshing(false);
 
@@ -320,8 +320,13 @@ export default function MarketplaceHomeScreen() {
                   <Text style={styles.emptyText}>
                     {activeCategory === 'Favourites'
                       ? favoritesError || 'No favourite products yet.'
-                      : 'No products found.'}
+                      : productsError || 'No products found.'}
                   </Text>
+                  {activeCategory !== 'Favourites' && productsError ? (
+                    <TouchableOpacity onPress={() => fetchLiveProducts()}>
+                      <Text style={styles.emptyText}>Tap to try again</Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </>
               )}
             </View>

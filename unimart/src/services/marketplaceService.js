@@ -1,5 +1,6 @@
+import { Platform } from 'react-native';
+import { File } from 'expo-file-system';
 import { apiRequest } from './api';
-import { products as fallbackProducts } from '../features/marketplace/data/mockData';
 
 /**
  * Marketplace Service module for UniMart
@@ -12,51 +13,40 @@ const marketplaceService = {
    * @returns {Promise<Array>} List of formatted product objects
    */
   async getProducts(params = {}) {
-    try {
-      const queryParams = new URLSearchParams();
+    const queryParams = new URLSearchParams();
 
-      if (params.category && params.category !== 'All') {
-        queryParams.append('category', params.category);
-      }
-      if (params.search && params.search.trim() !== '') {
-        queryParams.append('search', params.search.trim());
-      }
-      if (params.sort) {
-        queryParams.append('sort', params.sort);
-      }
-      if (params.maxPrice !== undefined && params.maxPrice !== null) {
-        queryParams.append('maxPrice', params.maxPrice);
-      }
-      if (params.conditions && params.conditions.length > 0) {
-        queryParams.append('conditions', Array.isArray(params.conditions) ? params.conditions.join(',') : params.conditions);
-      }
-      if (params.minRating && Number(params.minRating) > 0) {
-        queryParams.append('minRating', params.minRating);
-      }
-      if (params.providerType && params.providerType !== 'All') {
-        queryParams.append('providerType', params.providerType);
-      }
-
-      const queryString = queryParams.toString();
-      const endpoint = queryString ? `/marketplace?${queryString}` : '/marketplace';
-
-      const response = await apiRequest(endpoint, { method: 'GET' });
-      const products = response?.data?.products;
-
-      if (Array.isArray(products) && products.length > 0) {
-        return products;
-      }
-
-      // If backend returned empty list but filters were applied, return empty list
-      if (Array.isArray(products)) {
-        return products;
-      }
-
-      return fallbackProducts;
-    } catch (error) {
-      console.warn('Marketplace feed API call failed, falling back to local data:', error.message);
-      return fallbackProducts;
+    if (params.category && params.category !== 'All') {
+      queryParams.append('category', params.category);
     }
+    if (params.search && params.search.trim() !== '') {
+      queryParams.append('search', params.search.trim());
+    }
+    if (params.sort) {
+      queryParams.append('sort', params.sort);
+    }
+    if (params.maxPrice !== undefined && params.maxPrice !== null) {
+      queryParams.append('maxPrice', params.maxPrice);
+    }
+    if (params.conditions && params.conditions.length > 0) {
+      queryParams.append('conditions', Array.isArray(params.conditions) ? params.conditions.join(',') : params.conditions);
+    }
+    if (params.minRating && Number(params.minRating) > 0) {
+      queryParams.append('minRating', params.minRating);
+    }
+    if (params.providerType && params.providerType !== 'All') {
+      queryParams.append('providerType', params.providerType);
+    }
+
+    const queryString = queryParams.toString();
+    const endpoint = queryString ? `/marketplace?${queryString}` : '/marketplace';
+
+    const response = await apiRequest(endpoint, { method: 'GET' });
+    const products = response?.data?.products;
+
+    if (!Array.isArray(products)) {
+      throw new Error('Invalid marketplace products response from server.');
+    }
+    return products;
   },
 
   /**
@@ -65,21 +55,16 @@ const marketplaceService = {
    * @returns {Promise<Object>}
    */
   async getProductById(id) {
-    try {
-      const numericId = Number(id);
-      if (!isNaN(numericId) && numericId > 0) {
-        const response = await apiRequest(`/marketplace/${numericId}`, { method: 'GET' });
-        if (response?.data) {
-          return response.data;
-        }
-      }
-    } catch (error) {
-      console.warn(`Failed to fetch product ${id} from API, using fallback:`, error.message);
+    const numericId = Number(id);
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+      throw new Error('Product ID must be a valid positive integer.');
     }
 
-    // Fallback to mockData
-    const found = fallbackProducts.find((p) => p.id === String(id) || p.id === id);
-    return found || fallbackProducts[0];
+    const response = await apiRequest(`/marketplace/${numericId}`, { method: 'GET' });
+    if (!response?.data) {
+      throw new Error('Product not found.');
+    }
+    return response.data;
   },
 
   /**
@@ -120,27 +105,62 @@ const marketplaceService = {
     return response?.data;
   },
 
+  async recordProductView(id) {
+    const response = await apiRequest(`/marketplace/${id}/view`, {
+      method: 'POST',
+    });
+
+    if (typeof response?.data?.counted !== 'boolean') {
+      throw new Error('Invalid product view response from server.');
+    }
+    return response.data;
+  },
+
+  async uploadProductImage(asset) {
+    const formData = new FormData();
+    const fileName = asset.fileName || `product-photo-${Date.now()}.jpg`;
+
+    if (Platform.OS === 'web') {
+      let file = asset.file;
+      if (!file) {
+        const imageResponse = await fetch(asset.uri);
+        if (!imageResponse.ok) {
+          throw new Error('Could not read the selected photo.');
+        }
+        file = await imageResponse.blob();
+      }
+      formData.append('image', file, fileName);
+    } else {
+      const imageFile = new File(asset.uri);
+      formData.append('image', {
+        name: fileName,
+        type: asset.mimeType || 'image/jpeg',
+        bytes: () => imageFile.bytes(),
+      });
+    }
+
+    const response = await apiRequest('/marketplace/images', {
+      method: 'POST',
+      body: formData,
+      timeoutMs: 60000,
+    });
+
+    if (!response?.data?.imageUrl) {
+      throw new Error('Invalid image upload response from server.');
+    }
+    return response.data.imageUrl;
+  },
+
   /**
    * Fetch user's own product listings
    * @returns {Promise<Array>}
    */
   async getMyListings() {
-    try {
-      const response = await apiRequest('/marketplace/my-listings', { method: 'GET' });
-      if (Array.isArray(response?.data)) {
-        return response.data;
-      }
-    } catch (error) {
-      console.warn('Failed to fetch my listings from API, using local fallback:', error.message);
+    const response = await apiRequest('/marketplace/my-listings', { method: 'GET' });
+    if (!Array.isArray(response?.data)) {
+      throw new Error('Invalid listings response from server.');
     }
-
-    // Fallback: Return mock products tagged with status
-    return fallbackProducts.map((item, idx) => ({
-      ...item,
-      viewsCount: 24 + idx * 17,
-      status: idx === 3 ? 'sold' : 'active',
-      inquiriesCount: 2 + idx,
-    }));
+    return response.data;
   },
 
   /**
