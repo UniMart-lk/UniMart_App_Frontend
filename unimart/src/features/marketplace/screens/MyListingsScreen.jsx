@@ -7,9 +7,9 @@ import {
   FlatList,
   Image,
   Alert,
-
+  Modal,
+  ActivityIndicator,
   RefreshControl,
-
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -25,6 +25,10 @@ export default function MyListingsScreen() {
 
   const [activeTab, setActiveTab] = useState('active'); // 'active' | 'drafts' | 'sold'
   const [refreshing, setRefreshing] = useState(false);
+  const [soldModalProductId, setSoldModalProductId] = useState(null);
+  const [buyerCandidates, setBuyerCandidates] = useState([]);
+  const [loadingBuyers, setLoadingBuyers] = useState(false);
+  const [markingSold, setMarkingSold] = useState(false);
 
   const [myProducts, setMyProducts] = useState(() => {
     return fallbackProducts.map((item, idx) => ({
@@ -66,30 +70,39 @@ export default function MyListingsScreen() {
     return false;
   });
 
-  const handleMarkAsSold = (id) => {
-    Alert.alert(
-      'Mark as Sold',
-      'Are you sure you want to mark this item as sold? It will no longer appear in the active marketplace.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Mark as Sold',
-          onPress: async () => {
-            // Optimistic update
-            setMyProducts((prev) =>
-              prev.map((item) =>
-                item.id === id ? { ...item, status: 'sold' } : item
-              )
-            );
-            try {
-              await marketplaceService.updateProductStatus(id, 'sold');
-            } catch (err) {
-              console.warn('Backend mark as sold update failed:', err.message);
-            }
-          },
-        },
-      ]
+  const handleMarkAsSold = async (id) => {
+    setSoldModalProductId(id);
+    setLoadingBuyers(true);
+    try {
+      const candidates = await marketplaceService.getBuyerCandidates(id);
+      setBuyerCandidates(candidates);
+    } catch {
+      setBuyerCandidates([]);
+    } finally {
+      setLoadingBuyers(false);
+    }
+  };
+
+  const confirmMarkAsSold = async (buyerId = null) => {
+    const id = soldModalProductId;
+    if (!id) return;
+
+    setMarkingSold(true);
+    // Optimistic update
+    setMyProducts((prev) =>
+      prev.map((item) =>
+        item.id === id ? { ...item, status: 'sold', buyerId } : item
+      )
     );
+    try {
+      await marketplaceService.updateProductStatus(id, 'sold', buyerId);
+    } catch (err) {
+      console.warn('Backend mark as sold update failed:', err.message);
+    } finally {
+      setMarkingSold(false);
+      setSoldModalProductId(null);
+      setBuyerCandidates([]);
+    }
   };
 
   const handleDeleteListing = (id, title) => {
@@ -364,6 +377,74 @@ export default function MyListingsScreen() {
       >
         <Ionicons name="add" size={28} color="#FFFFFF" />
       </TouchableOpacity>
+
+      {/* Select Buyer Modal when marking item as Sold */}
+      <Modal
+        visible={soldModalProductId !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !markingSold && setSoldModalProductId(null)}
+      >
+        <View style={styles.buyerModalOverlay}>
+          <View style={styles.buyerModalCard}>
+            <View style={styles.buyerModalHeader}>
+              <Text style={styles.buyerModalTitle}>Who bought this item?</Text>
+              <TouchableOpacity
+                onPress={() => !markingSold && setSoldModalProductId(null)}
+                hitSlop={10}
+              >
+                <Ionicons name="close" size={22} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.buyerModalSub}>
+              Selecting the buyer lets them leave a service review for you after this purchase.
+            </Text>
+
+            {loadingBuyers ? (
+              <ActivityIndicator size="small" color="#2563EB" style={{ marginVertical: 20 }} />
+            ) : (
+              <FlatList
+                data={buyerCandidates}
+                keyExtractor={(item) => String(item.id)}
+                style={{ maxHeight: 240 }}
+                ListEmptyComponent={
+                  <Text style={styles.noBuyersText}>No recent buyers found.</Text>
+                }
+                renderItem={({ item }) => (
+                  <TouchableOpacity
+                    style={styles.buyerRow}
+                    onPress={() => confirmMarkAsSold(item.id)}
+                    disabled={markingSold}
+                  >
+                    <View style={styles.buyerAvatar}>
+                      <Text style={styles.buyerAvatarText}>
+                        {item.name ? item.name.charAt(0).toUpperCase() : 'B'}
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.buyerName}>{item.name}</Text>
+                      <Text style={styles.buyerEmail} numberOfLines={1}>
+                        {item.fromChat ? 'Chatted about this item' : item.email}
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+                  </TouchableOpacity>
+                )}
+              />
+            )}
+
+            <TouchableOpacity
+              style={styles.skipBuyerBtn}
+              onPress={() => confirmMarkAsSold(null)}
+              disabled={markingSold}
+            >
+              <Text style={styles.skipBuyerText}>
+                {markingSold ? 'Updating...' : 'Mark Sold Without Selecting Buyer'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -798,5 +879,82 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.3,
     shadowRadius: 5,
     elevation: 6,
+  },
+
+  buyerModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  buyerModalCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 18,
+  },
+  buyerModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  buyerModalTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  buyerModalSub: {
+    fontSize: 13,
+    color: '#64748B',
+    marginBottom: 14,
+    lineHeight: 18,
+  },
+  noBuyersText: {
+    textAlign: 'center',
+    color: '#94A3B8',
+    paddingVertical: 16,
+    fontSize: 13,
+  },
+  buyerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+    gap: 10,
+  },
+  buyerAvatar: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  buyerAvatarText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#2563EB',
+  },
+  buyerName: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  buyerEmail: {
+    fontSize: 12,
+    color: '#64748B',
+  },
+  skipBuyerBtn: {
+    marginTop: 14,
+    paddingVertical: 11,
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+  },
+  skipBuyerText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#334155',
   },
 });

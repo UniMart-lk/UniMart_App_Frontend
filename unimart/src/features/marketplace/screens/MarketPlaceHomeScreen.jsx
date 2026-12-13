@@ -143,9 +143,6 @@ export default function MarketplaceHomeScreen() {
 
       {/* 1. HEADER */}
       <View style={styles.header}>
-        <TouchableOpacity style={styles.backButton} activeOpacity={0.7}>
-          <Ionicons name="arrow-back" size={24} color="#0F172A" />
-        </TouchableOpacity>
 
         <Text style={styles.headerTitle}>Marketplace</Text>
 
