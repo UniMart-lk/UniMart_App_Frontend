@@ -73,6 +73,19 @@ export function getLoadedRental(id) {
 }
 
 /**
+ * Fetch rental listings owned by the authenticated provider
+ * GET /api/rentals/my-listings
+ * @returns {Promise<Array>}
+ */
+export async function getMyRentalListings() {
+  const response = await apiRequest('/rentals/my-listings', { method: 'GET' });
+  if (!Array.isArray(response?.data)) {
+    throw new Error('Invalid rental listings response from server.');
+  }
+  return response.data;
+}
+
+/**
  * Fetch one page of active rental listings for the feed
  * GET /api/rentals?limit=20&cursor=123
  * @param {object} [options]
