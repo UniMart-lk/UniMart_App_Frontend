@@ -154,4 +154,118 @@ export default function ProviderReviewsScreen() {
   );
 }
 
-const styles = {};
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  backButton: {
+    width: 40,
+    height: 40,
+    justifyContent: 'center',
+  },
+  headerTitle: {
+    flex: 1,
+    color: '#0F172A',
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  content: {
+    padding: 16,
+    paddingBottom: 32,
+  },
+  loader: {
+    marginTop: 80,
+  },
+  errorState: {
+    alignItems: 'center',
+    marginTop: 60,
+    paddingHorizontal: 24,
+  },
+  errorText: {
+    color: '#475569',
+    fontSize: 15,
+    textAlign: 'center',
+  },
+  inlineError: {
+    color: '#B91C1C',
+    fontSize: 13,
+    marginBottom: 12,
+  },
+  retryButton: {
+    marginTop: 14,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    backgroundColor: '#2563EB',
+    borderRadius: 8,
+  },
+  retryText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  summaryCard: {
+    flexDirection: 'row',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#DCE5F0',
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 24,
+  },
+  summaryScore: {
+    width: '43%',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingRight: 12,
+    borderRightWidth: 1,
+    borderRightColor: '#E2E8F0',
+  },
+  average: {
+    color: '#0F172A',
+    fontSize: 40,
+    fontWeight: '800',
+  },
+  largeStars: {
+    flexDirection: 'row',
+  },
+  basedOn: {
+    color: '#64748B',
+    fontSize: 12,
+    marginTop: 6,
+    textAlign: 'center',
+  },
+  ratingBreakdown: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingLeft: 12,
+    gap: 5,
+  },
+  breakdownRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  breakdownLabel: {
+    width: 10,
+    color: '#475569',
+    fontSize: 12,
+  },
+  barTrack: {
+    flex: 1,
+    height: 7,
+    overflow: 'hidden',
+    backgroundColor: '#F1F5F9',
+    borderRadius: 4,
+  },
+  barFill: {
+    height: '100%',
+});
