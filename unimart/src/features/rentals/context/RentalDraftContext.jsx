@@ -14,6 +14,8 @@ export const EMPTY_RENTAL_DRAFT = {
   categoryId: null,
   vehicleType: '',
   makeModel: '',
+  // Backend EquipmentType value, used when the chosen category lists equipment
+  equipmentType: '',
   specifications: '',
   // { latitude, longitude, pickupLocationName } confirmed on the pickup location screen, or null
   pickupLocation: null,

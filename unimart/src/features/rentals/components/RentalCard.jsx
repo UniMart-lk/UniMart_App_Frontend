@@ -93,50 +93,71 @@ export function formatRentalPrice(price, period) {
   return parts.period ? `${parts.amount} / ${parts.period}` : parts.amount;
 }
 
-// Available and total physical assets from the rental's own asset records (counted by rentalAssets),
-// or null when there is no usable asset data, so a card never shows made-up availability
+// Availability from the rental's own asset records (counted by rentalAssets), in the same shape as
+// describeSearchAvailability; null when there is no usable asset data, so a card never shows made-up availability
 function getAssetAvailability(assets) {
   if (!Array.isArray(assets)) {
     return null;
   }
 
   const total = getTotalAssetCount(assets);
-  return total > 0 ? { available: getAvailableAssetCount(assets), total } : null;
+  if (total === 0) {
+    return null;
+  }
+  const available = getAvailableAssetCount(assets);
+  return available > 0
+    ? { label: 'Available', detail: `${available} of ${total} units`, a11y: `Available, ${available} of ${total} units`, tone: 'good' }
+    : { label: 'Unavailable', detail: null, a11y: 'Unavailable, no units available', tone: 'none' };
 }
+
+const STAR_COUNT = 5;
+
+/**
+ * Icons for a 5-star rating row, rounded to the nearest half star
+ * @param {number} rating - 0 to 5
+ * @returns {string[]} Ionicons names: 'star', 'star-half' or 'star-outline'
+ */
+export function getStarIcons(rating) {
+  const value = Number.isFinite(rating) ? Math.min(Math.max(Math.round(rating * 2) / 2, 0), STAR_COUNT) : 0;
+  return Array.from({ length: STAR_COUNT }, (_, index) => {
+    const position = index + 1;
+    if (position <= value) return 'star';
+    return position - 0.5 === value ? 'star-half' : 'star-outline';
+  });
+}
+
+// Badge for the provider's type (Prisma ProviderType); null for unknown types, which show no badge
+const PROVIDER_BADGES = {
+  STUDENT_PROVIDER: { icon: 'school', label: 'Student provider', style: 'studentBadge' },
+  EXTERNAL_PROVIDER: { icon: 'earth', label: 'External provider', style: 'externalBadge' },
+};
 
 function RentalCard({ item, onPress }) {
   const title = (typeof item?.title === 'string' ? item.title.trim() : '') || 'Untitled rental';
   const price = formatRentalPrice(item?.rentalPrice, item?.rentalPeriod);
   const priceParts = getRentalPriceParts(item?.rentalPrice, item?.rentalPeriod);
 
-  // vehicle is null for equipment rentals, so every read is optional
-  const vehicleType = formatVehicleType(item?.vehicle?.vehicleType);
   // Search results also carry equipment details, whose pickup location is kept there
   const rawLocation = item?.vehicle?.pickupLocationName ?? item?.equipment?.pickupLocationName;
   const pickupLocation = typeof rawLocation === 'string' ? rawLocation.trim() : '';
 
   // Search results describe availability with what the backend checked (requested dates or current status);
   // other rentals use their asset records. Hidden when there is nothing reliable to show.
-  const searchAvailability = item?.search ? describeSearchAvailability(item.search) : null;
-  const assetAvailability = item?.search ? null : getAssetAvailability(item?.assets);
-  const availabilityText = searchAvailability
-    ? searchAvailability.text
-    : assetAvailability
-      ? assetAvailability.available === 0
-        ? 'None available'
-        : `${assetAvailability.available} of ${assetAvailability.total} available`
-      : null;
-  const noneAvailable = searchAvailability ? searchAvailability.tone === 'none' : assetAvailability?.available === 0;
+  // Shown as the status ("Available", "Booked", "Unavailable") followed by the unit count, e.g. "Available · 2 of 3 units"
+  const availability = item?.search ? describeSearchAvailability(item.search) : getAssetAvailability(item?.assets);
+  const noneAvailable = availability?.tone === 'none';
 
   // Provider rating (search results include the public provider summary); "New" until the first review
   const reviews = Number.isInteger(item?.provider?.totalReviews) ? item.provider.totalReviews : null;
   const rating = Number(item?.provider?.overallRating);
   const ratingText =
     reviews === null ? null : reviews > 0 && Number.isFinite(rating) ? `${rating.toFixed(1)} (${reviews})` : 'New';
+  const providerBadge = PROVIDER_BADGES[item?.provider?.providerType] ?? null;
   // Distance from the renter, only when the search had a location
   const distanceKm = item?.search?.distanceKm;
   const distanceText = Number.isFinite(distanceKm) ? `${distanceKm < 10 ? distanceKm.toFixed(1) : Math.round(distanceKm)} km away` : null;
-  const locationText = [distanceText, pickupLocation].filter(Boolean).join(' · ');
+  // As in the design: the distance when the renter's location is known, otherwise the pickup place name
+  const locationText = distanceText ?? pickupLocation;
 
   const imageUrl = getValidImageUrl(item?.primaryImageUrl);
   // Unique per rental so a recycled card never flashes the previous rental's image
@@ -175,7 +196,6 @@ function RentalCard({ item, onPress }) {
         <Text style={styles.title} numberOfLines={2}>
           {title}
         </Text>
-        {vehicleType ? <Text style={styles.category}>{vehicleType}</Text> : null}
 
         {priceParts ? (
           <View style={styles.pricePill}>
@@ -188,11 +208,12 @@ function RentalCard({ item, onPress }) {
         )}
 
         {/* Hidden until the backend returns asset records, so availability is never made up */}
-        {availabilityText ? (
-          <View style={styles.infoRow}>
+        {availability ? (
+          <View style={styles.infoRow} accessible accessibilityLabel={availability.a11y}>
             <View style={[styles.statusDot, noneAvailable && styles.statusDotNone]} />
-            <Text style={[styles.availabilityText, noneAvailable && styles.availabilityTextNone]}>
-              {availabilityText}
+            <Text style={styles.availabilityText}>
+              {availability.label}
+              {availability.detail ? <Text style={styles.availabilityDetail}>{` · ${availability.detail}`}</Text> : null}
             </Text>
           </View>
         ) : null}
@@ -206,10 +227,28 @@ function RentalCard({ item, onPress }) {
           </View>
         ) : null}
 
-        {ratingText ? (
-          <View style={styles.infoRow} accessibilityLabel={reviews > 0 ? `Rated ${rating.toFixed(1)} from ${reviews} reviews` : 'No reviews yet'}>
-            <Ionicons name="star" size={14} color={reviews > 0 ? '#F59E0B' : '#CBD5E1'} style={styles.infoIcon} />
-            <Text style={styles.ratingText}>{ratingText}</Text>
+        {ratingText || providerBadge ? (
+          <View style={styles.bottomRow}>
+            {ratingText ? (
+              <View
+                style={styles.ratingRow}
+                accessible
+                accessibilityLabel={reviews > 0 ? `Rated ${rating.toFixed(1)} out of 5 from ${reviews} reviews` : 'No reviews yet'}
+              >
+                {getStarIcons(reviews > 0 ? rating : 0).map((icon, index) => (
+                  <Ionicons key={index} name={icon} size={14} color={reviews > 0 ? '#F59E0B' : '#CBD5E1'} />
+                ))}
+                <Text style={styles.ratingText}>{ratingText}</Text>
+              </View>
+            ) : (
+              <View />
+            )}
+            {providerBadge ? (
+              <View style={[styles.providerBadge, styles[providerBadge.style]]} accessible accessibilityLabel={providerBadge.label}>
+                <Ionicons name={providerBadge.icon} size={14} color="#FFFFFF" />
+                <Ionicons name="storefront" size={14} color="#FFFFFF" style={styles.providerBadgeIcon} />
+              </View>
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -226,7 +265,9 @@ function RentalCard({ item, onPress }) {
       style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
       onPress={() => onPress(item)}
       accessibilityRole="button"
-      accessibilityLabel={`${title}, ${price ?? 'Price not available'}${availabilityText ? `, ${availabilityText}` : ''}`}
+      accessibilityLabel={[title, price ?? 'Price not available', availability?.a11y, distanceText, providerBadge?.label]
+        .filter(Boolean)
+        .join(', ')}
     >
       {cardContent}
     </Pressable>
@@ -283,11 +324,6 @@ const styles = StyleSheet.create({
     color: '#0F172A',
     lineHeight: 22,
   },
-  category: {
-    marginTop: 2,
-    fontSize: 12,
-    color: '#64748B',
-  },
   // Green price tag from the design
   pricePill: {
     alignSelf: 'flex-start',
@@ -316,7 +352,7 @@ const styles = StyleSheet.create({
   infoIcon: {
     marginRight: 4,
   },
-  // Same green as "Available" in RentalAssetSummary; grey when nothing is available
+  // Same green as "Available" in RentalAssetSummary; red when booked or unavailable (as in the design)
   statusDot: {
     width: 8,
     height: 8,
@@ -325,20 +361,53 @@ const styles = StyleSheet.create({
     backgroundColor: '#16A34A',
   },
   statusDotNone: {
-    backgroundColor: '#94A3B8',
+    backgroundColor: '#DC2626',
   },
   availabilityText: {
+    flexShrink: 1,
     fontSize: 13,
     fontWeight: '500',
     color: '#334155',
   },
-  availabilityTextNone: {
+  availabilityDetail: {
+    fontWeight: '400',
     color: '#64748B',
   },
+  // Stars and rating on the left, provider badge on the right
+  bottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 8,
+  },
+  ratingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 1,
+  },
   ratingText: {
+    marginLeft: 4,
     fontSize: 13,
     fontWeight: '600',
     color: '#334155',
+  },
+  providerBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginLeft: 8,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+  },
+  providerBadgeIcon: {
+    marginLeft: 4,
+  },
+  // Purple for student providers, teal for external providers (design colours)
+  studentBadge: {
+    backgroundColor: '#7C3AED',
+  },
+  externalBadge: {
+    backgroundColor: '#0E7490',
   },
   pickupLocation: {
     flex: 1,

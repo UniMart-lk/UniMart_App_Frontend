@@ -32,6 +32,22 @@ import {
 // Backend VehicleType enum values
 const VEHICLE_TYPES = ['MOTORCYCLE', 'CAR', 'THREE_WHEELER', 'BICYCLE'];
 
+// Backend EquipmentType enum values
+const EQUIPMENT_TYPES = ['CAMPING', 'SPORTS', 'EVENT', 'ACADEMIC', 'OTHER'];
+
+// The listing kind each seeded rental category holds (categories have no item type of their own).
+// The backend checks the same pairs, so a vehicle can never be listed under the equipment category.
+const ITEM_TYPE_BY_CATEGORY_SLUG = { vehicles: 'VEHICLE', equipment: 'EQUIPMENT' };
+
+/**
+ * Item type a category's listings use
+ * @param {{ slug?: string }|undefined} category
+ * @returns {'VEHICLE'|'EQUIPMENT'|null} null when the category is not tied to one item type
+ */
+function itemTypeForCategory(category) {
+  return ITEM_TYPE_BY_CATEGORY_SLUG[category?.slug] ?? null;
+}
+
 // Backend RentalPeriod enum values
 const RENTAL_PERIODS = [
   { value: 'HOURLY', label: 'Per hour' },
@@ -46,6 +62,8 @@ const CONDITIONS = ['Excellent', 'Good', 'Fair'];
 const TITLE_MAX_LENGTH = 200;
 const MAKE_MODEL_MAX_LENGTH = 150;
 const DESCRIPTION_MAX_LENGTH = 1000;
+// Same limit as the backend's pickup_location_name VarChar(255) column
+const PICKUP_NAME_MAX_LENGTH = 255;
 const PRICE_PATTERN = /^\d{0,8}(\.\d{0,2})?$/;
 
 // Chip row for picking one value from a fixed list
@@ -72,6 +90,7 @@ function OptionChips({ options, selected, onSelect, accessibilityLabel }) {
 }
 
 const VEHICLE_TYPE_OPTIONS = VEHICLE_TYPES.map((value) => ({ value, label: formatVehicleType(value) }));
+const EQUIPMENT_TYPE_OPTIONS = EQUIPMENT_TYPES.map((value) => ({ value, label: formatVehicleType(value) }));
 const CONDITION_OPTIONS = CONDITIONS.map((value) => ({ value, label: value }));
 
 // Category chosen for a new listing when the provider has not picked one (the seeded rental category for vehicles)
@@ -93,6 +112,7 @@ function draftFromRental(rental) {
     categoryId: Number.isInteger(rental.category?.id) ? rental.category.id : null,
     vehicleType: asText(rental.vehicle?.vehicleType),
     makeModel: asText(rental.vehicle?.makeModel),
+    equipmentType: asText(rental.equipment?.equipmentType),
     specifications: asText(details?.specifications),
     pickupLocation: null,
     assets: [],
@@ -100,7 +120,7 @@ function draftFromRental(rental) {
 }
 
 /**
- * Form for a provider to list a rental vehicle, or (mode "edit") to change an existing listing's information
+ * Form for a provider to list a rental vehicle or piece of equipment (the kind follows the chosen category), or (mode "edit") to change an existing listing's information
  * Values live in RentalDraftContext, so they are kept while the pickup location screen is open.
  * Create: POST /api/rentals with the listing, its pickup location and its physical assets.
  * Edit: PATCH /api/rentals/:id with only the changed listing fields; the pickup location and assets have their own
@@ -167,9 +187,11 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
       }
       setCategories(list);
       setCategoriesError(null);
-      // A new listing starts in the vehicles category when it exists (this form lists vehicles)
+      // A new listing starts in the vehicles category when it exists, or in the only category this form can list
       if (!isEdit && draftRef.current.categoryId === null) {
-        const preferred = list.find((category) => category.slug === DEFAULT_CATEGORY_SLUG) ?? (list.length === 1 ? list[0] : null);
+        const listable = list.filter((category) => itemTypeForCategory(category) !== null);
+        const preferred =
+          listable.find((category) => category.slug === DEFAULT_CATEGORY_SLUG) ?? (listable.length === 1 ? listable[0] : null);
         if (preferred) {
           updateDraft({ categoryId: preferred.id });
         }
@@ -236,23 +258,38 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
     };
   }, [applyCategories, applyListing, isEdit, rentalId, requestCategories, requestListing]);
 
-  // Vehicle fields apply to new listings (this form lists vehicles) and to existing VEHICLE listings
-  const itemType = isEdit ? editRental?.itemType : 'VEHICLE';
+  // A new listing's kind follows its category (vehicles or equipment); an existing listing keeps its own,
+  // because the backend does not let the item type change
+  const selectedCategory = categories.find((category) => category.id === draft.categoryId);
+  const itemType = isEdit ? editRental?.itemType : itemTypeForCategory(selectedCategory);
   const showVehicleFields = itemType === 'VEHICLE';
-  const showSpecifications = itemType === 'VEHICLE' || itemType === 'EQUIPMENT';
+  const showEquipmentFields = itemType === 'EQUIPMENT';
+  const showSpecifications = showVehicleFields || showEquipmentFields;
+  const itemNoun = showEquipmentFields ? 'equipment' : 'vehicle';
 
   // Only a valid confirmed location counts as selected
   const pickupCoordinate = toPickerCoordinate(draft.pickupLocation?.latitude, draft.pickupLocation?.longitude);
   const pickupName =
     typeof draft.pickupLocation?.pickupLocationName === 'string' ? draft.pickupLocation.pickupLocationName.trim() : '';
-  const hasPickupLocation = pickupCoordinate !== null && pickupName !== '';
+  // A vehicle's pickup point is chosen on the map; equipment keeps only a place name (the backend stores no
+  // coordinates for equipment), so it is typed in and needs no map
+  const hasPickupLocation = pickupName !== '' && (showEquipmentFields || pickupCoordinate !== null);
 
   // An existing listing may use a condition outside the usual three; keep it selectable
   const conditionOptions =
     draft.condition && !CONDITIONS.includes(draft.condition)
       ? [...CONDITION_OPTIONS, { value: draft.condition, label: draft.condition }]
       : CONDITION_OPTIONS;
-  const categoryOptions = categories.map((category) => ({ value: category.id, label: category.name }));
+  // Only categories that fit the listing: a new listing needs one with a known kind, and an existing listing
+  // may only move to a category of its own kind (or one not tied to a kind). Its current category always stays
+  // visible, even if an older listing was saved under a mismatched one.
+  const categoryOptions = categories
+    .filter((category) => {
+      const categoryItemType = itemTypeForCategory(category);
+      if (!isEdit) return categoryItemType !== null;
+      return categoryItemType === null || categoryItemType === itemType || category.id === editRental?.category?.id;
+    })
+    .map((category) => ({ value: category.id, label: category.name }));
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -273,6 +310,11 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
     router.push('/rentalPickupLocation');
   };
 
+  // Equipment pickup name, typed in directly; any coordinate already in the draft is kept (it is not sent)
+  const handlePickupNameChange = (pickupLocationName) => {
+    updateDraft({ pickupLocation: { ...draft.pickupLocation, pickupLocationName } });
+  };
+
   // First problem with the form, or null; shown in an alert before anything is sent
   const findFormProblem = () => {
     if (!draft.title.trim()) return ['Required Field', 'Please enter a Listing Title.'];
@@ -281,13 +323,21 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
     }
     if (showVehicleFields && !draft.vehicleType) return ['Required Field', 'Please select a Vehicle Type.'];
     if (showVehicleFields && !draft.makeModel.trim()) return ['Required Field', 'Please enter the Make & Model.'];
+    if (showEquipmentFields && !draft.equipmentType) return ['Required Field', 'Please select an Equipment Type.'];
+    // A new listing must be in a category this form can list (guards against a category without a known kind)
+    if (!isEdit && !itemType) return ['Required Field', 'Please select a Category.'];
     if (!draft.description.trim()) return ['Required Field', 'Please provide a Description.'];
-    if (!draft.condition) return ['Required Field', 'Please select the Condition of your vehicle.'];
+    if (!draft.condition) return ['Required Field', `Please select the Condition of your ${itemNoun}.`];
     const price = Number(draft.rentalPrice);
     if (draft.rentalPrice === '' || !Number.isFinite(price) || price <= 0) {
       return ['Invalid Price', 'Please enter a valid rental price in LKR.'];
     }
-    if (!isEdit && !hasPickupLocation) return ['Required Field', 'Please select the Pickup Location on the map.'];
+    if (!isEdit && !hasPickupLocation) {
+      return [
+        'Required Field',
+        showEquipmentFields ? 'Please enter the Pickup Location name.' : 'Please select the Pickup Location on the map.',
+      ];
+    }
     return null;
   };
 
@@ -322,6 +372,9 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
     if (showVehicleFields) {
       if (draft.vehicleType !== original.vehicleType) details.vehicleType = draft.vehicleType;
       if (draft.makeModel.trim() !== original.makeModel.trim()) details.makeModel = draft.makeModel.trim();
+    }
+    if (showEquipmentFields && draft.equipmentType !== original.equipmentType) {
+      details.equipmentType = draft.equipmentType;
     }
     if (showSpecifications && draft.specifications.trim() !== original.specifications.trim()) {
       details.specifications = draft.specifications.trim() || null;
@@ -366,17 +419,26 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
       return;
     }
 
+    const specifications = draft.specifications.trim() || null;
+    // Only the details of the listing's own kind are sent; the backend rejects the other kind.
+    // Equipment details keep the pickup name only (the backend stores no coordinates for equipment).
+    const details =
+      itemType === 'EQUIPMENT'
+        ? { equipment: { equipmentType: draft.equipmentType, specifications, pickupLocationName: pickupName } }
+        : {
+            vehicle: {
+              vehicleType: draft.vehicleType,
+              makeModel: draft.makeModel.trim(),
+              specifications,
+              pickupLocationName: pickupName,
+              latitude: pickupCoordinate.latitude,
+              longitude: pickupCoordinate.longitude,
+            },
+          };
     const listing = {
       ...buildListingFields(),
-      itemType: 'VEHICLE',
-      vehicle: {
-        vehicleType: draft.vehicleType,
-        makeModel: draft.makeModel.trim(),
-        specifications: draft.specifications.trim() || null,
-        pickupLocationName: pickupName,
-        latitude: pickupCoordinate.latitude,
-        longitude: pickupCoordinate.longitude,
-      },
+      itemType,
+      ...details,
       // Backend RentalAsset fields; trimmed for submission only (the inputs keep what was typed).
       // No status (the backend makes new assets AVAILABLE) and no temporary key.
       assets: toAssetRequestList(draft.assets),
@@ -419,7 +481,7 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
     );
   };
 
-  const headerTitle = isEdit ? 'Edit Listing' : 'List a Vehicle';
+  const headerTitle = isEdit ? 'Edit Listing' : showEquipmentFields ? 'List Equipment' : 'List a Vehicle';
   const header = (
     <View style={styles.header}>
       <TouchableOpacity
@@ -492,7 +554,7 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
             <View style={styles.inputContainer}>
               <TextInput
                 style={styles.textInput}
-                placeholder="e.g., Honda Dio scooter for daily rent"
+                placeholder={showEquipmentFields ? 'e.g., 4-person camping tent' : 'e.g., Honda Dio scooter for daily rent'}
                 placeholderTextColor="#94A3B8"
                 value={draft.title}
                 onChangeText={(title) => updateDraft({ title })}
@@ -549,6 +611,20 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
             </View>
           ) : null}
 
+          {showEquipmentFields ? (
+            <View style={styles.fieldGroup}>
+              <Text style={styles.inputLabel}>
+                Equipment Type <Text style={styles.requiredStar}>*</Text>
+              </Text>
+              <OptionChips
+                options={EQUIPMENT_TYPE_OPTIONS}
+                selected={draft.equipmentType}
+                onSelect={(equipmentType) => updateDraft({ equipmentType })}
+                accessibilityLabel="Equipment type"
+              />
+            </View>
+          ) : null}
+
           {showVehicleFields ? (
             <View style={styles.fieldGroup}>
               <Text style={styles.inputLabel}>
@@ -574,7 +650,11 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
             <View style={[styles.inputContainer, styles.textAreaContainer]}>
               <TextInput
                 style={styles.textArea}
-                placeholder="Describe the vehicle... (rules, what's included, e.g. helmet)"
+                placeholder={
+                  showEquipmentFields
+                    ? "Describe the equipment... (rules, what's included, e.g. pegs and carry bag)"
+                    : "Describe the vehicle... (rules, what's included, e.g. helmet)"
+                }
                 placeholderTextColor="#94A3B8"
                 value={draft.description}
                 onChangeText={(description) => updateDraft({ description })}
@@ -636,7 +716,23 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
                 Pickup Location <Text style={styles.requiredStar}>*</Text>
               </Text>
 
-              {hasPickupLocation ? (
+              {showEquipmentFields ? (
+                <>
+                  <View style={styles.inputContainer}>
+                    <TextInput
+                      style={styles.textInput}
+                      placeholder="e.g., Hostel B gate"
+                      placeholderTextColor="#94A3B8"
+                      value={draft.pickupLocation?.pickupLocationName ?? ''}
+                      onChangeText={handlePickupNameChange}
+                      maxLength={PICKUP_NAME_MAX_LENGTH}
+                      autoCapitalize="words"
+                      accessibilityLabel="Pickup location name"
+                    />
+                  </View>
+                  <Text style={styles.fieldHint}>Where renters collect the equipment.</Text>
+                </>
+              ) : hasPickupLocation ? (
                 <View style={styles.locationCard}>
                   <View style={styles.locationIconWrap}>
                     <Ionicons name="location-sharp" size={20} color="#2563EB" />
@@ -680,7 +776,7 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
               <View style={[styles.inputContainer, styles.textAreaContainer]}>
                 <TextInput
                   style={styles.textArea}
-                  placeholder="e.g., 110cc, automatic, fuel not included"
+                  placeholder={showEquipmentFields ? 'e.g., sleeps 4, waterproof, 3.2 kg' : 'e.g., 110cc, automatic, fuel not included'}
                   placeholderTextColor="#94A3B8"
                   value={draft.specifications}
                   onChangeText={(specifications) => updateDraft({ specifications })}
@@ -804,6 +900,11 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#94A3B8',
     textAlign: 'right',
+    marginTop: 4,
+  },
+  fieldHint: {
+    fontSize: 12,
+    color: '#64748B',
     marginTop: 4,
   },
   chipRow: {
