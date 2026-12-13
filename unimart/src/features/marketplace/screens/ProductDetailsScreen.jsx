@@ -8,41 +8,136 @@ import {
   ScrollView, 
   FlatList, 
   Dimensions,
-  Alert 
+  Alert,
+  Share,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Linking from 'expo-linking';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
-import { products as fallbackProducts } from '../data/mockData'; 
 import marketplaceService from '../../../services/marketplaceService';
 import WriteReviewModal from '../components/WriteReviewModal';
+import { useChat } from '../../chat/ChatContext';
+import BottomNav from '../../../components/BottomNav';
 
 const { width } = Dimensions.get('window');
 
 export default function ProductDetailsScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams();
+  const { createMarketplaceConversation } = useChat();
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [isExpanded, setIsExpanded] = useState(false);
   const [isFavorite, setIsFavorite] = useState(false);
+  const [isUpdatingFavorite, setIsUpdatingFavorite] = useState(false);
   const [similarFavorites, setSimilarFavorites] = useState({});
+  const [similarProducts, setSimilarProducts] = useState([]);
+  const [isLoadingProduct, setIsLoadingProduct] = useState(true);
+  const [isStartingChat, setIsStartingChat] = useState(false);
+  const [productError, setProductError] = useState('');
+  const [product, setProduct] = useState(null);
 
-  // Product state: initialize from fallback, then update with live API response
-  const [product, setProduct] = useState(() => {
-    return id 
-      ? fallbackProducts.find((p) => String(p.id) === String(id)) || fallbackProducts[0]
-      : fallbackProducts[0];
-  });
+  const handleChatWithSeller = async () => {
+    if (isStartingChat) return;
+    setIsStartingChat(true);
+    try {
+      const conversationId = await createMarketplaceConversation(
+        product.numericId || product.id
+      );
+      router.push({ pathname: '/chat/[id]', params: { id: conversationId } });
+    } catch (error) {
+      Alert.alert(
+        error.status === 401 || error.message?.toLowerCase().includes('sign in')
+          ? 'Sign in required'
+          : 'Chat unavailable',
+        error.message || 'Could not start a conversation with this seller.'
+      );
+    } finally {
+      setIsStartingChat(false);
+    }
+  };
 
+  const shareProduct = async () => {
+    const productUrl = Linking.createURL('/productDetails', {
+      queryParams: { id: String(product.numericId || product.id) },
+    });
+
+    try {
+      await Share.share(
+        {
+          title: `Share ${product.title}`,
+          message: `${product.title}${product.price ? ` - ${product.price}` : ''}\n${productUrl}`,
+        },
+        { dialogTitle: 'Share product' }
+      );
+    } catch (error) {
+      console.error('Failed to share product:', error);
+      Alert.alert('Share failed', 'This product could not be shared. Please try again.');
+    }
+  };
 
   const [canReview, setCanReview] = useState(false);
   const [hasReviewed, setHasReviewed] = useState(false);
   const [isReviewModalVisible, setIsReviewModalVisible] = useState(false);
 
+  const favoriteProductId = id || product?.numericId || product?.id;
+
+  React.useEffect(() => {
+    let isCurrent = true;
+    Promise.resolve().then(() => {
+      if (isCurrent) setIsFavorite(false);
+    });
+
+    if (favoriteProductId) {
+      marketplaceService.getFavoriteStatus(favoriteProductId)
+        .then((saved) => {
+          if (isCurrent) setIsFavorite(saved);
+        })
+        .catch((error) => {
+          if (error.status !== 401) {
+            console.warn('Could not load product favorite status:', error.message);
+          }
+        });
+    }
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [favoriteProductId]);
+
+  const toggleFavorite = async () => {
+    if (isUpdatingFavorite) return;
+
+    setIsUpdatingFavorite(true);
+    try {
+      const saved = await marketplaceService.setFavorite(
+        product.numericId || product.id,
+        !isFavorite
+      );
+      setIsFavorite(saved);
+    } catch (error) {
+      console.warn('Could not update product favorite:', error.message);
+      Alert.alert(
+        error.status === 401 ? 'Sign in required' : 'Favorites unavailable',
+        error.status === 401
+          ? 'Please sign in to save products to your favorites.'
+          : error.message || 'Could not update your favorites. Please try again.'
+      );
+    } finally {
+      setIsUpdatingFavorite(false);
+    }
+  };
+
   const loadProductAndEligibility = React.useCallback(async () => {
-    if (!id) return;
+    if (!id) {
+      setProductError('Product not found.');
+      setIsLoadingProduct(false);
+      return;
+    }
+    setIsLoadingProduct(true);
+    setProductError('');
     try {
       const [liveData, eligibility] = await Promise.all([
         marketplaceService.getProductById(id),
@@ -50,6 +145,8 @@ export default function ProductDetailsScreen() {
       ]);
       if (liveData) {
         setProduct(liveData);
+      } else {
+        setProduct(null);
       }
       if (eligibility) {
         setCanReview(Boolean(eligibility.canReview));
@@ -57,22 +154,66 @@ export default function ProductDetailsScreen() {
       }
     } catch (err) {
       console.warn('Could not fetch live product details:', err.message);
+      setProduct(null);
+      setProductError(err.message || 'Could not load this product.');
+    } finally {
+      setIsLoadingProduct(false);
     }
   }, [id]);
 
   React.useEffect(() => {
-    loadProductAndEligibility();
+    Promise.resolve().then(loadProductAndEligibility);
   }, [loadProductAndEligibility]);
+
+  React.useEffect(() => {
+    let isCurrent = true;
+    if (!product?.id) {
+      return () => {
+        isCurrent = false;
+      };
+    }
+
+    marketplaceService.getProducts()
+      .then((products) => {
+        if (isCurrent) {
+          setSimilarProducts(
+            products.filter((item) => String(item.id) !== String(product.id)).slice(0, 6)
+          );
+        }
+      })
+      .catch((error) => {
+        console.warn('Could not load similar marketplace products:', error.message);
+        if (isCurrent) setSimilarProducts([]);
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [product?.id]);
+
+  if (isLoadingProduct) {
+    return (
+      <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+        <Text style={{ textAlign: 'center', marginTop: 50, fontSize: 16, color: '#64748B' }}>
+          Loading product...
+        </Text>
+        <BottomNav activeTab="marketplace" />
+      </SafeAreaView>
+    );
+  }
 
   if (!product) {
     return (
-      <SafeAreaView style={styles.safeArea}>
-        <Text style={{ textAlign: 'center', marginTop: 50, fontSize: 16, color: '#64748B' }}>
-          Product not found
-        </Text>
-        <TouchableOpacity onPress={() => router.back()} style={{ alignSelf: 'center', marginTop: 20 }}>
-          <Text style={{ color: '#2563EB', fontWeight: '600' }}>Go Back</Text>
-        </TouchableOpacity>
+      <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+        <View style={styles.messageContainer}>
+          <Text style={{ textAlign: 'center', marginTop: 50, fontSize: 16, color: '#64748B' }}>
+            {productError || 'Product not found.'}
+          </Text>
+          <TouchableOpacity onPress={() => router.back()} style={{ alignSelf: 'center', marginTop: 20 }}>
+            <Text style={{ color: '#2563EB', fontWeight: '600' }}>Go Back</Text>
+          </TouchableOpacity>
+        </View>
+        <BottomNav activeTab="marketplace" />
       </SafeAreaView>
     );
   }
@@ -101,7 +242,7 @@ export default function ProductDetailsScreen() {
     />
   );
 
-  // Data loaded directly from product in mockData.js
+  // Product details returned from the marketplace API
   const details = product.details || [];
   const locationDetails = product.locationDetails || {
     address: product.location || '',
@@ -141,20 +282,12 @@ export default function ProductDetailsScreen() {
     return <View style={{ flexDirection: 'row', alignItems: 'center' }}>{stars}</View>;
   };
 
-  // Similar products sorted to display Mountain Bike first, Calculus Textbook second, Study Table third
-  const similarProducts = fallbackProducts
-    .filter((p) => String(p.id) !== String(product.id))
-    .sort((a, b) => {
-      const order = { '4': 1, '1': 2, '3': 3 };
-      return (order[String(a.id)] || 99) - (order[String(b.id)] || 99);
-    });
-
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="auto" />
       
       {/* --- SCROLLABLE CONTENT --- */}
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 110 }}>
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 20 }}>
         
         {/* 1. IMAGE CAROUSEL SECTION */}
         <View style={styles.imageSection}>
@@ -179,13 +312,22 @@ export default function ProductDetailsScreen() {
               </TouchableOpacity>
               
               <View style={styles.rightIcons}>
-                <TouchableOpacity style={styles.iconBtn} activeOpacity={0.8}>
+                <TouchableOpacity
+                  style={styles.iconBtn}
+                  activeOpacity={0.8}
+                  onPress={shareProduct}
+                  accessibilityRole="button"
+                  accessibilityLabel="Share this product"
+                >
                   <Ionicons name="share-social-outline" size={20} color="#0F172A" />
                 </TouchableOpacity>
                 <TouchableOpacity 
                   style={styles.iconBtn} 
                   activeOpacity={0.8}
-                  onPress={() => setIsFavorite(!isFavorite)}
+                  onPress={toggleFavorite}
+                  disabled={isUpdatingFavorite}
+                  accessibilityRole="button"
+                  accessibilityLabel={isFavorite ? 'Remove from favourites' : 'Add to favourites'}
                 >
                   <Ionicons 
                     name={isFavorite ? "heart" : "heart-outline"} 
@@ -233,7 +375,7 @@ export default function ProductDetailsScreen() {
               />
               <Text style={styles.categoryText}>{product.category}</Text>
             </View>
-            <Text style={styles.timeAgo}>2 days ago</Text>
+            <Text style={styles.timeAgo}>{product.updatedAtText || 'Recently'}</Text>
           </View>
 
           <View style={styles.divider} />
@@ -477,7 +619,19 @@ export default function ProductDetailsScreen() {
 
               <TouchableOpacity 
                 activeOpacity={0.7}
-                onPress={() => Alert.alert('Provider Profile', `Viewing ${providerDetails.name || 'Provider'}'s profile`)}
+                onPress={() => {
+                  if (!providerDetails.id) {
+                    Alert.alert('Provider profile unavailable', 'This listing has no provider profile.');
+                    return;
+                  }
+                  router.push({
+                    pathname: '/providerProfile',
+                    params: {
+                      id: String(providerDetails.id),
+                      productId: String(product.numericId || product.id),
+                    },
+                  });
+                }}
               >
                 <Text style={styles.viewProfileText}>View Profile</Text>
               </TouchableOpacity>
@@ -490,18 +644,21 @@ export default function ProductDetailsScreen() {
           </View>
 
           {/* Similar Products Section */}
-          <Text style={styles.similarSectionTitle}>Similar Products</Text>
-          <ScrollView 
-            horizontal 
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.similarScrollContainer}
-            style={styles.similarScrollView}
-          >
+          {similarProducts.length > 0 && (
+            <>
+              <Text style={styles.similarSectionTitle}>Similar Products</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.similarScrollContainer}
+                style={styles.similarScrollView}
+              >
             {similarProducts.map((item) => {
               const isFav = similarFavorites[item.id] || false;
-              const cardImageUri = (item.id === '1' && item.images && item.images.length > 1)
-                ? item.images[1]
-                : (item.images && item.images.length > 0 ? item.images[0] : 'https://via.placeholder.com/150');
+              const cardImageUri =
+                item.images && item.images.length > 0
+                  ? item.images[0]
+                  : 'https://via.placeholder.com/150';
 
               return (
                 <TouchableOpacity 
@@ -569,18 +726,26 @@ export default function ProductDetailsScreen() {
                 </TouchableOpacity>
               );
             })}
-          </ScrollView>
+              </ScrollView>
 
-          <View style={[styles.divider, { marginTop: 16 }]} />
+              <View style={[styles.divider, { marginTop: 16 }]} />
+            </>
+          )}
         
         </View>
       </ScrollView>
 
       {/* 3. STICKY BOTTOM ACTION BAR */}
       <View style={styles.bottomBar}>
-        <TouchableOpacity style={styles.chatBtn} onPress={() => Alert.alert('Chat', 'Navigating to chat with seller...')}>
+        <TouchableOpacity
+          style={styles.chatBtn}
+          onPress={handleChatWithSeller}
+          disabled={isStartingChat}
+        >
           <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
-          <Text style={styles.chatBtnText}>Chat with Seller</Text>
+          <Text style={styles.chatBtnText}>
+            {isStartingChat ? 'Opening chat...' : 'Chat with Seller'}
+          </Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.reportBtn} onPress={() => Alert.alert('Report', 'Report listing')}>
           <Ionicons name="flag-outline" size={20} color="#2563EB" />
@@ -598,6 +763,7 @@ export default function ProductDetailsScreen() {
           loadProductAndEligibility();
         }}
       />
+      <BottomNav activeTab="marketplace" />
 
     </SafeAreaView>
   );
@@ -607,6 +773,9 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: '#FFFFFF',
+  },
+  messageContainer: {
+    flex: 1,
   },
   
   // --- IMAGE CAROUSEL STYLES ---
@@ -1282,15 +1451,11 @@ const styles = StyleSheet.create({
 
   // --- BOTTOM ACTION BAR STYLES ---
   bottomBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
     flexDirection: 'row',
     backgroundColor: '#FFFFFF',
     paddingHorizontal: 20,
     paddingTop: 15,
-    paddingBottom: 30,
+    paddingBottom: 15,
     borderTopWidth: 1,
     borderTopColor: '#E2E8F0',
     gap: 12,

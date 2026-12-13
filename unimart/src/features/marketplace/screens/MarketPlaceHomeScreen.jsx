@@ -4,12 +4,14 @@ import {
   StyleSheet,
   TouchableOpacity,
   TextInput,
+  Alert,
   Modal,
   TouchableWithoutFeedback,
   BackHandler,
   RefreshControl,
   ScrollView,
   FlatList,
+  ActivityIndicator,
 } from 'react-native';
 import React, { useState, useCallback } from 'react'
 import { SafeAreaView } from 'react-native-safe-area-context'
@@ -19,12 +21,11 @@ import { Ionicons } from '@expo/vector-icons';
 import BottomNav from '../../../components/BottomNav';
 import ProductCard from '../components/ProductCard';
 import FilterModal from '../components/FilterModal'; // 👈 Import FilterModal
-import { products as fallbackProducts } from '../data/mockData';
 import { useRouter, useFocusEffect } from 'expo-router';
 import marketplaceService from '../../../services/marketplaceService';
 import authService from '../../../services/authService';
 
-const categories = ['All', 'Electronics', 'Books', 'Furniture', 'Clothing', 'Sports'];
+const categories = ['All', 'Favourites', 'Electronics', 'Books', 'Furniture', 'Clothing', 'Sports'];
 
 export default function MarketplaceHomeScreen() {
   const router = useRouter();
@@ -35,7 +36,11 @@ export default function MarketplaceHomeScreen() {
   const [sortOption, setSortOption] = useState('Newest');
   const [isDropdownVisible, setIsDropdownVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [productsList, setProductsList] = useState(fallbackProducts);
+  const [productsList, setProductsList] = useState([]);
+  const [productsError, setProductsError] = useState('');
+  const [favoriteProducts, setFavoriteProducts] = useState([]);
+  const [loadingFavorites, setLoadingFavorites] = useState(false);
+  const [favoritesError, setFavoritesError] = useState('');
 
   const [refreshing, setRefreshing] = useState(false);
 
@@ -68,15 +73,43 @@ export default function MarketplaceHomeScreen() {
       if (isRefresh) {
         setRefreshing(true);
       }
+      setProductsError('');
       const data = await marketplaceService.getProducts();
-      if (Array.isArray(data) && data.length > 0) {
-        setProductsList(data);
-      }
+      setProductsList(data);
     } catch (err) {
       console.warn('Error fetching live marketplace products:', err.message);
+      setProductsError(err.message || 'Could not load products. Please try again.');
     } finally {
       if (isRefresh) setRefreshing(false);
 
+    }
+  }, []);
+
+  const fetchFavoriteProducts = useCallback(async (isRefresh = false) => {
+    try {
+      if (isRefresh) setRefreshing(true);
+      else setLoadingFavorites(true);
+      setFavoritesError('');
+      if (!(await authService.isAuthenticated())) {
+        setFavoriteProducts([]);
+        setFavoritesError('Sign in to view your favourites.');
+        return;
+      }
+      const data = await marketplaceService.getMyFavorites();
+      setFavoriteProducts(data);
+    } catch (err) {
+      console.warn('Error fetching favorite products:', err.message);
+      if (err.status === 401) {
+        setFavoriteProducts([]);
+      }
+      setFavoritesError(
+        err.status === 401
+          ? 'Sign in to view your favourites.'
+          : err.message || 'Could not load favourites. Please try again.'
+      );
+    } finally {
+      setLoadingFavorites(false);
+      setRefreshing(false);
     }
   }, []);
 
@@ -90,10 +123,47 @@ export default function MarketplaceHomeScreen() {
     }, [checkUserRole, fetchLiveProducts])
   );
 
+  useFocusEffect(
+    useCallback(() => {
+      fetchFavoriteProducts();
+    }, [fetchFavoriteProducts])
+  );
+
+  const toggleProductFavorite = async (product) => {
+    const productId = product.numericId || product.id;
+    const isCurrentlyFavorite = favoriteProducts.some(
+      (favorite) => String(favorite.id) === String(product.id)
+    );
+
+    try {
+      const saved = await marketplaceService.setFavorite(productId, !isCurrentlyFavorite);
+      setFavoriteProducts((currentFavorites) => {
+        const remainingFavorites = currentFavorites.filter(
+          (favorite) => String(favorite.id) !== String(product.id)
+        );
+        return saved ? [product, ...remainingFavorites] : remainingFavorites;
+      });
+      setFavoritesError('');
+    } catch (error) {
+      console.warn('Could not update product favorite:', error.message);
+      Alert.alert(
+        error.status === 401 ? 'Sign in required' : 'Favorites unavailable',
+        error.status === 401
+          ? 'Please sign in to save products to your favorites.'
+          : error.message || 'Could not update your favorites. Please try again.'
+      );
+    }
+  };
+
   const getProcessedProducts = () => {
-    let filtered = productsList.filter((product) => {
+    const categoryProducts = activeCategory === 'Favourites' ? favoriteProducts : productsList;
+    let filtered = categoryProducts.filter((product) => {
       // 1. Horizontal Category Filter
-      if (activeCategory !== 'All' && product.category !== activeCategory) return false;
+      if (
+        activeCategory !== 'All' &&
+        activeCategory !== 'Favourites' &&
+        product.category !== activeCategory
+      ) return false;
 
       // 2. Modal Category Filter
       if (appliedFilters.category && product.category !== appliedFilters.category) return false;
@@ -136,9 +206,10 @@ export default function MarketplaceHomeScreen() {
   };
 
   const displayProducts = getProcessedProducts();
+  const favoriteProductIds = new Set(favoriteProducts.map((product) => String(product.id)));
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="auto" />
 
       {/* 1. HEADER */}
@@ -189,7 +260,10 @@ export default function MarketplaceHomeScreen() {
           <TouchableOpacity
             key={cat}
             style={[styles.chip, activeCategory === cat && styles.chipActive]}
-            onPress={() => setActiveCategory(cat)}>
+            onPress={() => {
+              setActiveCategory(cat);
+              if (cat === 'Favourites') fetchFavoriteProducts();
+            }}>
             <Text style={[styles.chipText, activeCategory === cat && styles.chipTextActive]}>{cat}</Text>
           </TouchableOpacity>
         ))}
@@ -208,7 +282,13 @@ export default function MarketplaceHomeScreen() {
       <View style={styles.productGridContainer}>
         <FlatList
           data={displayProducts}
-          renderItem={({ item }) => <ProductCard item={item} />}
+          renderItem={({ item }) => (
+            <ProductCard
+              item={item}
+              isFavorite={favoriteProductIds.has(String(item.id))}
+              onToggleFavorite={() => toggleProductFavorite(item)}
+            />
+          )}
           keyExtractor={(item) => item.id}
           numColumns={2}
           columnWrapperStyle={styles.row}
@@ -217,15 +297,38 @@ export default function MarketplaceHomeScreen() {
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              onRefresh={() => fetchLiveProducts(true)}
+              onRefresh={() =>
+                activeCategory === 'Favourites'
+                  ? fetchFavoriteProducts(true)
+                  : fetchLiveProducts(true)
+              }
               colors={['#2563EB']}
               tintColor="#2563EB"
             />
           }
           ListEmptyComponent={
             <View style={styles.emptyState}>
-              <Ionicons name="search" size={40} color="#CBD5E1" />
-              <Text style={styles.emptyText}>No products found.</Text>
+              {activeCategory === 'Favourites' && loadingFavorites ? (
+                <ActivityIndicator size="large" color="#2563EB" />
+              ) : (
+                <>
+                  <Ionicons
+                    name={activeCategory === 'Favourites' ? 'heart-outline' : 'search'}
+                    size={40}
+                    color="#CBD5E1"
+                  />
+                  <Text style={styles.emptyText}>
+                    {activeCategory === 'Favourites'
+                      ? favoritesError || 'No favourite products yet.'
+                      : productsError || 'No products found.'}
+                  </Text>
+                  {activeCategory !== 'Favourites' && productsError ? (
+                    <TouchableOpacity onPress={() => fetchLiveProducts()}>
+                      <Text style={styles.emptyText}>Tap to try again</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </>
+              )}
             </View>
           }
         />

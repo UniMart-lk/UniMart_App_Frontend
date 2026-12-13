@@ -1,4 +1,17 @@
-import React, { createContext, useContext, useState, useMemo, useCallback } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useMemo,
+  useCallback,
+  useEffect,
+  useRef,
+} from 'react';
+import { Alert } from 'react-native';
+import { io } from 'socket.io-client';
+import { getBaseUrl } from '../../services/api';
+import chatService from '../../services/chatService';
+import { getToken, getUser } from '../../services/storage';
 
 const ChatContext = createContext(null);
 
@@ -145,13 +158,184 @@ const DEFAULT_CONVERSATIONS = [
   },
 ];
 
+function formatChatMessage(message, userId) {
+  let text = message.messageContent;
+  let imageUrl = null;
+  try {
+    const content = JSON.parse(text);
+    if (content?.type === 'unimart-chat-image' && /^https?:\/\//i.test(content.url || '')) {
+      text = '';
+      imageUrl = content.url;
+    }
+  } catch {
+    // Regular text messages are not encoded as JSON.
+  }
+
+  return {
+    id: String(message.id),
+    sender: Number(message.senderId) === Number(userId) ? 'user' : 'seller',
+    text,
+    imageUrl,
+    createdAt: message.createdAt,
+    isRead: message.isRead,
+  };
+}
+
+function formatChatConversation(conversation, userId) {
+  const otherParticipant =
+    Number(conversation.participantOneId) === Number(userId)
+      ? conversation.participantTwo
+      : conversation.participantOne;
+  const product = conversation.product;
+
+  return {
+    id: String(conversation.id),
+    name:
+      otherParticipant?.userProfile?.fullName ||
+      otherParticipant?.email?.split('@')[0] ||
+      'UniMart Member',
+    role: 'seller',
+    roleLabel: otherParticipant?.providerProfile ? 'Seller' : 'Buyer',
+    badge: product?.category?.name || 'Marketplace',
+    isVerified: otherParticipant?.providerProfile?.verificationStatus === 'VERIFIED',
+    avatar:
+      otherParticipant?.userProfile?.profilePictureUrl ||
+      'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&q=80',
+    onlineStatus: 'Offline',
+    item: product
+      ? {
+          id: String(product.id),
+          title: product.title,
+          category: product.category?.name || 'Marketplace',
+          price: `LKR ${Number(product.price).toLocaleString()}`,
+          image: product.images?.[0]?.imageUrl || '',
+          location: product.location,
+        }
+      : null,
+    unreadCount: Number(conversation.unreadCount) || 0,
+    messages: (conversation.messages || [])
+      .slice()
+      .reverse()
+      .map((message) => formatChatMessage(message, userId)),
+    isPersistent: true,
+  };
+}
+
+function mergeConversation(items, incoming) {
+  const existing = items.find((item) => item.id === incoming.id);
+  if (!existing) return [incoming, ...items];
+  return [incoming, ...items.filter((item) => item.id !== incoming.id)];
+}
+
 export function ChatProvider({ children }) {
   const [conversations, setConversations] = useState(DEFAULT_CONVERSATIONS);
+  const [currentUserId, setCurrentUserId] = useState(null);
+  const [notificationRevision, setNotificationRevision] = useState(0);
+  const socketRef = useRef(null);
+  const socketTokenRef = useRef(null);
+
+  useEffect(
+    () => () => {
+      socketRef.current?.disconnect();
+    },
+    []
+  );
 
   // Compute total unread messages
   const unreadTotal = useMemo(() => {
     return conversations.reduce((acc, conv) => acc + (conv.unreadCount || 0), 0);
   }, [conversations]);
+
+  const connectRealtime = useCallback((token, userId) => {
+    if (socketRef.current && socketTokenRef.current === token) return;
+
+    socketRef.current?.disconnect();
+    const socketUrl = getBaseUrl().replace(/\/api\/?$/, '');
+    const socket = io(socketUrl, {
+      auth: { token },
+      transports: ['websocket'],
+    });
+
+    socket.on('chat:new-message', async (message) => {
+      try {
+        const conversation = await chatService.getConversation(message.conversationId);
+        const formatted = formatChatConversation(conversation, userId);
+        setConversations((items) => mergeConversation(items, formatted));
+      } catch (error) {
+        console.warn('Could not refresh received chat message:', error.message);
+      }
+    });
+
+    socket.on('notification:new', (notification) => {
+      setNotificationRevision((revision) => revision + 1);
+      Alert.alert(
+        notification.title || 'New notification',
+        notification.content || 'You have a new message.'
+      );
+    });
+
+    socket.on('connect_error', (error) => {
+      console.warn('Realtime chat connection failed:', error.message);
+    });
+
+    socketRef.current = socket;
+    socketTokenRef.current = token;
+  }, []);
+
+  const refreshConversations = useCallback(async () => {
+    const [token, user] = await Promise.all([getToken(), getUser()]);
+    const userId = Number(user?.id);
+
+    if (!token || !Number.isInteger(userId) || userId < 1) {
+      socketRef.current?.disconnect();
+      socketRef.current = null;
+      socketTokenRef.current = null;
+      setCurrentUserId(null);
+      setConversations((items) => items.filter((item) => !item.isPersistent));
+      return;
+    }
+
+    setCurrentUserId(userId);
+    connectRealtime(token, userId);
+    const remoteConversations = await chatService.getConversations();
+    const formatted = remoteConversations.map((conversation) =>
+      formatChatConversation(conversation, userId)
+    );
+    setConversations((items) => [
+      ...formatted,
+      ...items.filter((item) => !item.isPersistent),
+    ]);
+  }, [connectRealtime]);
+
+  const refreshConversation = useCallback(async (conversationId) => {
+    const [token, user] = await Promise.all([getToken(), getUser()]);
+    const userId = Number(user?.id);
+    if (!token || !Number.isInteger(userId) || userId < 1) {
+      throw new Error('Sign in to access this conversation.');
+    }
+
+    setCurrentUserId(userId);
+    connectRealtime(token, userId);
+    const conversation = await chatService.getConversation(conversationId);
+    const formatted = formatChatConversation(conversation, userId);
+    setConversations((items) => mergeConversation(items, formatted));
+    return formatted;
+  }, [connectRealtime]);
+
+  const createMarketplaceConversation = useCallback(async (productId) => {
+    const [token, user] = await Promise.all([getToken(), getUser()]);
+    const userId = Number(user?.id);
+    if (!token || !Number.isInteger(userId) || userId < 1) {
+      throw new Error('Sign in to chat with the seller.');
+    }
+
+    const conversation = await chatService.createMarketplaceConversation(productId);
+    const formatted = formatChatConversation(conversation, userId);
+    setCurrentUserId(userId);
+    connectRealtime(token, userId);
+    setConversations((items) => mergeConversation(items, formatted));
+    return formatted.id;
+  }, [connectRealtime]);
 
   // Simulate contextual reply from seller or admin after 1-2 seconds
   const simulatePartnerReply = useCallback((conversationId, userText) => {
@@ -254,13 +438,43 @@ export function ChatProvider({ children }) {
   }, [conversations]);
 
   // Send a message
-  const sendMessage = useCallback((conversationId, text) => {
-    if (!text || !text.trim()) return;
+  const sendMessage = useCallback(async (conversationId, text) => {
+    const trimmedText = text?.trim();
+    if (!trimmedText) return;
+    let messageContent = { text: trimmedText, imageUrl: null };
+    try {
+      const content = JSON.parse(trimmedText);
+      if (content?.type === 'unimart-chat-image' && typeof content.url === 'string') {
+        messageContent = { text: '', imageUrl: content.url };
+      }
+    } catch {
+      // Regular text messages are not encoded as JSON.
+    }
+
+    const target = conversations.find((item) => item.id === conversationId);
+    if (target?.isPersistent) {
+      const user = currentUserId ? null : await getUser();
+      const userId = currentUserId || Number(user?.id);
+      if (!userId) throw new Error('Sign in to send messages.');
+
+      const message = await chatService.sendMessage(conversationId, trimmedText);
+      const formattedMessage = formatChatMessage(message, userId);
+      setConversations((items) => {
+        const current = items.find((item) => item.id === conversationId);
+        if (!current) return items;
+        const messages = current.messages.some((item) => item.id === formattedMessage.id)
+          ? current.messages
+          : [...current.messages, formattedMessage];
+        const updated = { ...current, messages };
+        return [updated, ...items.filter((item) => item.id !== conversationId)];
+      });
+      return;
+    }
 
     const userMessage = {
       id: generateId('m'),
       sender: 'user',
-      text: text.trim(),
+      ...messageContent,
       createdAt: new Date().toISOString(),
       isRead: true,
     };
@@ -279,11 +493,21 @@ export function ChatProvider({ children }) {
     });
 
     // Provide automated simulation replies for a rich interactive experience
-    simulatePartnerReply(conversationId, text.trim());
-  }, [simulatePartnerReply]);
+    simulatePartnerReply(
+      conversationId,
+      messageContent.imageUrl ? 'sent an image' : trimmedText
+    );
+  }, [conversations, currentUserId, simulatePartnerReply]);
 
   // Mark all messages as read
   const markAsRead = useCallback((conversationId) => {
+    const target = conversations.find((item) => item.id === conversationId);
+    if (target?.isPersistent) {
+      chatService.markAsRead(conversationId).catch((error) => {
+        console.warn('Could not mark chat messages as read:', error.message);
+      });
+    }
+
     setConversations((items) =>
       items.map((c) => {
         if (c.id === conversationId) {
@@ -296,7 +520,7 @@ export function ChatProvider({ children }) {
         return c;
       })
     );
-  }, []);
+  }, [conversations]);
 
   // Delete conversation
   const deleteConversation = useCallback((conversationId) => {
@@ -312,7 +536,11 @@ export function ChatProvider({ children }) {
       value={{
         conversations,
         unreadTotal,
+        notificationRevision,
         createOrGetConversation,
+        createMarketplaceConversation,
+        refreshConversations,
+        refreshConversation,
         sendMessage,
         markAsRead,
         deleteConversation,

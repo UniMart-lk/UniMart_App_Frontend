@@ -2,20 +2,40 @@ import React, { useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Image } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import marketplaceService from '../../../services/marketplaceService';
 
-export default function ProductCard({ item }) {
-      const [isFavorite, setIsFavorite] = useState(false);
-       const router = useRouter();
+export default function ProductCard({
+  item,
+  isFavorite = false,
+  onToggleFavorite,
+  showFavorite = true,
+}) {
+  const [isUpdatingFavorite, setIsUpdatingFavorite] = useState(false);
+  const router = useRouter();
 
-    const handlePress = () => {
-      router.push({
+  const handlePress = () => {
+    marketplaceService.recordProductView(item.numericId || item.id).catch((error) => {
+      console.warn('Could not record marketplace product view:', error.message);
+    });
+    router.push({
       pathname: '/productDetails',
-      params: { id: item.id } // Pass the ID to the next screen
+      params: { id: item.id },
     });
   };
 
+  const handleToggleFavorite = async () => {
+    if (!onToggleFavorite || isUpdatingFavorite) return;
+
+    setIsUpdatingFavorite(true);
+    try {
+      await onToggleFavorite();
+    } finally {
+      setIsUpdatingFavorite(false);
+    }
+  };
+
   return (
-   <TouchableOpacity style={styles.cardContainer} onPress={handlePress} activeOpacity={0.8}>
+    <TouchableOpacity style={styles.cardContainer} onPress={handlePress} activeOpacity={0.8}>
          {/* Image & Badges */}
          <View style={styles.imageContainer}>
           <Image 
@@ -28,18 +48,25 @@ export default function ProductCard({ item }) {
              <Text style={styles.conditionText}>{item.condition}</Text>
            </View>
    
-           {/* Heart Icon (Mock) */}
-           <TouchableOpacity 
-             style={styles.heartIcon}
-             onPress={() => setIsFavorite(!isFavorite)}
-             activeOpacity={0.7}
-           >
-             <Ionicons 
-               name={isFavorite ? "heart" : "heart-outline"} 
-               size={15}
-               color={isFavorite ? "#EF4444" : "#0F172A"} 
-             />
-           </TouchableOpacity>
+           {showFavorite ? (
+             <TouchableOpacity
+               style={styles.heartIcon}
+               onPress={(event) => {
+                 event.stopPropagation?.();
+                 handleToggleFavorite();
+               }}
+               disabled={isUpdatingFavorite}
+               activeOpacity={0.7}
+               accessibilityRole="button"
+               accessibilityLabel={isFavorite ? 'Remove from favourites' : 'Add to favourites'}
+             >
+               <Ionicons 
+                 name={isFavorite ? "heart" : "heart-outline"} 
+                 size={15}
+                 color={isFavorite ? "#EF4444" : "#0F172A"} 
+               />
+             </TouchableOpacity>
+           ) : null}
          </View>
    
          {/* Details */}
@@ -71,7 +98,7 @@ export default function ProductCard({ item }) {
 
            </View>
          </View>
-       </TouchableOpacity>
+    </TouchableOpacity>
   );
 }
 

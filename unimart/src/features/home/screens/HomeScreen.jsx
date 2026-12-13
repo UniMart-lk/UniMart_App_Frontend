@@ -19,6 +19,7 @@ import authService from '@/services/authService';
 import homeService from '@/services/homeService';
 import marketplaceService from '@/services/marketplaceService';
 import { getRentalFeed } from '@/features/rentals/services/rentalService';
+import { useChat } from '../../chat/ChatContext';
 
 // Default / fallback items matching the UI screenshots
 
@@ -36,6 +37,7 @@ const CATEGORIES = [
 
 export default function HomeScreen() {
   const router = useRouter();
+  const { refreshConversations, notificationRevision } = useChat();
 
   const [user, setUser] = useState(null);
   const [isProvider, setIsProvider] = useState(false);
@@ -106,8 +108,22 @@ export default function HomeScreen() {
     useCallback(() => {
       checkUserAndRole();
       loadData();
-    }, [checkUserAndRole, loadData])
+      refreshConversations().catch((error) => {
+        console.warn('Could not connect to realtime chat:', error.message);
+      });
+    }, [checkUserAndRole, loadData, refreshConversations])
   );
+
+  useEffect(() => {
+    if (!notificationRevision) return;
+    homeService.getNotificationCount()
+      .then((summary) => {
+        setUnreadCount(summary.unreadNotifications);
+      })
+      .catch((error) => {
+        console.warn('Could not refresh notification count:', error.message);
+      });
+  }, [notificationRevision]);
 
   const toggleFavorite = (id) => {
     setFavorites((prev) => ({
@@ -151,6 +167,7 @@ export default function HomeScreen() {
 
   // Determine user display name and role badge
   const displayName =
+    user?.fullName ||
     user?.userProfile?.fullName ||
     user?.providerProfile?.displayName ||
     user?.name ||
@@ -161,11 +178,12 @@ export default function HomeScreen() {
 
   const roleLabel = isProvider
     ? 'Provider'
-    : user?.userProfile?.userType === 'STUDENT'
+    : (user?.userType || user?.userProfile?.userType) === 'STUDENT'
     ? 'Student'
     : 'Buyer';
 
   const avatarUrl =
+    user?.avatarUrl ||
     user?.userProfile?.profilePictureUrl ||
     'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400&q=80';
 
@@ -196,7 +214,7 @@ export default function HomeScreen() {
             <TouchableOpacity
               style={styles.bellButton}
               activeOpacity={0.7}
-              onPress={() => router.push('/chat')}
+              onPress={() => router.push('/notifications')}
             >
               <Ionicons name="notifications-outline" size={24} color="#0F172A" />
               {unreadCount > 0 ? (
