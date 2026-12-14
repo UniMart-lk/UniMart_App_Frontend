@@ -472,7 +472,7 @@ export default function RentalFeedScreen() {
         </View>
       </View>
 
-      {/* Search bar with the filter icon inside, and the blue calendar button */}
+      {/* Search bar with the filter icon inside (filters and rental dates), and the blue My Requests button */}
       <View style={styles.searchRow}>
         <View style={styles.searchBar}>
           <Ionicons name="search-outline" size={20} color="#64748B" />
@@ -500,20 +500,21 @@ export default function RentalFeedScreen() {
             onPress={() => setFilterSheetVisible(true)}
             hitSlop={8}
             accessibilityRole="button"
-            accessibilityLabel={activeFilterCount > 0 ? `Filters, ${activeFilterCount} active` : 'Filters'}
+            accessibilityLabel={
+              activeFilterCount + (hasDates ? 1 : 0) > 0 ? `Filters and dates, ${activeFilterCount + (hasDates ? 1 : 0)} active` : 'Filters and dates'
+            }
           >
             <Ionicons name="options-outline" size={22} color="#0F172A" />
-            {activeFilterCount > 0 ? <View style={styles.activeDot} /> : null}
+            {activeFilterCount > 0 || hasDates ? <View style={styles.activeDot} /> : null}
           </Pressable>
         </View>
         <Pressable
           style={({ pressed }) => [styles.calendarButton, pressed && styles.fabPressed]}
-          onPress={() => setDatePickerVisible(true)}
+          onPress={() => router.push('/myRentalRequests')}
           accessibilityRole="button"
-          accessibilityLabel={hasDates ? 'Change search dates' : 'Choose search dates'}
+          accessibilityLabel="My rental requests"
         >
-          <Ionicons name="calendar-outline" size={22} color="#FFFFFF" />
-          {hasDates ? <View style={[styles.activeDot, styles.calendarDot]} /> : null}
+          <Ionicons name="document-text-outline" size={22} color="#FFFFFF" />
         </Pressable>
       </View>
 
@@ -624,6 +625,12 @@ export default function RentalFeedScreen() {
         onClose={() => setFilterSheetVisible(false)}
         onApply={(changes) => updateSearch(changes)}
         currentFilters={filters}
+        datesLabel={hasDates ? formatSearchPeriod(filters.startDate, filters.endDate) : null}
+        onChooseDates={() => {
+          setFilterSheetVisible(false);
+          // After the filter sheet has closed: Android cannot show a second modal while the first is closing
+          setTimeout(() => setDatePickerVisible(true), 350);
+        }}
       />
       <RentalDateRangeModal
         visible={datePickerVisible}
@@ -855,12 +862,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#2563EB',
-  },
-  calendarDot: {
-    top: 8,
-    right: 8,
-    borderWidth: 1.5,
-    borderColor: '#2563EB',
   },
   // The scroll view carries the full-width underline; the row inside only holds the tabs
   // A ScrollView may shrink by default; without flexShrink 0 the long results list squashes these rows on Android

@@ -30,8 +30,10 @@ const PRICE_PATTERN = /^\d{0,8}(\.\d{0,2})?$/;
  * @param {function} props.onClose
  * @param {function} props.onApply - called with { categoryId, minPrice, maxPrice, minRating }
  * @param {{ categoryId: number|null, minPrice: string, maxPrice: string, minRating: number }} props.currentFilters
+ * @param {string|null} [props.datesLabel] - the chosen rental dates, e.g. "Dec 16 – Dec 18"; null when none
+ * @param {function} [props.onChooseDates] - opens the date picker (the screen closes this sheet first)
  */
-export default function RentalSearchFilterModal({ visible, onClose, onApply, currentFilters }) {
+export default function RentalSearchFilterModal({ visible, onClose, onApply, currentFilters, datesLabel = null, onChooseDates }) {
   const [categoryId, setCategoryId] = useState(currentFilters.categoryId);
   const [minPrice, setMinPrice] = useState(currentFilters.minPrice);
   const [maxPrice, setMaxPrice] = useState(currentFilters.maxPrice);
@@ -132,6 +134,25 @@ export default function RentalSearchFilterModal({ visible, onClose, onApply, cur
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+              {/* 0. RENTAL DATES (picked in the date picker; applied straight away, not with "Show results") */}
+              {onChooseDates ? (
+                <>
+                  <Text style={styles.sectionTitle}>RENTAL DATES</Text>
+                  <TouchableOpacity
+                    style={styles.datesRow}
+                    onPress={onChooseDates}
+                    accessibilityRole="button"
+                    accessibilityLabel={datesLabel ? `Rental dates: ${datesLabel}. Change dates` : 'Choose rental dates'}
+                  >
+                    <Ionicons name="calendar-outline" size={20} color="#2563EB" />
+                    <Text style={[styles.datesText, !datesLabel && styles.datesPlaceholder]} numberOfLines={1}>
+                      {datesLabel || 'Any dates'}
+                    </Text>
+                    <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+                  </TouchableOpacity>
+                </>
+              ) : null}
+
               {/* 1. CATEGORY */}
               <Text style={styles.sectionTitle}>CATEGORY</Text>
               {categoriesState.loading ? (
@@ -241,6 +262,9 @@ const styles = StyleSheet.create({
   resetText: { fontSize: 14, color: '#2563EB', fontWeight: '600' },
   scrollContent: { padding: 20, paddingBottom: 110 },
   sectionTitle: { fontSize: 12, fontWeight: '700', color: '#64748B', marginTop: 20, marginBottom: 12, letterSpacing: 0.5 },
+  datesRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48, paddingHorizontal: 14, borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0' },
+  datesText: { flex: 1, fontSize: 15, fontWeight: '500', color: '#0F172A' },
+  datesPlaceholder: { fontWeight: '400', color: '#64748B' },
   chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, paddingHorizontal: 16, borderRadius: 20, borderWidth: 1, borderColor: '#E2E8F0' },
   chipActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },

@@ -546,3 +546,29 @@ export async function getRentalReviews(rentalId, limit) {
   }
   return { total: Number.isInteger(data.total) ? data.total : data.reviews.length, reviews: data.reviews };
 }
+
+// Pages of 50 (the server's maximum); 10 pages cover 500 requests
+const REQUESTS_PAGE_SIZE = 50;
+const REQUESTS_MAX_PAGES = 10;
+
+/**
+ * The signed-in renter's booking requests, newest first, every page up to 500 (GET /api/bookings/my-bookings)
+ * Read-only use of the booking module's endpoint.
+ * @returns {Promise<{ bookings: object[], truncated: boolean }>} truncated is true when more than 500 exist
+ */
+export async function getMyRentalRequests() {
+  const bookings = [];
+  let cursor = null;
+  for (let page = 0; page < REQUESTS_MAX_PAGES; page += 1) {
+    const query = `limit=${REQUESTS_PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+    const response = await apiRequest(`/bookings/my-bookings?${query}`, { method: 'GET' });
+    const data = response?.data;
+    if (!data || typeof data !== 'object' || !Array.isArray(data.bookings)) {
+      throw new Error('Invalid bookings response from server.');
+    }
+    bookings.push(...data.bookings);
+    cursor = data.nextCursor ?? null;
+    if (!cursor) return { bookings, truncated: false };
+  }
+  return { bookings, truncated: true };
+}
