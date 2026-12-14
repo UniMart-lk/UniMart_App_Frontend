@@ -105,6 +105,15 @@ const marketplaceService = {
     return response?.data;
   },
 
+  async updateSuspendedProduct(id, productData) {
+    const response = await apiRequest(`/marketplace/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(productData),
+    });
+
+    return response?.data;
+  },
+
   async recordProductView(id) {
     const response = await apiRequest(`/marketplace/${id}/view`, {
       method: 'POST',

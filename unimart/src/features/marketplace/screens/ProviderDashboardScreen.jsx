@@ -51,7 +51,7 @@ export default function ProviderDashboardScreen() {
   const recentReviews = stats.reviews.slice(0, 5);
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
       <View style={styles.header}>
         <TouchableOpacity
