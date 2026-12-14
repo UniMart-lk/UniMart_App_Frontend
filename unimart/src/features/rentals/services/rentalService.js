@@ -572,3 +572,42 @@ export async function getMyRentalRequests() {
   }
   return { bookings, truncated: true };
 }
+
+/**
+ * Every rental booking request made on the logged-in provider's listings, newest first
+ * GET /api/bookings/provider (pages of 50, up to 10 pages)
+ * @returns {Promise<{ bookings: object[], truncated: boolean }>}
+ */
+export async function getProviderBookingRequests() {
+  const bookings = [];
+  let cursor = null;
+  for (let page = 0; page < REQUESTS_MAX_PAGES; page += 1) {
+    const query = `limit=${REQUESTS_PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+    const response = await apiRequest(`/bookings/provider?${query}`, { method: 'GET' });
+    const data = response?.data;
+    if (!data || typeof data !== 'object' || !Array.isArray(data.bookings)) {
+      throw new Error('Invalid bookings response from server.');
+    }
+    bookings.push(...data.bookings);
+    cursor = data.nextCursor ?? null;
+    if (!cursor) return { bookings, truncated: false };
+  }
+  return { bookings, truncated: true };
+}
+
+/**
+ * Accept or reject a booking request on one of the provider's listings
+ * PATCH /api/bookings/:id/status
+ * @param {number} bookingId
+ * @param {'ACCEPTED'|'REJECTED'} status
+ */
+export async function respondToBookingRequest(bookingId, status) {
+  if (status !== 'ACCEPTED' && status !== 'REJECTED') {
+    throw new Error('Status must be ACCEPTED or REJECTED.');
+  }
+  const response = await apiRequest(`/bookings/${encodeURIComponent(bookingId)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  });
+  return response?.data ?? null;
+}
