@@ -210,7 +210,7 @@ export default function ProfileScreen() {
     ? Boolean(isProfileCompleted && isProviderAdminVerified)
     : isProfileCompleted;
 
-  const listingsCount = providerStats?.listingsCount ?? '—';
+  const soldItemsCount = providerStats?.soldItemsCount ?? '—';
   const rentalsCount = providerStats?.rentalsCount ?? '—';
   const ratingScore =
     providerStats?.rating === undefined
@@ -304,7 +304,7 @@ export default function ProfileScreen() {
           )}
         </View>
 
-        {/* 3. STATS SUMMARY CARD: Rendered for Providers (Listings, Rentals, Rating) */}
+        {/* 3. STATS SUMMARY CARD: Rendered for Providers (Items Sold, Rentals, Rating) */}
         {isProvider && (
           <TouchableOpacity
             style={styles.statsCard}
@@ -314,8 +314,8 @@ export default function ProfileScreen() {
             accessibilityLabel="Open my dashboard"
           >
             <View style={styles.statCol}>
-              <Text style={styles.statNumber}>{listingsCount}</Text>
-              <Text style={styles.statLabel}>Listings</Text>
+              <Text style={styles.statNumber}>{soldItemsCount}</Text>
+              <Text style={styles.statLabel}>Items Sold</Text>
             </View>
 
             <View style={styles.statDivider} />
