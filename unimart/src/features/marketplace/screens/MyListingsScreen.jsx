@@ -381,7 +381,7 @@ export default function MyListingsScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
 
       {/* --- 1. HEADER --- */}
@@ -472,90 +472,93 @@ export default function MyListingsScreen() {
       </ScrollView>
 
       {/* --- 4. LISTINGS FEED --- */}
-      <FlatList
-        data={listingsForActiveTab}
-        style={styles.list}
-        renderItem={renderListingCard}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.listContent}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              loadListings(true);
-              loadDrafts();
-            }}
-            colors={['#2563EB']}
-            tintColor="#2563EB"
-          />
-        }
-        ListEmptyComponent={
-          <View style={styles.emptyContainer}>
-            {loading ? (
-              <ActivityIndicator size="large" color="#2563EB" />
-            ) : (
-              <>
-                <View style={styles.emptyIconCircle}>
-                  <Ionicons
-                    name={activeError ? 'alert-circle-outline' : 'file-tray-outline'}
-                    size={36}
-                    color="#94A3B8"
-                  />
-                </View>
-                <Text style={styles.emptyTitle}>
-                  {activeError
-                    ? 'Could not load items'
-                    : activeTab === 'drafts'
-                      ? 'No drafts saved'
-                      : activeTab === 'suspended'
-                        ? 'No suspended listings'
-                      : 'No listings found'}
-                </Text>
-                <Text style={styles.emptySubtitle}>
-                  {activeError ||
-                    (activeTab === 'active'
-                      ? "You don't have any active listings currently. Post an item to start selling on campus."
-                      : activeTab === 'sold'
-                        ? 'You have not marked any items as sold yet.'
+      <View style={styles.listContainer}>
+        <FlatList
+          data={listingsForActiveTab}
+          style={styles.list}
+          renderItem={renderListingCard}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.listContent}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => {
+                loadListings(true);
+                loadDrafts();
+              }}
+              colors={['#2563EB']}
+              tintColor="#2563EB"
+            />
+          }
+          ListEmptyComponent={
+            <View style={styles.emptyContainer}>
+              {loading ? (
+                <ActivityIndicator size="large" color="#2563EB" />
+              ) : (
+                <>
+                  <View style={styles.emptyIconCircle}>
+                    <Ionicons
+                      name={activeError ? 'alert-circle-outline' : 'file-tray-outline'}
+                      size={36}
+                      color="#94A3B8"
+                    />
+                  </View>
+                  <Text style={styles.emptyTitle}>
+                    {activeError
+                      ? 'Could not load items'
+                      : activeTab === 'drafts'
+                        ? 'No drafts saved'
                         : activeTab === 'suspended'
-                          ? 'Listings suspended by UniMart administration will appear here. Check your notifications for the reason.'
-                          : 'Save an unfinished product listing as a draft to continue it later.')}
-                </Text>
-                {activeError ? (
-                  <TouchableOpacity
-                    style={styles.emptyAddBtn}
-                    onPress={() =>
-                      activeTab === 'drafts' ? loadDrafts() : loadListings()
-                    }
-                  >
-                    <Text style={styles.emptyAddBtnText}>Try Again</Text>
-                  </TouchableOpacity>
-                ) : activeTab === 'active' ? (
-                  <TouchableOpacity
-                    style={styles.emptyAddBtn}
-                    onPress={() => router.push('/postProduct')}
-                  >
-                    <Ionicons name="add-circle" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
-                    <Text style={styles.emptyAddBtnText}>Post a Product</Text>
-                  </TouchableOpacity>
-                ) : null}
-              </>
-            )}
-          </View>
-        }
-      />
+                          ? 'No suspended listings'
+                          : 'No listings found'}
+                  </Text>
+                  <Text style={styles.emptySubtitle}>
+                    {activeError ||
+                      (activeTab === 'active'
+                        ? "You don't have any active listings currently. Post an item to start selling on campus."
+                        : activeTab === 'sold'
+                          ? 'You have not marked any items as sold yet.'
+                          : activeTab === 'suspended'
+                            ? 'Listings suspended by UniMart administration will appear here. Check your notifications for the reason.'
+                            : 'Save an unfinished product listing as a draft to continue it later.')}
+                  </Text>
+                  {activeError ? (
+                    <TouchableOpacity
+                      style={styles.emptyAddBtn}
+                      onPress={() =>
+                        activeTab === 'drafts' ? loadDrafts() : loadListings()
+                      }
+                    >
+                      <Text style={styles.emptyAddBtnText}>Try Again</Text>
+                    </TouchableOpacity>
+                  ) : activeTab === 'active' ? (
+                    <TouchableOpacity
+                      style={styles.emptyAddBtn}
+                      onPress={() => router.push('/postProduct')}
+                    >
+                      <Ionicons name="add-circle" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
+                      <Text style={styles.emptyAddBtnText}>Post a Product</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </>
+              )}
+            </View>
+          }
+        />
+
+        <TouchableOpacity
+          style={styles.fab}
+          onPress={() => router.push('/postProduct')}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="Add a product"
+        >
+          <Ionicons name="add" size={28} color="#FFFFFF" />
+        </TouchableOpacity>
+      </View>
 
       <BottomNav activeTab="marketplace" />
-
-      {/* Floating Action Button */}
-      <TouchableOpacity
-        style={styles.fab}
-        onPress={() => router.push('/postProduct')}
-        activeOpacity={0.85}
-      >
-        <Ionicons name="add" size={28} color="#FFFFFF" />
-      </TouchableOpacity>
 
       {/* Select Buyer Modal when marking item as Sold */}
       <Modal
@@ -793,6 +796,11 @@ const styles = StyleSheet.create({
   },
 
   // Listing Cards
+  listContainer: {
+    flex: 1,
+    position: 'relative',
+  },
+
   listContent: {
     paddingHorizontal: 16,
     paddingTop: 6,
@@ -1060,11 +1068,11 @@ const styles = StyleSheet.create({
   // FAB
   fab: {
     position: 'absolute',
-    bottom: 82,
-    right: 20,
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    bottom: 20,
+    right: 16,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     backgroundColor: '#2563EB',
     alignItems: 'center',
     justifyContent: 'center',
