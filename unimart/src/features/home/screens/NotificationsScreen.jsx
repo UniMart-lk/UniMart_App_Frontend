@@ -59,6 +59,11 @@ export default function NotificationsScreen() {
           pathname: '/chat/[id]',
           params: { id: String(notification.referenceId) },
         });
+      } else if (notification.referenceType === 'MARKETPLACE' && notification.referenceId) {
+        router.push({
+          pathname: '/productDetails',
+          params: { id: String(notification.referenceId) },
+        });
       }
     } catch (openError) {
       Alert.alert('Could not open notification', openError.message);
