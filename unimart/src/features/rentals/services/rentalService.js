@@ -625,3 +625,42 @@ export async function getRentalRequest(bookingId) {
   }
   return booking;
 }
+
+/**
+ * Opens (creating it the first time) the chat between a booking's renter and the listing's provider
+ * POST /api/rentals/requests/:bookingId/conversation
+ * @returns {Promise<{ conversationId: number, role: 'RENTER'|'PROVIDER', otherParticipant: object, booking: object, messages: object[] }>}
+ */
+export async function openRentalConversation(bookingId) {
+  const response = await apiRequest(`/rentals/requests/${encodeURIComponent(bookingId)}/conversation`, { method: 'POST' });
+  const data = response?.data;
+  if (!data || typeof data.conversationId !== 'number' || !Array.isArray(data.messages) || !data.booking) {
+    throw new Error('Invalid conversation response from server.');
+  }
+  return data;
+}
+
+/**
+ * Messages of a rental conversation, oldest first (also marks the ones sent to you as read)
+ * GET /api/rentals/conversations/:id/messages
+ */
+export async function getRentalMessages(conversationId) {
+  const response = await apiRequest(`/rentals/conversations/${encodeURIComponent(conversationId)}/messages`, { method: 'GET' });
+  const messages = response?.data?.messages;
+  if (!Array.isArray(messages)) throw new Error('Invalid messages response from server.');
+  return messages;
+}
+
+/**
+ * Sends a text message in a rental conversation
+ * POST /api/rentals/conversations/:id/messages
+ */
+export async function sendRentalMessage(conversationId, text) {
+  const response = await apiRequest(`/rentals/conversations/${encodeURIComponent(conversationId)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({ text }),
+  });
+  const message = response?.data?.message;
+  if (!message || typeof message.id !== 'number') throw new Error('Invalid message response from server.');
+  return message;
+}

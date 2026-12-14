@@ -1,5 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Image } from 'expo-image';
@@ -110,19 +110,8 @@ export default function RentalRequestDetailsScreen() {
     }
   };
 
-  const contactUrl = request?.providerPhone
-    ? `sms:${request.providerPhone.replace(/[^\d+]/g, '')}`
-    : request?.providerEmail && !request.providerEmail.endsWith('.example')
-      ? `mailto:${request.providerEmail}?subject=${encodeURIComponent(`Rental request ${request.reference}`)}`
-      : null;
-
-  const messageProvider = async () => {
-    if (!contactUrl) return;
-    try {
-      await Linking.openURL(contactUrl);
-    } catch {
-      Alert.alert('Could not open messages', 'No app on this phone can send the message.');
-    }
+  const messageProvider = () => {
+    if (request) router.push({ pathname: '/rentalChat', params: { bookingId: String(request.id) } });
   };
 
   let body;
@@ -222,20 +211,15 @@ export default function RentalRequestDetailsScreen() {
         <TouchableOpacity
           style={styles.messageRow}
           onPress={messageProvider}
-          disabled={!contactUrl}
           accessibilityRole="button"
-          accessibilityState={{ disabled: !contactUrl }}
+          accessibilityHint={`Opens your chat with ${request.providerName}`}
         >
-          <MaterialIcons name="chat-bubble-outline" size={26} color={contactUrl ? '#334155' : '#94A3B8'} />
+          <MaterialIcons name="chat-bubble-outline" size={26} color="#334155" />
           <View style={styles.messageText}>
-            <Text style={[styles.messageTitle, !contactUrl && styles.messageTitleDisabled]}>Message provider</Text>
-            <Text style={styles.messageSubtitle}>
-              {contactUrl
-                ? `Contact ${request.providerName} about this rental`
-                : `${request.providerName} has not shared a phone number or email yet`}
-            </Text>
+            <Text style={styles.messageTitle}>Message provider</Text>
+            <Text style={styles.messageSubtitle}>Keep your rental conversation here</Text>
           </View>
-          {contactUrl ? <Ionicons name="chevron-forward" size={20} color="#64748B" /> : null}
+          <Ionicons name="chevron-forward" size={20} color="#64748B" />
         </TouchableOpacity>
       </ScrollView>
     );
@@ -324,7 +308,6 @@ const styles = StyleSheet.create({
   },
   messageText: { flex: 1, marginLeft: 16, marginRight: 8 },
   messageTitle: { fontSize: 17, fontWeight: '600', color: '#0F172A' },
-  messageTitleDisabled: { color: '#64748B' },
   messageSubtitle: { marginTop: 2, fontSize: 13, color: '#64748B' },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32 },
   stateTitle: { marginTop: 12, fontSize: 17, fontWeight: '700', color: '#0F172A', textAlign: 'center' },

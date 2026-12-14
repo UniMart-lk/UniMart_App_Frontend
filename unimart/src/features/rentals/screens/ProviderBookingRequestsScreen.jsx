@@ -151,7 +151,7 @@ function DetailRow({ icon, label, value }) {
 }
 
 // Full request details with Accept / Reject for pending requests
-function RequestDetailsSheet({ request, busyAction, onClose, onRespond, onOpenListing }) {
+function RequestDetailsSheet({ request, busyAction, onClose, onRespond, onOpenListing, onMessage }) {
   if (!request) return null;
   const badge = getRequestStatusBadge(request.status);
   const imageUrl = getValidImageUrl(request.listingImage);
@@ -226,6 +226,17 @@ function RequestDetailsSheet({ request, busyAction, onClose, onRespond, onOpenLi
               value={request.requestedAt ? formatRequestedAgo(request.requestedAt) : null}
             />
             <DetailRow icon="information-circle-outline" label="Reason" value={request.reason} />
+
+            <TouchableOpacity
+              style={styles.messageButton}
+              onPress={() => onMessage(request)}
+              disabled={busy}
+              accessibilityRole="button"
+              accessibilityHint={`Opens your chat with ${request.renterName}`}
+            >
+              <Ionicons name="chatbubble-ellipses-outline" size={20} color={BLUE} />
+              <Text style={styles.messageButtonText}>Message renter</Text>
+            </TouchableOpacity>
           </ScrollView>
 
           {isPending ? (
@@ -343,6 +354,14 @@ export default function ProviderBookingRequestsScreen() {
       if (request.listingId === null) return;
       setOpenRequestId(null);
       router.push({ pathname: '/rentalDetails', params: { id: String(request.listingId) } });
+    },
+    [router]
+  );
+
+  const messageRenter = useCallback(
+    (request) => {
+      setOpenRequestId(null);
+      router.push({ pathname: '/rentalChat', params: { bookingId: String(request.id) } });
     },
     [router]
   );
@@ -575,6 +594,7 @@ export default function ProviderBookingRequestsScreen() {
         onClose={() => setOpenRequestId(null)}
         onRespond={respond}
         onOpenListing={openListing}
+        onMessage={messageRenter}
       />
     </SafeAreaView>
   );
@@ -730,6 +750,18 @@ const styles = StyleSheet.create({
   detailTextBox: { flex: 1 },
   detailLabel: { fontSize: 12, color: '#64748B' },
   detailValue: { marginTop: 2, fontSize: 15, color: '#0F172A' },
+  messageButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 18,
+    paddingVertical: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    backgroundColor: '#EFF6FF',
+  },
+  messageButtonText: { marginLeft: 8, fontSize: 15, fontWeight: '600', color: BLUE },
   actions: { flexDirection: 'row', paddingHorizontal: 20, paddingTop: 12, gap: 12 },
   actionButton: { flex: 1, height: 48, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   rejectButton: { borderWidth: 1.5, borderColor: '#DC2626', backgroundColor: '#FFFFFF' },
