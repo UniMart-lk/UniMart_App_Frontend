@@ -117,8 +117,12 @@ export default function ProfileScreen() {
   const explicitProviderType = String(user?.providerProfile?.providerType || '').toUpperCase();
   const explicitUserType = String(user?.userProfile?.userType || '').toUpperCase();
 
+  const isExplicitBuyer = user?.role === 'USER' && !user?.providerProfile;
+
   let isExternal = false;
-  if (explicitProviderType.includes('STUDENT')) {
+  if (isExplicitBuyer) {
+    isExternal = explicitUserType === 'EXTERNAL';
+  } else if (explicitProviderType.includes('STUDENT')) {
     isExternal = false;
   } else if (explicitProviderType.includes('EXTERNAL')) {
     isExternal = true;
@@ -138,11 +142,12 @@ export default function ProfileScreen() {
   }
 
   const isProvider =
-    isExternal ||
-    explicitProviderType.length > 0 ||
-    storedBadge === 'STUDENT_PROVIDER' ||
-    user?.role === 'PROVIDER' ||
-    Boolean(user?.providerProfile);
+    !isExplicitBuyer &&
+    (isExternal ||
+      explicitProviderType.length > 0 ||
+      storedBadge === 'STUDENT_PROVIDER' ||
+      user?.role === 'PROVIDER' ||
+      Boolean(user?.providerProfile));
 
   const userType = isProvider
     ? isExternal
