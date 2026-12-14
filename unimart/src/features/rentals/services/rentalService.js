@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+import { File } from 'expo-file-system';
 import { apiRequest } from '../../../services/api';
 import { getUser } from '../../../services/storage';
 
@@ -236,6 +238,57 @@ export async function getRentalById(rentalId) {
 export async function createRental(listing) {
   const response = await apiRequest('/rentals', { method: 'POST', body: JSON.stringify(listing) });
   return toLoadedRental(response?.data, 'create rental');
+}
+
+/**
+ * What the Add Rental form can offer right now (the security deposit needs a server update first)
+ * GET /api/rentals/form-options
+ * @returns {Promise<{ maxPhotos: number, securityDepositAvailable: boolean }>}
+ */
+export async function getRentalFormOptions() {
+  const response = await apiRequest('/rentals/form-options', { method: 'GET' });
+  const data = response?.data ?? {};
+  return {
+    maxPhotos: Number.isInteger(data.maxPhotos) && data.maxPhotos > 0 ? data.maxPhotos : 5,
+    securityDepositAvailable: data.securityDepositAvailable === true,
+  };
+}
+
+/**
+ * Upload one photo chosen with the image picker, for a new rental
+ * POST /api/rentals/images (multipart, field "image")
+ * @param {object} asset - an expo-image-picker asset
+ * @returns {Promise<string>} the photo's public URL, to send in createRental's images
+ */
+export async function uploadRentalPhoto(asset) {
+  const formData = new FormData();
+  const fileName = asset?.fileName || `rental-photo-${Date.now()}.jpg`;
+
+  if (Platform.OS === 'web') {
+    let file = asset?.file;
+    if (!file) {
+      const imageResponse = await fetch(asset.uri);
+      if (!imageResponse.ok) {
+        throw new Error('Could not read the selected photo.');
+      }
+      file = await imageResponse.blob();
+    }
+    formData.append('image', file, fileName);
+  } else {
+    const imageFile = new File(asset.uri);
+    formData.append('image', {
+      name: fileName,
+      type: asset.mimeType || 'image/jpeg',
+      bytes: () => imageFile.bytes(),
+    });
+  }
+
+  const response = await apiRequest('/rentals/images', { method: 'POST', body: formData, timeoutMs: 60000 });
+  const imageUrl = response?.data?.imageUrl;
+  if (typeof imageUrl !== 'string' || imageUrl === '') {
+    throw new Error('Invalid photo upload response from server.');
+  }
+  return imageUrl;
 }
 
 /**

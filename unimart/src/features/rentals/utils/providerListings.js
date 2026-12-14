@@ -44,8 +44,17 @@ export function countListingsByTab(listings) {
   return counts;
 }
 
+/** Oldest listing first (as in the design), by creation time and then id */
+export function sortListingsOldestFirst(listings) {
+  const time = (listing) => {
+    const value = Date.parse(listing?.createdAt);
+    return Number.isFinite(value) ? value : Number.POSITIVE_INFINITY;
+  };
+  return [...(Array.isArray(listings) ? listings : [])].sort((a, b) => time(a) - time(b) || (a?.id ?? 0) - (b?.id ?? 0));
+}
+
 export function filterListingsByTab(listings, tab) {
-  const list = Array.isArray(listings) ? listings : [];
+  const list = sortListingsOldestFirst(listings);
   if (!tab || tab === 'ALL') return list;
   return list.filter((listing) => getListingStatus(listing) === tab);
 }
