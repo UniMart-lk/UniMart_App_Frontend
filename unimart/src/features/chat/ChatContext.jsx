@@ -7,7 +7,6 @@ import React, {
   useEffect,
   useRef,
 } from 'react';
-import { Alert } from 'react-native';
 import { io } from 'socket.io-client';
 import { getBaseUrl } from '../../services/api';
 import chatService from '../../services/chatService';
@@ -266,12 +265,8 @@ export function ChatProvider({ children }) {
       }
     });
 
-    socket.on('notification:new', (notification) => {
+    socket.on('notification:new', () => {
       setNotificationRevision((revision) => revision + 1);
-      Alert.alert(
-        notification.title || 'New notification',
-        notification.content || 'You have a new message.'
-      );
     });
 
     socket.on('connect_error', (error) => {

@@ -809,22 +809,43 @@ export default function ProductDetailsScreen() {
             <TouchableOpacity
               style={[
                 styles.ownerActionBtn,
-                product.status !== 'active' && product.status !== 'sold' && styles.ownerActionBtnDisabled,
+                !['active', 'sold', 'deactivated'].includes(product.status) &&
+                  styles.ownerActionBtnDisabled,
               ]}
-              onPress={() =>
-                product.status === 'sold'
-                  ? router.push({
-                      pathname: '/postProduct',
-                      params: { copyFromProductId: String(product.numericId || product.id) },
-                    })
-                  : openBuyerPicker()
-              }
-              disabled={product.status !== 'active' && product.status !== 'sold'}
+              onPress={() => {
+                const productId = String(product.numericId || product.id);
+                if (product.status === 'sold') {
+                  router.push({
+                    pathname: '/postProduct',
+                    params: { copyFromProductId: productId },
+                  });
+                } else if (product.status === 'deactivated') {
+                  router.push({
+                    pathname: '/postProduct',
+                    params: { editSuspendedProductId: productId },
+                  });
+                } else if (product.status === 'active') {
+                  openBuyerPicker();
+                }
+              }}
+              disabled={!['active', 'sold', 'deactivated'].includes(product.status)}
               accessibilityRole="button"
-              accessibilityLabel={product.status === 'sold' ? 'Publish this item again' : 'Mark product as sold'}
+              accessibilityLabel={
+                product.status === 'sold'
+                  ? 'Publish this item again'
+                  : product.status === 'deactivated'
+                    ? 'Edit suspended product details'
+                    : 'Mark product as sold'
+              }
             >
               <Ionicons
-                name={product.status === 'sold' ? 'refresh-outline' : 'pricetag-outline'}
+                name={
+                  product.status === 'sold'
+                    ? 'refresh-outline'
+                    : product.status === 'deactivated'
+                      ? 'create-outline'
+                      : 'pricetag-outline'
+                }
                 size={20}
                 color="#FFFFFF"
               />
@@ -833,7 +854,9 @@ export default function ProductDetailsScreen() {
                   ? 'Publish Again'
                   : product.status === 'active'
                     ? 'Mark as Sold'
-                    : 'Unavailable'}
+                    : product.status === 'deactivated'
+                      ? 'Edit Product Details'
+                      : 'Unavailable'}
               </Text>
             </TouchableOpacity>
           ) : (
