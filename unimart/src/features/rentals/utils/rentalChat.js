@@ -66,3 +66,38 @@ export function buildChatRows(messages, now = new Date()) {
   }
   return rows;
 }
+
+// Report reasons shown in the chat's report form (keys match the backend)
+export const REPORT_REASONS = [
+  { key: 'INAPPROPRIATE_MESSAGES', label: 'Inappropriate messages' },
+  { key: 'HARASSMENT', label: 'Harassment or abuse' },
+  { key: 'SPAM_OR_SCAM', label: 'Spam or scam' },
+  { key: 'FRAUD', label: 'Fraudulent activity' },
+  { key: 'PERSONAL_INFO', label: 'Sharing personal info' },
+  { key: 'IMPERSONATION', label: 'Impersonation' },
+  { key: 'OTHER', label: 'Other' },
+];
+
+/** Messages whose text contains the search words (case-insensitive); all messages when the search is empty */
+export function searchMessages(messages, query) {
+  const needle = typeof query === 'string' ? query.trim().toLowerCase() : '';
+  if (!needle) return messages;
+  return messages.filter((message) => typeof message.text === 'string' && message.text.toLowerCase().includes(needle));
+}
+
+/** Messages left after "Clear chat": only those newer than the last message that was cleared */
+export function visibleAfterClear(messages, clearedThroughId) {
+  if (!Number.isFinite(clearedThroughId)) return messages;
+  return messages.filter((message) => message.id > clearedThroughId);
+}
+
+/** The badge words under a chat partner's name, e.g. ["Student", "Student Provider", "Verified"] */
+export function getParticipantBadges(participant) {
+  if (!participant) return [];
+  const badges = [];
+  if (participant.userType === 'STUDENT') badges.push('Student');
+  if (participant.providerType === 'STUDENT_PROVIDER') badges.push('Student Provider');
+  if (participant.providerType === 'EXTERNAL_PROVIDER') badges.push('External Provider');
+  if (participant.verified) badges.push('Verified');
+  return badges;
+}

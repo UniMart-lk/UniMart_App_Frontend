@@ -664,3 +664,19 @@ export async function sendRentalMessage(conversationId, text) {
   if (!message || typeof message.id !== 'number') throw new Error('Invalid message response from server.');
   return message;
 }
+
+
+/**
+ * Reports the other person in a rental chat to the UniMart admins
+ * POST /api/rentals/conversations/:id/report
+ * @param {number} conversationId
+ * @param {string} reason one of the keys of REPORT_REASONS in utils/rentalChat.js
+ * @param {string} [details]
+ */
+export async function reportRentalChatUser(conversationId, reason, details) {
+  const response = await apiRequest(`/rentals/conversations/${encodeURIComponent(conversationId)}/report`, {
+    method: 'POST',
+    body: JSON.stringify({ reason, ...(details ? { details } : {}) }),
+  });
+  return response?.data?.report ?? null;
+}
