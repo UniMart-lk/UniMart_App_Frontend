@@ -24,17 +24,22 @@ import {
   openRentalConversation,
   reportRentalChatUser,
   sendRentalMessage,
+  setRentalChatBlocked,
+  setRentalChatMuted,
 } from '../services/rentalService';
 import { getValidImageUrl } from '../components/RentalCard';
 import RentalChatOptionsSheet from '../components/RentalChatOptionsSheet';
 import RentalReportUserSheet from '../components/RentalReportUserSheet';
+import RentalBlockUserDialog from '../components/RentalBlockUserDialog';
 import { getInitials } from '../utils/rentalDetails';
 import {
   QUICK_REPLIES,
   buildChatRows,
   formatChatBookingLine,
   formatMessageTime,
+  getBlockNotice,
   mergeMessages,
+  normalizeChatSafety,
   searchMessages,
   visibleAfterClear,
 } from '../utils/rentalChat';
@@ -44,6 +49,8 @@ const POLL_MS = 5000;
 const MAX_LENGTH = 2000;
 // "Clear chat" only hides messages on this phone: the id of the last cleared message, per conversation
 const clearedKey = (conversationId) => `rentalChat.clearedThrough.${conversationId}`;
+const SAFETY_NOT_READY =
+  'Block and mute will work after the next UniMart server update. You can still report this user from the menu.';
 
 function Avatar({ name, url, size = 44 }) {
   const imageUrl = getValidImageUrl(url);
@@ -117,6 +124,9 @@ export default function RentalChatScreen() {
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
   const [clearedThroughId, setClearedThroughId] = useState(null);
+  const [blockOpen, setBlockOpen] = useState(false);
+  const [muteBusy, setMuteBusy] = useState(false);
+  const [unblocking, setUnblocking] = useState(false);
 
   const open = useCallback(async () => {
     if (!bookingId) {
@@ -175,9 +185,14 @@ export default function RentalChatScreen() {
       } catch (sendError) {
         setMessages((current) => current.map((m) => (m.id === tempMessage.id ? { ...m, pending: false, failed: true } : m)));
         if (sendError?.status === 401) Alert.alert('Session expired', 'Please log in again to send messages.');
+        // 403: a block was added since the chat opened; reload so the blocked notice replaces the message box
+        if (sendError?.status === 403) {
+          Alert.alert('Message not sent', getRentalErrorMessage(sendError, 'You can no longer message this person.'));
+          open();
+        }
       }
     },
-    [conversationId]
+    [conversationId, open]
   );
 
   const send = useCallback(
@@ -301,6 +316,68 @@ export default function RentalChatScreen() {
     setReportOpen(true);
   };
 
+  const safety = normalizeChatSafety(chat?.safety);
+  const updateSafety = (next) => {
+    if (next) setChat((current) => (current ? { ...current, safety: next } : current));
+  };
+
+  const toggleMute = async (nextMuted) => {
+    if (!safety.available) {
+      Alert.alert('Not available yet', SAFETY_NOT_READY);
+      return;
+    }
+    const previous = chat?.safety;
+    updateSafety({ ...safety, muted: nextMuted });
+    setMuteBusy(true);
+    try {
+      updateSafety(await setRentalChatMuted(conversationId, nextMuted));
+    } catch (muteError) {
+      updateSafety(previous);
+      Alert.alert('Could not update notifications', getRentalErrorMessage(muteError, 'Please try again.'));
+    } finally {
+      setMuteBusy(false);
+    }
+  };
+
+  const unblock = () => {
+    Alert.alert(`Unblock ${other?.name ?? 'this user'}?`, 'You will be able to message each other again in rental chats.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Unblock',
+        onPress: async () => {
+          setUnblocking(true);
+          try {
+            updateSafety(await setRentalChatBlocked(conversationId, false));
+          } catch (unblockError) {
+            Alert.alert('Could not unblock', getRentalErrorMessage(unblockError, 'Please try again.'));
+          } finally {
+            setUnblocking(false);
+          }
+        },
+      },
+    ]);
+  };
+
+  const openBlock = () => {
+    setOptionsOpen(false);
+    if (!safety.available) {
+      Alert.alert('Not available yet', SAFETY_NOT_READY);
+    } else if (safety.blockedByMe) {
+      unblock();
+    } else {
+      setBlockOpen(true);
+    }
+  };
+
+  const confirmBlock = async () => {
+    try {
+      updateSafety(await setRentalChatBlocked(conversationId, true));
+    } catch (blockError) {
+      throw new Error(getRentalErrorMessage(blockError, 'Could not block this user. Please try again.'));
+    }
+    setBlockOpen(false);
+  };
+
   const submitReport = async (reason, details) => {
     try {
       await reportRentalChatUser(conversationId, reason, details);
@@ -324,6 +401,7 @@ export default function RentalChatScreen() {
   const other = chat?.otherParticipant;
   const roleLabel = other?.role === 'PROVIDER' ? 'Rental provider' : 'Renter';
   const quickReplies = QUICK_REPLIES[chat?.role] ?? QUICK_REPLIES.RENTER;
+  const blockNotice = getBlockNotice(chat?.safety, other?.name);
 
   let body;
   if (status === 'loading') {
@@ -407,6 +485,27 @@ export default function RentalChatScreen() {
           </Text>
         ) : null}
 
+        {blockNotice ? (
+          <View style={styles.blockedBar} accessibilityRole="summary">
+            <Ionicons name="ban" size={22} color="#EF4444" />
+            <View style={styles.blockedTextBox}>
+              <Text style={styles.blockedTitle}>{blockNotice.title}</Text>
+              <Text style={styles.blockedText}>{blockNotice.text}</Text>
+            </View>
+            {blockNotice.canUnblock ? (
+              <TouchableOpacity
+                style={styles.unblockButton}
+                onPress={unblock}
+                disabled={unblocking}
+                accessibilityRole="button"
+                accessibilityLabel={`Unblock ${other?.name ?? 'this user'}`}
+              >
+                {unblocking ? <ActivityIndicator color={BLUE} /> : <Text style={styles.unblockText}>Unblock</Text>}
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : (
+        <>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -442,6 +541,8 @@ export default function RentalChatScreen() {
             <Ionicons name="arrow-up" size={24} color="#FFFFFF" />
           </TouchableOpacity>
         </View>
+        </>
+        )}
       </>
     );
   }
@@ -513,6 +614,16 @@ export default function RentalChatScreen() {
         onSearch={startSearch}
         onClearChat={clearChat}
         onReport={openReport}
+        safety={safety}
+        muteBusy={muteBusy}
+        onToggleMute={toggleMute}
+        onBlock={openBlock}
+      />
+      <RentalBlockUserDialog
+        visible={blockOpen}
+        name={other?.name ?? 'this user'}
+        onCancel={() => setBlockOpen(false)}
+        onConfirm={confirmBlock}
       />
       <RentalReportUserSheet
         visible={reportOpen}
@@ -625,6 +736,30 @@ const styles = StyleSheet.create({
   },
   sendButton: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: BLUE },
   sendButtonDisabled: { backgroundColor: '#93C5FD' },
+  blockedBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
+  },
+  blockedTextBox: { flex: 1, marginLeft: 12 },
+  blockedTitle: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
+  blockedText: { marginTop: 2, fontSize: 13, color: '#64748B' },
+  unblockButton: {
+    minWidth: 92,
+    minHeight: 40,
+    marginLeft: 12,
+    paddingHorizontal: 16,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: BLUE,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unblockText: { fontSize: 15, fontWeight: '600', color: BLUE },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, paddingVertical: 32 },
   stateTitle: { marginTop: 12, fontSize: 16, fontWeight: '700', color: '#0F172A', textAlign: 'center' },
   stateText: { marginTop: 6, fontSize: 14, color: '#64748B', textAlign: 'center' },

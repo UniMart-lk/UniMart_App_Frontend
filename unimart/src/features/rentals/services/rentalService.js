@@ -631,8 +631,14 @@ export async function getRentalRequest(bookingId) {
  * POST /api/rentals/requests/:bookingId/conversation
  * @returns {Promise<{ conversationId: number, role: 'RENTER'|'PROVIDER', otherParticipant: object, booking: object, messages: object[] }>}
  */
+const CHAT_OPEN_TIMEOUT_MS = 30000;
+
 export async function openRentalConversation(bookingId) {
-  const response = await apiRequest(`/rentals/requests/${encodeURIComponent(bookingId)}/conversation`, { method: 'POST' });
+  // Opening runs several queries on the shared database, so it gets more time than the 12 s default
+  const response = await apiRequest(`/rentals/requests/${encodeURIComponent(bookingId)}/conversation`, {
+    method: 'POST',
+    timeoutMs: CHAT_OPEN_TIMEOUT_MS,
+  });
   const data = response?.data;
   if (!data || typeof data.conversationId !== 'number' || !Array.isArray(data.messages) || !data.booking) {
     throw new Error('Invalid conversation response from server.');
@@ -679,4 +685,22 @@ export async function reportRentalChatUser(conversationId, reason, details) {
     body: JSON.stringify({ reason, ...(details ? { details } : {}) }),
   });
   return response?.data?.report ?? null;
+}
+
+/** Blocks (true) or unblocks (false) the other person of a rental chat; returns the new safety state */
+export async function setRentalChatBlocked(conversationId, blocked) {
+  const response = await apiRequest(`/rentals/conversations/${encodeURIComponent(conversationId)}/block`, {
+    method: 'PUT',
+    body: JSON.stringify({ blocked: Boolean(blocked) }),
+  });
+  return response?.data?.safety ?? null;
+}
+
+/** Turns this rental chat's new-message notifications off (true) or on (false); returns the new safety state */
+export async function setRentalChatMuted(conversationId, muted) {
+  const response = await apiRequest(`/rentals/conversations/${encodeURIComponent(conversationId)}/mute`, {
+    method: 'PUT',
+    body: JSON.stringify({ muted: Boolean(muted) }),
+  });
+  return response?.data?.safety ?? null;
 }

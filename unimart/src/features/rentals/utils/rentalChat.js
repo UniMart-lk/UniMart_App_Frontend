@@ -101,3 +101,41 @@ export function getParticipantBadges(participant) {
   if (participant.verified) badges.push('Verified');
   return badges;
 }
+
+/** Block and mute state from the server, with safe defaults when it is missing */
+export function normalizeChatSafety(safety) {
+  return {
+    available: Boolean(safety?.available),
+    blockedByMe: Boolean(safety?.blockedByMe),
+    blockedMe: Boolean(safety?.blockedMe),
+    muted: Boolean(safety?.muted),
+  };
+}
+
+/**
+ * What replaces the message box when a block is in place, or null when the chat is open.
+ * A block the user made comes first, because only they can undo it.
+ */
+export function getBlockNotice(safety, name) {
+  const state = normalizeChatSafety(safety);
+  const who = typeof name === 'string' && name.trim() ? name.trim() : 'this user';
+  if (state.blockedByMe) {
+    return {
+      title: `You blocked ${who}`,
+      text: "You can't message each other in rental chats until you unblock them.",
+      canUnblock: true,
+    };
+  }
+  if (state.blockedMe) {
+    return { title: "You can't reply to this conversation", text: 'You can no longer message this person.', canUnblock: false };
+  }
+  return null;
+}
+
+/** What blocking does, as listed in the Block dialog (only what the app really enforces) */
+export const BLOCK_EFFECTS = [
+  "They won't be able to message you in any rental chat",
+  "You won't be able to message them until you unblock",
+  "They won't be told that you blocked them",
+  'You can unblock them anytime from this chat',
+];
