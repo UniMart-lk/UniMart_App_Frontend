@@ -14,9 +14,9 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { getRentalErrorMessage, searchRentals } from '../services/rentalService';
+import { getCurrentProviderId, getRentalErrorMessage, searchRentals } from '../services/rentalService';
 import RentalCard from '../components/RentalCard';
 import RentalSearchFilterModal from '../components/RentalSearchFilterModal';
 import RentalDateRangeModal from '../components/RentalDateRangeModal';
@@ -99,6 +99,20 @@ export default function RentalFeedScreen() {
   const [sortSheetVisible, setSortSheetVisible] = useState(false);
   // While the renter's location is being read for "Nearest"
   const [locating, setLocating] = useState(false);
+  // Providers get their incoming "Booking Requests" from the blue button; renters get "My Requests".
+  const [isProvider, setIsProvider] = useState(false);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      getCurrentProviderId().then((providerId) => {
+        if (active) setIsProvider(providerId !== null);
+      });
+      return () => {
+        active = false;
+      };
+    }, [])
+  );
   const isLocating = useRef(false);
   // The renter's last known location, so cards can show distances; only ever read with permission already granted
   // or after the renter chose "Nearest" (read in callbacks only)
@@ -510,11 +524,11 @@ export default function RentalFeedScreen() {
         </View>
         <Pressable
           style={({ pressed }) => [styles.calendarButton, pressed && styles.fabPressed]}
-          onPress={() => router.push('/myRentalRequests')}
+          onPress={() => router.push(isProvider ? '/bookingRequests' : '/myRentalRequests')}
           accessibilityRole="button"
-          accessibilityLabel="My rental requests"
+          accessibilityLabel={isProvider ? 'Booking requests for your rentals' : 'My rental requests'}
         >
-          <Ionicons name="document-text-outline" size={22} color="#FFFFFF" />
+          <Ionicons name={isProvider ? 'clipboard-outline' : 'document-text-outline'} size={22} color="#FFFFFF" />
         </Pressable>
       </View>
 
