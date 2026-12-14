@@ -19,9 +19,10 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import marketplaceService from '../../../services/marketplaceService';
+import marketplaceDraftService from '../../../services/marketplaceDraftService';
 
 
 
@@ -99,6 +100,14 @@ const CATEGORY_DEFAULT_SPECS = {
 
 export default function PostProductScreen() {
   const router = useRouter();
+  const {
+    draftId: rawDraftId,
+    copyFromProductId: rawCopyFromProductId,
+  } = useLocalSearchParams();
+  const routeDraftId = Array.isArray(rawDraftId) ? rawDraftId[0] : rawDraftId;
+  const routeCopyFromProductId = Array.isArray(rawCopyFromProductId)
+    ? rawCopyFromProductId[0]
+    : rawCopyFromProductId;
 
   // --- FORM STATE ---
   const [photos, setPhotos] = useState([]);
@@ -129,7 +138,87 @@ export default function PostProductScreen() {
   const [isPublishSuccessVisible, setIsPublishSuccessVisible] = useState(false);
   const [publishedProductId, setPublishedProductId] = useState(null);
   const [savedDraftAlert, setSavedDraftAlert] = useState(false);
+  const [savedDraftId, setSavedDraftId] = useState(routeDraftId ? String(routeDraftId) : null);
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isLoadingProductCopy, setIsLoadingProductCopy] = useState(
+    Boolean(routeCopyFromProductId && !routeDraftId)
+  );
+
+  React.useEffect(() => {
+    if (!routeDraftId) return undefined;
+    let isCurrent = true;
+    marketplaceDraftService
+      .getDraft(routeDraftId)
+      .then((draft) => {
+        if (!draft) throw new Error('This draft could not be found.');
+        if (!isCurrent) return;
+        setPhotos(Array.isArray(draft.photos) ? draft.photos : []);
+        setTitle(draft.title || '');
+        setCategory(draft.category || '');
+        setDescription(draft.description || '');
+        setCondition(draft.condition || '');
+        setPrice(draft.price || '');
+        setLocation(draft.location || '');
+        setDetailedAddress(draft.detailedAddress || '');
+        setProviderType(draft.providerType || 'student');
+        setAllowNegotiation(draft.allowNegotiation !== false);
+        setDetails(Array.isArray(draft.details) ? draft.details : []);
+        setSavedDraftId(draft.id);
+        setSavedDraftAlert(true);
+      })
+      .catch((error) => {
+        if (isCurrent) {
+          Alert.alert('Could not open draft', error.message || 'Please try again.');
+        }
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, [routeDraftId]);
+
+  React.useEffect(() => {
+    if (!routeCopyFromProductId || routeDraftId) return undefined;
+    let isCurrent = true;
+    marketplaceService
+      .getProductById(routeCopyFromProductId)
+      .then((product) => {
+        if (!isCurrent) return;
+        const address = product.locationDetails?.address || '';
+        const locationSuffix = product.location ? `, ${product.location}` : '';
+        const detailedAddress =
+          locationSuffix && address.endsWith(locationSuffix)
+            ? address.slice(0, -locationSuffix.length)
+            : '';
+
+        setPhotos(
+          (Array.isArray(product.images) ? product.images : [])
+            .filter((image) => image && !image.includes('via.placeholder.com'))
+            .slice(0, 5)
+        );
+        setTitle(product.title || '');
+        setCategory(product.category || '');
+        setDescription(product.description || '');
+        setCondition(product.condition || '');
+        setPrice(String(product.numericPrice ?? ''));
+        setLocation(product.location || '');
+        setDetailedAddress(detailedAddress);
+        setProviderType(product.providerType || 'student');
+        setAllowNegotiation(product.allowNegotiation !== false);
+        setDetails(Array.isArray(product.details) ? product.details : []);
+      })
+      .catch((error) => {
+        if (isCurrent) {
+          Alert.alert('Could not copy listing', error.message || 'Please try again.');
+        }
+      })
+      .finally(() => {
+        if (isCurrent) setIsLoadingProductCopy(false);
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, [routeCopyFromProductId, routeDraftId]);
 
   // --- CATEGORY SELECTION ---
   const handleSelectCategory = (selectedCat) => {
@@ -222,13 +311,34 @@ export default function PostProductScreen() {
   };
 
   // --- SAVE DRAFT ---
-  const handleSaveDraft = () => {
-    setSavedDraftAlert(true);
-    Alert.alert(
-      'Draft Saved',
-      'Your product listing details have been saved as a draft. You can continue editing or publish later.',
-      [{ text: 'OK' }]
-    );
+  const handleSaveDraft = async () => {
+    if (isSavingDraft) return;
+    setIsSavingDraft(true);
+    try {
+      const savedDraft = await marketplaceDraftService.saveDraft(
+        {
+          photos,
+          title: title.trim(),
+          category,
+          description: description.trim(),
+          condition,
+          price,
+          location: location.trim(),
+          detailedAddress: detailedAddress.trim(),
+          providerType,
+          allowNegotiation,
+          details,
+        },
+        savedDraftId
+      );
+      setSavedDraftId(savedDraft.id);
+      setSavedDraftAlert(true);
+      Alert.alert('Draft Saved', 'Your listing draft is saved on this device.');
+    } catch (error) {
+      Alert.alert('Draft not saved', error.message || 'Could not save your listing draft.');
+    } finally {
+      setIsSavingDraft(false);
+    }
   };
 
   // --- VALIDATE AND PUBLISH ---
@@ -291,6 +401,13 @@ export default function PostProductScreen() {
       if (!created?.id) {
         throw new Error('The server did not confirm that the product was saved.');
       }
+      if (savedDraftId) {
+        try {
+          await marketplaceDraftService.deleteDraft(savedDraftId);
+        } catch (draftError) {
+          console.warn('Published draft could not be removed from local storage:', draftError.message);
+        }
+      }
       setPublishedProductId(created.id);
       setIsPublishSuccessVisible(true);
     } catch (apiError) {
@@ -317,9 +434,14 @@ export default function PostProductScreen() {
 
         <Text style={styles.headerTitle}>Sell Item</Text>
 
-        <TouchableOpacity onPress={handleSaveDraft} style={styles.draftHeaderBtn} activeOpacity={0.7}>
+        <TouchableOpacity
+          onPress={handleSaveDraft}
+          style={styles.draftHeaderBtn}
+          activeOpacity={0.7}
+          disabled={isSavingDraft}
+        >
           <Text style={styles.draftHeaderText}>
-            {savedDraftAlert ? 'Draft ✓' : 'Draft'}
+            {isSavingDraft ? 'Saving...' : savedDraftAlert ? 'Draft ✓' : 'Draft'}
           </Text>
         </TouchableOpacity>
       </View>
@@ -750,21 +872,26 @@ export default function PostProductScreen() {
         <TouchableOpacity
           style={styles.draftBtn}
           onPress={handleSaveDraft}
+          disabled={isSavingDraft || isSubmitting || isUploadingPhotos || isLoadingProductCopy}
           activeOpacity={0.8}
         >
-          <Text style={styles.draftBtnText}>Save as Draft</Text>
+          <Text style={styles.draftBtnText}>
+            {isSavingDraft ? 'Saving...' : 'Save as Draft'}
+          </Text>
         </TouchableOpacity>
 
         <TouchableOpacity
           style={[styles.publishBtn, isSubmitting && { opacity: 0.7 }]}
           onPress={handlePublish}
-          disabled={isSubmitting || isUploadingPhotos}
+          disabled={isSubmitting || isUploadingPhotos || isLoadingProductCopy}
           activeOpacity={0.85}
         >
-          {isSubmitting ? (
+          {isSubmitting || isLoadingProductCopy ? (
             <ActivityIndicator color="#FFFFFF" size="small" />
           ) : (
-            <Text style={styles.publishBtnText}>Publish Listing</Text>
+            <Text style={styles.publishBtnText}>
+              {routeCopyFromProductId ? 'Publish Again' : 'Publish Listing'}
+            </Text>
           )}
         </TouchableOpacity>
       </View>
@@ -952,7 +1079,10 @@ export default function PostProductScreen() {
                 style={styles.successPrimaryBtn}
                 onPress={() => {
                   setIsPublishSuccessVisible(false);
-                  router.replace('/marketplace');
+                  router.replace({
+                    pathname: '/marketplace',
+                    params: { newProductId: String(publishedProductId) },
+                  });
                 }}
               >
                 <Ionicons name="grid-outline" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
