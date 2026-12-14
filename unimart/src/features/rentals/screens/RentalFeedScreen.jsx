@@ -629,7 +629,7 @@ export default function RentalFeedScreen() {
         <View style={styles.fabColumn} pointerEvents="box-none">
           <Pressable
             style={({ pressed }) => [styles.fabStacked, pressed && styles.fabPressed]}
-            onPress={() => router.push('/myRentals')}
+            onPress={() => router.push('/providerRentals')}
             accessibilityRole="button"
             accessibilityLabel="My rental listings and inventory"
           >
