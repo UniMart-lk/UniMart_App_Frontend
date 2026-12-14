@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, Pressable, FlatList, ActivityIndicator, StyleSheet } from 'react-native';
+import { View, Text, Pressable, FlatList, ActivityIndicator, StyleSheet, Linking, Alert } from 'react-native';
 import { Image } from 'expo-image';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import RentalMap, { getRentalCoordinate } from '../components/RentalMap';
+import AerialRentalMap from '../components/AerialRentalMap';
+import { getRentalCoordinate } from '../components/RentalMap';
+import { getRentalDirectionsUrl } from '../utils/rentalDirections';
 import RentalSearchFilterModal from '../components/RentalSearchFilterModal';
 import { formatRentalPrice, getValidImageUrl } from '../components/RentalCard';
 import { getRentalErrorMessage, searchRentals } from '../services/rentalService';
@@ -195,27 +197,59 @@ export default function RentalsNearbyScreen() {
     [router]
   );
 
-  // Tapping a pin highlights its card and scrolls it into view
+  // Tapping a pin shows where to pick it up, highlights its card and scrolls it into view; tapping it again hides it
   const selectRentalOnMap = useCallback(
     (rental) => {
       const id = String(rental.id);
+      if (id === selectedId) {
+        setSelectedId(null);
+        return;
+      }
       setSelectedId(id);
       const index = rentals.findIndex((item) => String(item.id) === id);
       if (index >= 0) listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
     },
+    [rentals, selectedId]
+  );
+
+  const openDirections = useCallback(async (rental) => {
+    const url = getRentalDirectionsUrl(rental);
+    if (!url) return;
+    try {
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert('Could Not Open Maps', 'Directions could not be opened on this phone.');
+    }
+  }, []);
+
+  // Rentals with a pickup point on the map (equipment listings have only a place name)
+  const mapPins = useMemo(
+    () =>
+      rentals
+        .map((rental) => ({ rental, coordinate: getRentalCoordinate(rental) }))
+        .filter((item) => item.coordinate)
+        .map(({ rental, coordinate }) => ({ rental, latitude: coordinate.latitude, longitude: coordinate.longitude })),
     [rentals]
   );
+  const selectedRental = mapPins.find((pin) => String(pin.rental.id) === selectedId)?.rental ?? null;
 
   const sheetHeight = SHEET_BASE_HEIGHT + insets.bottom;
   // Stable objects so the memoized map does not re-render on unrelated state changes
-  const mapPadding = useMemo(() => ({ top: insets.top + 64, right: 0, bottom: sheetHeight, left: 0 }), [insets.top, sheetHeight]);
+  const mapPadding = useMemo(
+    () => ({ top: insets.top + 64, right: 60, bottom: sheetHeight + FAB_SIZE + FAB_GAP, left: 0 }),
+    [insets.top, sheetHeight]
+  );
+  const userLocation = useMemo(
+    () => (hasLocation ? { latitude: filters.latitude, longitude: filters.longitude } : null),
+    [hasLocation, filters.latitude, filters.longitude]
+  );
 
   const renderCard = useCallback(
     ({ item }) => <NearbyRentalCard item={item} selected={String(item.id) === selectedId} onPress={openRentalDetails} />,
     [selectedId, openRentalDetails]
   );
 
-  const unmappedCount = rentals.filter((rental) => !getRentalCoordinate(rental)).length;
+  const unmappedCount = rentals.length - mapPins.length;
   const activeFilterCount = countActiveFilters(filters);
 
   let sheetBody;
@@ -266,13 +300,23 @@ export default function RentalsNearbyScreen() {
     <View style={styles.container}>
       <StatusBar style="dark" />
 
-      <RentalMap
-        rentals={rentals}
-        onRentalPress={selectRentalOnMap}
-        selectedRentalId={selectedId}
-        mapPadding={mapPadding}
-        showsUserLocation={hasLocation}
+      <AerialRentalMap
+        pins={mapPins}
+        selectedId={selectedId}
+        onPinPress={selectRentalOnMap}
+        padding={mapPadding}
+        userLocation={userLocation}
         style={StyleSheet.absoluteFill}
+        callout={
+          selectedRental ? (
+            <PinCallout
+              rental={selectedRental}
+              onDirections={openDirections}
+              onOpen={openRentalDetails}
+              onClose={() => setSelectedId(null)}
+            />
+          ) : null
+        }
       />
 
       {/* Floating header from the design: back, title pill and filters */}
@@ -354,6 +398,55 @@ export default function RentalsNearbyScreen() {
   );
 }
 
+/**
+ * Bubble above a tapped pin: where to pick the rental up, with directions and a link to its details
+ */
+function PinCallout({ rental, onDirections, onOpen, onClose }) {
+  const title = typeof rental.title === 'string' && rental.title.trim() ? rental.title.trim() : 'Rental';
+  const place = typeof rental.vehicle?.pickupLocationName === 'string' ? rental.vehicle.pickupLocationName.trim() : '';
+  const distance = formatDistance(rental.search?.distanceKm);
+  const price = formatRentalPrice(rental.rentalPrice, rental.rentalPeriod);
+  return (
+    <View style={styles.callout}>
+      <View style={styles.calloutHeader}>
+        <Text style={styles.calloutTitle} numberOfLines={1}>
+          {title}
+        </Text>
+        <Pressable onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close">
+          <Ionicons name="close" size={16} color="#64748B" />
+        </Pressable>
+      </View>
+      <View style={styles.calloutPlaceRow}>
+        <Ionicons name="location-sharp" size={13} color="#2563EB" />
+        <Text style={styles.calloutPlace} numberOfLines={2}>
+          {[place || 'Pickup point', distance].filter(Boolean).join(' · ')}
+        </Text>
+      </View>
+      {price ? <Text style={styles.calloutPrice}>{price}</Text> : null}
+      <View style={styles.calloutActions}>
+        <Pressable
+          style={({ pressed }) => [styles.calloutButton, styles.calloutButtonPrimary, pressed && styles.cardPressed]}
+          onPress={() => onDirections(rental)}
+          accessibilityRole="button"
+          accessibilityLabel={`Get directions to ${place || title}`}
+        >
+          <Ionicons name="navigate" size={13} color="#FFFFFF" />
+          <Text style={styles.calloutButtonPrimaryText}>Directions</Text>
+        </Pressable>
+        <Pressable
+          style={({ pressed }) => [styles.calloutButton, pressed && styles.cardPressed]}
+          onPress={() => onOpen(rental)}
+          accessibilityRole="button"
+          accessibilityLabel={`View ${title}`}
+        >
+          <Text style={styles.calloutButtonText}>View</Text>
+        </Pressable>
+      </View>
+      <View style={styles.calloutArrow} />
+    </View>
+  );
+}
+
 function CardGap() {
   return <View style={{ width: CARD_GAP }} />;
 }
@@ -370,6 +463,84 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#E2E8F0',
+  },
+  callout: {
+    width: 240,
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    ...shadow,
+  },
+  calloutHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  calloutTitle: {
+    flex: 1,
+    marginRight: 8,
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  calloutPlaceRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginTop: 4,
+  },
+  calloutPlace: {
+    flex: 1,
+    marginLeft: 3,
+    fontSize: 12,
+    color: '#475569',
+  },
+  calloutPrice: {
+    marginTop: 3,
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#2563EB',
+  },
+  calloutActions: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 8,
+  },
+  calloutButton: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#2563EB',
+  },
+  calloutButtonPrimary: {
+    backgroundColor: '#2563EB',
+  },
+  calloutButtonText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#2563EB',
+  },
+  calloutButtonPrimaryText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
+  calloutArrow: {
+    position: 'absolute',
+    bottom: -8,
+    alignSelf: 'center',
+    width: 0,
+    height: 0,
+    borderLeftWidth: 8,
+    borderRightWidth: 8,
+    borderTopWidth: 8,
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
+    borderTopColor: '#FFFFFF',
   },
   header: {
     position: 'absolute',
