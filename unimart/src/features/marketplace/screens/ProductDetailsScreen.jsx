@@ -10,6 +10,9 @@ import {
   Dimensions,
   Alert,
   Share,
+  Modal,
+  ActivityIndicator,
+  TextInput,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
@@ -18,6 +21,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
 import marketplaceService from '../../../services/marketplaceService';
+import { getUser } from '../../../services/storage';
 import WriteReviewModal from '../components/WriteReviewModal';
 import { useChat } from '../../chat/ChatContext';
 import BottomNav from '../../../components/BottomNav';
@@ -36,8 +40,34 @@ export default function ProductDetailsScreen() {
   const [similarProducts, setSimilarProducts] = useState([]);
   const [isLoadingProduct, setIsLoadingProduct] = useState(true);
   const [isStartingChat, setIsStartingChat] = useState(false);
+  const [currentUser, setCurrentUser] = useState(undefined);
+  const [isBuyerPickerVisible, setIsBuyerPickerVisible] = useState(false);
+  const [buyerCandidates, setBuyerCandidates] = useState([]);
+  const [buyerSearchQuery, setBuyerSearchQuery] = useState('');
+  const [isLoadingBuyers, setIsLoadingBuyers] = useState(false);
+  const [isMarkingSold, setIsMarkingSold] = useState(false);
   const [productError, setProductError] = useState('');
   const [product, setProduct] = useState(null);
+
+  React.useEffect(() => {
+    let isCurrent = true;
+    getUser().then((user) => {
+      if (isCurrent) setCurrentUser(user);
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, []);
+
+  const isOwner =
+    Number(currentUser?.providerProfile?.id) > 0 &&
+    Number(currentUser.providerProfile.id) === Number(product?.provider?.id);
+  const normalizedBuyerSearch = buyerSearchQuery.trim().toLocaleLowerCase();
+  const filteredBuyerCandidates = buyerCandidates.filter((candidate) =>
+    [candidate.name, candidate.email].some((value) =>
+      value?.toLocaleLowerCase().includes(normalizedBuyerSearch)
+    )
+  );
 
   const handleChatWithSeller = async () => {
     if (isStartingChat) return;
@@ -56,6 +86,43 @@ export default function ProductDetailsScreen() {
       );
     } finally {
       setIsStartingChat(false);
+    }
+  };
+
+  const openBuyerPicker = async () => {
+    setIsBuyerPickerVisible(true);
+    setIsLoadingBuyers(true);
+    setBuyerSearchQuery('');
+    try {
+      const candidates = await marketplaceService.getBuyerCandidates(
+        product.numericId || product.id
+      );
+      setBuyerCandidates(candidates);
+    } catch (error) {
+      Alert.alert('Could not load buyers', error.message || 'Please try again.');
+      setIsBuyerPickerVisible(false);
+    } finally {
+      setIsLoadingBuyers(false);
+    }
+  };
+
+  const handleMarkAsSold = async (buyerId = null) => {
+    if (isMarkingSold) return;
+    setIsMarkingSold(true);
+    try {
+      const updatedProduct = await marketplaceService.updateProductStatus(
+        product.numericId || product.id,
+        'sold',
+        buyerId
+      );
+      if (!updatedProduct) throw new Error('The product status was not updated.');
+      setProduct((currentProduct) => ({ ...currentProduct, ...updatedProduct }));
+      setIsBuyerPickerVisible(false);
+      Alert.alert('Product marked as sold', 'The listing has been updated.');
+    } catch (error) {
+      Alert.alert('Update failed', error.message || 'Could not mark this product as sold.');
+    } finally {
+      setIsMarkingSold(false);
     }
   };
 
@@ -736,21 +803,61 @@ export default function ProductDetailsScreen() {
       </ScrollView>
 
       {/* 3. STICKY BOTTOM ACTION BAR */}
-      <View style={styles.bottomBar}>
-        <TouchableOpacity
-          style={styles.chatBtn}
-          onPress={handleChatWithSeller}
-          disabled={isStartingChat}
-        >
-          <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
-          <Text style={styles.chatBtnText}>
-            {isStartingChat ? 'Opening chat...' : 'Chat with Seller'}
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.reportBtn} onPress={() => Alert.alert('Report', 'Report listing')}>
-          <Ionicons name="flag-outline" size={20} color="#2563EB" />
-        </TouchableOpacity>
-      </View>
+      {currentUser !== undefined && (
+        <View style={styles.bottomBar}>
+          {isOwner ? (
+            <TouchableOpacity
+              style={[
+                styles.ownerActionBtn,
+                product.status !== 'active' && product.status !== 'sold' && styles.ownerActionBtnDisabled,
+              ]}
+              onPress={() =>
+                product.status === 'sold'
+                  ? router.push({
+                      pathname: '/postProduct',
+                      params: { copyFromProductId: String(product.numericId || product.id) },
+                    })
+                  : openBuyerPicker()
+              }
+              disabled={product.status !== 'active' && product.status !== 'sold'}
+              accessibilityRole="button"
+              accessibilityLabel={product.status === 'sold' ? 'Publish this item again' : 'Mark product as sold'}
+            >
+              <Ionicons
+                name={product.status === 'sold' ? 'refresh-outline' : 'pricetag-outline'}
+                size={20}
+                color="#FFFFFF"
+              />
+              <Text style={styles.chatBtnText}>
+                {product.status === 'sold'
+                  ? 'Publish Again'
+                  : product.status === 'active'
+                    ? 'Mark as Sold'
+                    : 'Unavailable'}
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <>
+              <TouchableOpacity
+                style={styles.chatBtn}
+                onPress={handleChatWithSeller}
+                disabled={isStartingChat}
+              >
+                <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
+                <Text style={styles.chatBtnText}>
+                  {isStartingChat ? 'Opening chat...' : 'Chat with Seller'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.reportBtn}
+                onPress={() => Alert.alert('Report', 'Report listing')}
+              >
+                <Ionicons name="flag-outline" size={20} color="#2563EB" />
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
+      )}
 
       <WriteReviewModal
         visible={isReviewModalVisible}
@@ -763,6 +870,91 @@ export default function ProductDetailsScreen() {
           loadProductAndEligibility();
         }}
       />
+      <Modal
+        visible={isBuyerPickerVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !isMarkingSold && setIsBuyerPickerVisible(false)}
+      >
+        <View style={styles.soldModalOverlay}>
+          <View style={styles.soldModalCard}>
+            <View style={styles.soldModalHeader}>
+              <Text style={styles.soldModalTitle}>Who bought this item?</Text>
+              <TouchableOpacity
+                onPress={() => !isMarkingSold && setIsBuyerPickerVisible(false)}
+                disabled={isMarkingSold}
+                accessibilityRole="button"
+                accessibilityLabel="Close buyer selection"
+              >
+                <Ionicons name="close" size={22} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.soldModalSubtitle}>
+              Search people who chatted about this listing, then select the actual buyer.
+            </Text>
+
+            {isLoadingBuyers ? (
+              <ActivityIndicator size="small" color="#2563EB" style={{ marginVertical: 20 }} />
+            ) : (
+              <>
+                {buyerCandidates.length > 0 && (
+                  <TextInput
+                    accessibilityLabel="Search listing chat participants"
+                    placeholder="Search by name or email"
+                    placeholderTextColor="#94A3B8"
+                    value={buyerSearchQuery}
+                    onChangeText={setBuyerSearchQuery}
+                    autoCapitalize="none"
+                    style={styles.soldBuyerSearch}
+                  />
+                )}
+                <FlatList
+                  data={filteredBuyerCandidates}
+                  keyExtractor={(item) => String(item.id)}
+                  style={styles.soldBuyerList}
+                  ListEmptyComponent={
+                    <Text style={styles.soldEmptyText}>
+                      {buyerCandidates.length
+                        ? 'No chat participants match your search.'
+                        : 'No one has chatted about this listing yet.'}
+                    </Text>
+                  }
+                  renderItem={({ item }) => (
+                    <TouchableOpacity
+                      style={styles.soldBuyerRow}
+                      onPress={() => handleMarkAsSold(item.id)}
+                      disabled={isMarkingSold}
+                    >
+                      <View style={styles.soldBuyerAvatar}>
+                        <Text style={styles.soldBuyerAvatarText}>
+                          {item.name?.charAt(0)?.toUpperCase() || 'B'}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.soldBuyerName}>{item.name || 'Buyer'}</Text>
+                        <Text style={styles.soldBuyerDetail} numberOfLines={1}>
+                          {item.email}
+                        </Text>
+                      </View>
+                      <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+                    </TouchableOpacity>
+                  )}
+                />
+              </>
+            )}
+
+            <TouchableOpacity
+              style={styles.soldSkipButton}
+              onPress={() => handleMarkAsSold()}
+              disabled={isMarkingSold}
+            >
+              <Text style={styles.soldSkipText}>
+                {isMarkingSold ? 'Updating...' : 'Mark Sold Without Selecting Buyer'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
       <BottomNav activeTab="marketplace" />
 
     </SafeAreaView>
@@ -1470,6 +1662,19 @@ const styles = StyleSheet.create({
     height: 50,
     borderRadius: 10,
   },
+  ownerActionBtn: {
+    flex: 1,
+    backgroundColor: '#2563EB',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 50,
+    borderRadius: 10,
+    gap: 8,
+  },
+  ownerActionBtnDisabled: {
+    backgroundColor: '#64748B',
+  },
 
   chatBtnText: {
     color: '#FFFFFF',
@@ -1485,5 +1690,92 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  soldModalOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    padding: 22,
+  },
+  soldModalCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 18,
+  },
+  soldModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  soldModalTitle: {
+    color: '#0F172A',
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  soldModalSubtitle: {
+    color: '#64748B',
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 8,
+    marginBottom: 10,
+  },
+  soldBuyerList: {
+    maxHeight: 260,
+  },
+  soldBuyerSearch: {
+    height: 44,
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    color: '#0F172A',
+  },
+  soldEmptyText: {
+    color: '#64748B',
+    fontSize: 13,
+    textAlign: 'center',
+    paddingVertical: 22,
+  },
+  soldBuyerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    gap: 10,
+  },
+  soldBuyerAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#DBEAFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  soldBuyerAvatarText: {
+    color: '#1D4ED8',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  soldBuyerName: {
+    color: '#0F172A',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  soldBuyerDetail: {
+    color: '#64748B',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  soldSkipButton: {
+    alignItems: 'center',
+    paddingTop: 15,
+    marginTop: 5,
+  },
+  soldSkipText: {
+    color: '#2563EB',
+    fontSize: 13,
+    fontWeight: '600',
   },
 });
