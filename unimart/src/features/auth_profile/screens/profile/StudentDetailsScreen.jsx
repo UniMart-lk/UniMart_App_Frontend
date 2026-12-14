@@ -298,8 +298,13 @@ export default function StudentDetailsScreen() {
       const explicitProvType = String(stored?.providerProfile?.providerType || '').toUpperCase();
       const explicitUserType = String(stored?.userProfile?.userType || '').toUpperCase();
 
+      const isExplicitBuyer =
+        stored?.role === 'USER' && !stored?.providerProfile;
+
       let isExt = false;
-      if (explicitProvType.includes('STUDENT')) {
+      if (isExplicitBuyer) {
+        isExt = explicitUserType === 'EXTERNAL';
+      } else if (explicitProvType.includes('STUDENT')) {
         isExt = false;
       } else if (explicitProvType.includes('EXTERNAL')) {
         isExt = true;
@@ -319,10 +324,13 @@ export default function StudentDetailsScreen() {
       }
 
       const isStudProv =
-        explicitProvType.includes('STUDENT') ||
-        (!isExt && storedBadge === 'STUDENT_PROVIDER');
+        !isExplicitBuyer &&
+        (explicitProvType.includes('STUDENT') ||
+          (!isExt && storedBadge === 'STUDENT_PROVIDER'));
 
-      const isProv = isExt || isStudProv || stored?.role === 'PROVIDER' || Boolean(stored?.providerProfile);
+      const isProv =
+        !isExplicitBuyer &&
+        (isExt || isStudProv || stored?.role === 'PROVIDER' || Boolean(stored?.providerProfile));
 
       if (stored?.providerProfile?.verificationStatus) {
         setProviderVerificationStatus(stored.providerProfile.verificationStatus);
@@ -563,7 +571,9 @@ export default function StudentDetailsScreen() {
         studentEvidenceUrl: isExternalProvider ? null : (studentEvidenceFile ? studentEvidenceFile.trim() : null),
         profilePictureUrl: profilePhotoUrl,
         isProvider: isProvider,
-        providerType: isExternalProvider ? 'EXTERNAL_PROVIDER' : (isStudentProvider ? 'STUDENT_PROVIDER' : 'STUDENT'),
+        providerType: isProvider
+          ? (isExternalProvider ? 'EXTERNAL_PROVIDER' : 'STUDENT_PROVIDER')
+          : null,
         isCompleted: true,
         badgeType: isExternalProvider ? 'EXTERNAL_PROVIDER' : (isStudentProvider ? 'STUDENT_PROVIDER' : 'STUDENT'),
       });
