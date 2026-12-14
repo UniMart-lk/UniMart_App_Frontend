@@ -89,8 +89,20 @@ function TimeRow({ label, value, day, isDisabled, onSelect }) {
  * @param {function} props.onApply - called with { startDate: Date, endDate: Date }, or null to clear the dates
  * @param {Date|null} props.startDate - current search start
  * @param {Date|null} props.endDate - current search end
+ * @param {string} [props.title='Select Dates']
+ * @param {boolean} [props.showTimes=true] - false: whole days only (no pickup or return time), e.g. a listing's availability
+ * @param {function} [props.validatePeriod] - (startDate, endDate) => problem text or null; defaults to the search rules
  */
-export default function RentalDateRangeModal({ visible, onClose, onApply, startDate, endDate }) {
+export default function RentalDateRangeModal({
+  visible,
+  onClose,
+  onApply,
+  startDate,
+  endDate,
+  title = 'Select Dates',
+  showTimes = true,
+  validatePeriod = validateSearchPeriod,
+}) {
   const today = startOfDay(new Date());
   const [startDay, setStartDay] = useState(startDate ? startOfDay(startDate) : null);
   const [endDay, setEndDay] = useState(endDate ? startOfDay(endDate) : null);
@@ -126,12 +138,19 @@ export default function RentalDateRangeModal({ visible, onClose, onApply, startD
     setEndDay(day);
   };
 
-  const period = startDay && endDay ? { startDate: atTime(startDay, pickupTime), endDate: atTime(endDay, returnTime) } : null;
+  const period =
+    startDay && endDay
+      ? showTimes
+        ? { startDate: atTime(startDay, pickupTime), endDate: atTime(endDay, returnTime) }
+        : { startDate: startDay, endDate: endDay }
+      : null;
   const problem = !startDay
     ? 'Choose a start date.'
     : !endDay
-      ? 'Choose an end date (the same day works for a few hours).'
-      : validateSearchPeriod(period.startDate, period.endDate);
+      ? showTimes
+        ? 'Choose an end date (the same day works for a few hours).'
+        : 'Choose an end date (tap the same day again for one day).'
+      : validatePeriod(period.startDate, period.endDate);
 
   const handleApply = () => {
     if (problem) {
@@ -163,7 +182,7 @@ export default function RentalDateRangeModal({ visible, onClose, onApply, startD
         <Pressable style={styles.bottomSheet} onStartShouldSetResponder={() => true}>
           <View style={styles.dragHandle} />
           <View style={styles.header}>
-            <Text style={styles.headerTitle}>Select Dates</Text>
+            <Text style={styles.headerTitle}>{title}</Text>
             <TouchableOpacity onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close">
               <Ionicons name="close" size={24} color={COLORS.textSecondary} />
             </TouchableOpacity>
@@ -237,6 +256,8 @@ export default function RentalDateRangeModal({ visible, onClose, onApply, startD
               </View>
             </View>
 
+            {showTimes ? (
+            <>
             <TimeRow
               label="Pickup time"
               value={pickupTime}
@@ -258,6 +279,8 @@ export default function RentalDateRangeModal({ visible, onClose, onApply, startD
                 setShowError(false);
               }}
             />
+            </>
+            ) : null}
 
             {showError && problem ? (
               <Text style={styles.errorText} accessibilityRole="alert">
@@ -270,7 +293,7 @@ export default function RentalDateRangeModal({ visible, onClose, onApply, startD
             <TouchableOpacity style={styles.clearBtn} onPress={handleClear} accessibilityRole="button" accessibilityLabel="Clear dates">
               <Text style={styles.clearBtnText}>Clear Dates</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.applyBtn} onPress={handleApply} accessibilityRole="button" accessibilityLabel="Search these dates">
+            <TouchableOpacity style={styles.applyBtn} onPress={handleApply} accessibilityRole="button" accessibilityLabel={showTimes ? 'Search these dates' : 'Confirm these dates'}>
               <Text style={styles.applyBtnText}>Confirm Dates</Text>
             </TouchableOpacity>
           </View>
