@@ -39,6 +39,8 @@ const keyExtractor = (item) => String(item.id);
 
 // Floating button size (56) plus its margin (24) and a small gap
 const FAB_CLEARANCE = 88;
+// Providers have two stacked buttons (64 + 18 + 64, plus the 24 bottom offset)
+const PROVIDER_FAB_CLEARANCE = 176;
 
 // Rentals from `page` that are not already in `existing` (or earlier in `page`), keeping the first copy.
 // Compared by list key, so 5 and '5' are the same rental; duplicate keys would break FlatList rendering.
@@ -421,7 +423,7 @@ export default function RentalFeedScreen() {
           contentContainerStyle={[
             styles.listContent,
             // Room below the last card for the floating map button
-            { paddingBottom: Math.max(insets.bottom, 16) + FAB_CLEARANCE },
+            { paddingBottom: Math.max(insets.bottom, 16) + (isProvider ? PROVIDER_FAB_CLEARANCE : FAB_CLEARANCE) },
             rentals.length === 0 && styles.listContentEmpty,
           ]}
           ListEmptyComponent={searching ? null : emptyState}
@@ -622,8 +624,30 @@ export default function RentalFeedScreen() {
 
       {content}
 
-      {/* Floating map button from the design; only once rentals have loaded */}
-      {!loading && !showFullError ? (
+      {/* Providers: "My Rentals" (inventory) and "Create rental" buttons. The map stays in the header. */}
+      {isProvider ? (
+        <View style={styles.fabColumn} pointerEvents="box-none">
+          <Pressable
+            style={({ pressed }) => [styles.fabStacked, pressed && styles.fabPressed]}
+            onPress={() => router.push('/myRentals')}
+            accessibilityRole="button"
+            accessibilityLabel="My rental listings and inventory"
+          >
+            <Ionicons name="archive-outline" size={26} color="#FFFFFF" />
+          </Pressable>
+          <Pressable
+            style={({ pressed }) => [styles.fabStacked, styles.fabSpacing, pressed && styles.fabPressed]}
+            onPress={() => router.push('/createRental')}
+            accessibilityRole="button"
+            accessibilityLabel="Create a rental listing"
+          >
+            <Ionicons name="add" size={32} color="#FFFFFF" />
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* Floating map button from the design (renters); only once rentals have loaded */}
+      {!isProvider && !loading && !showFullError ? (
         <Pressable
           style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
           onPress={openNearbyMap}
@@ -740,6 +764,28 @@ const styles = StyleSheet.create({
   },
   fabPressed: {
     opacity: 0.85,
+  },
+  fabColumn: {
+    position: 'absolute',
+    right: 20,
+    bottom: 24,
+    alignItems: 'center',
+  },
+  fabStacked: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#2563EB',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  fabSpacing: {
+    marginTop: 18,
   },
   listContent: {
     paddingTop: 4,

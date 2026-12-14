@@ -132,10 +132,7 @@ export function getBlockNotice(safety, name) {
   return null;
 }
 
-/** What blocking does, as listed in the Block dialog (only what the app really enforces) */
-export const BLOCK_EFFECTS = [
-  "They won't be able to message you in any rental chat",
-  "You won't be able to message them until you unblock",
-  "They won't be told that you blocked them",
-  'You can unblock them anytime from this chat',
-];
+/** The Block dialog's wording: only what the app really enforces (rental chat messages, both ways) */
+export const BLOCK_DESCRIPTION =
+  "They won't be able to message you in rental chats. You can unblock them later from this chat.";
+export const BLOCK_EFFECTS = ['Send you messages', 'Reply to your messages', 'Message you about your other rentals'];
