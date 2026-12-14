@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -12,6 +12,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import notificationService from '../../../services/notificationService';
+import { useChat } from '../../chat/ChatContext';
 
 function formatCreatedAt(value) {
   const date = new Date(value);
@@ -21,26 +22,39 @@ function formatCreatedAt(value) {
 
 export default function NotificationsScreen() {
   const router = useRouter();
+  const { notificationRevision } = useChat();
+  const notificationRevisionRef = useRef(notificationRevision);
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const loadNotifications = useCallback(async () => {
+  useEffect(() => {
+    notificationRevisionRef.current = notificationRevision;
+  }, [notificationRevision]);
+
+  const loadNotifications = useCallback(async (revision = notificationRevisionRef.current) => {
     setLoading(true);
     setError('');
     try {
-      setNotifications(await notificationService.getNotifications());
+      const loadedNotifications = await notificationService.getNotifications();
+      if (revision === notificationRevisionRef.current) {
+        setNotifications(loadedNotifications);
+      }
     } catch (loadError) {
-      setError(loadError.message || 'Could not load notifications.');
+      if (revision === notificationRevisionRef.current) {
+        setError(loadError.message || 'Could not load notifications.');
+      }
     } finally {
-      setLoading(false);
+      if (revision === notificationRevisionRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      loadNotifications();
-    }, [loadNotifications])
+      loadNotifications(notificationRevision);
+    }, [loadNotifications, notificationRevision])
   );
 
   const openNotification = async (notification) => {
@@ -116,7 +130,10 @@ export default function NotificationsScreen() {
         <View style={styles.centerContent}>
           <Text style={styles.emptyTitle}>Could not load notifications</Text>
           <Text style={styles.emptyMessage}>{error}</Text>
-          <TouchableOpacity onPress={loadNotifications} style={styles.retryButton}>
+          <TouchableOpacity
+            onPress={() => loadNotifications(notificationRevisionRef.current)}
+            style={styles.retryButton}
+          >
             <Text style={styles.retryText}>Try again</Text>
           </TouchableOpacity>
         </View>

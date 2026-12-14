@@ -4,6 +4,7 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
+  ScrollView,
   FlatList,
   Image,
   Alert,
@@ -16,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter, useFocusEffect } from 'expo-router';
+import BottomNav from '../../../components/BottomNav';
 import marketplaceService from '../../../services/marketplaceService';
 import marketplaceDraftService from '../../../services/marketplaceDraftService';
 
@@ -87,6 +89,7 @@ export default function MyListingsScreen() {
 
   const activeCount = myProducts.filter((p) => p.status === 'active').length;
   const soldCount = myProducts.filter((p) => p.status === 'sold').length;
+  const suspendedCount = myProducts.filter((p) => p.status === 'deactivated').length;
   const draftsCount = myDrafts.length;
   const totalViews = myProducts.reduce(
     (total, product) => total + (Number(product.viewsCount) || 0),
@@ -99,6 +102,7 @@ export default function MyListingsScreen() {
   const displayedListings = myProducts.filter((item) => {
     if (activeTab === 'active') return item.status === 'active';
     if (activeTab === 'sold') return item.status === 'sold';
+    if (activeTab === 'suspended') return item.status === 'deactivated';
     return false;
   });
   const draftListings = myDrafts.map((draft) => {
@@ -213,12 +217,12 @@ export default function MyListingsScreen() {
   const renderListingCard = ({ item }) => {
     const isSold = item.status === 'sold';
     const isDraft = item.status === 'draft';
+    const isSuspended = item.status === 'deactivated';
 
     return (
       <TouchableOpacity
         style={[
           styles.listingCard,
-          isSold && styles.listingCardSold,
           isDraft && styles.listingCardDraft,
         ]}
         onPress={() =>
@@ -246,6 +250,10 @@ export default function MyListingsScreen() {
           {isSold ? (
             <View style={styles.soldBadge}>
               <Text style={styles.soldBadgeText}>SOLD</Text>
+            </View>
+          ) : isSuspended ? (
+            <View style={styles.suspendedBadge}>
+              <Text style={styles.suspendedBadgeText}>SUSPENDED</Text>
             </View>
           ) : isDraft ? (
             <View style={styles.draftBadge}>
@@ -307,6 +315,20 @@ export default function MyListingsScreen() {
                   <Ionicons name="trash-outline" size={15} color="#EF4444" />
                 </TouchableOpacity>
               </>
+            ) : isSuspended ? (
+              <TouchableOpacity
+                style={styles.actionBtnPrimary}
+                onPress={() =>
+                  router.push({
+                    pathname: '/productDetails',
+                    params: { id: item.id },
+                  })
+                }
+                activeOpacity={0.7}
+              >
+                <Ionicons name="open-outline" size={14} color="#2563EB" />
+                <Text style={styles.actionBtnPrimaryText}>View</Text>
+              </TouchableOpacity>
             ) : (
               <>
                 {isSold ? (
@@ -398,44 +420,61 @@ export default function MyListingsScreen() {
       </View>
 
       {/* --- 3. FILTER TABS --- */}
-      <View style={styles.tabContainer}>
-        <TouchableOpacity
-          style={[styles.tabButton, activeTab === 'active' && styles.tabButtonActive]}
-          onPress={() => setActiveTab('active')}
-          activeOpacity={0.7}
-        >
-          <Text
-            style={[styles.tabText, activeTab === 'active' && styles.tabTextActive]}
+      <ScrollView
+        style={styles.tabScrollView}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.tabScrollContent}
+      >
+        <View style={styles.tabContainer}>
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'active' && styles.tabButtonActive]}
+            onPress={() => setActiveTab('active')}
+            activeOpacity={0.7}
           >
-            Active ({displayedCount(activeCount)})
-          </Text>
-        </TouchableOpacity>
+            <Text
+              style={[styles.tabText, activeTab === 'active' && styles.tabTextActive]}
+            >
+              Active ({displayedCount(activeCount)})
+            </Text>
+          </TouchableOpacity>
 
-        <TouchableOpacity
-          style={[styles.tabButton, activeTab === 'sold' && styles.tabButtonActive]}
-          onPress={() => setActiveTab('sold')}
-          activeOpacity={0.7}
-        >
-          <Text
-            style={[styles.tabText, activeTab === 'sold' && styles.tabTextActive]}
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'sold' && styles.tabButtonActive]}
+            onPress={() => setActiveTab('sold')}
+            activeOpacity={0.7}
           >
-            Sold ({displayedCount(soldCount)})
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tabButton, activeTab === 'drafts' && styles.tabButtonActive]}
-          onPress={() => setActiveTab('drafts')}
-          activeOpacity={0.7}
-        >
-          <Text style={[styles.tabText, activeTab === 'drafts' && styles.tabTextActive]}>
-            Drafts ({displayedCount(draftsCount)})
-          </Text>
-        </TouchableOpacity>
-      </View>
+            <Text
+              style={[styles.tabText, activeTab === 'sold' && styles.tabTextActive]}
+            >
+              Sold ({displayedCount(soldCount)})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'drafts' && styles.tabButtonActive]}
+            onPress={() => setActiveTab('drafts')}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.tabText, activeTab === 'drafts' && styles.tabTextActive]}>
+              Drafts ({displayedCount(draftsCount)})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'suspended' && styles.tabButtonActive]}
+            onPress={() => setActiveTab('suspended')}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.tabText, activeTab === 'suspended' && styles.tabTextActive]}>
+              Suspended ({displayedCount(suspendedCount)})
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
 
       {/* --- 4. LISTINGS FEED --- */}
       <FlatList
         data={listingsForActiveTab}
+        style={styles.list}
         renderItem={renderListingCard}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
@@ -469,6 +508,8 @@ export default function MyListingsScreen() {
                     ? 'Could not load items'
                     : activeTab === 'drafts'
                       ? 'No drafts saved'
+                      : activeTab === 'suspended'
+                        ? 'No suspended listings'
                       : 'No listings found'}
                 </Text>
                 <Text style={styles.emptySubtitle}>
@@ -477,7 +518,9 @@ export default function MyListingsScreen() {
                       ? "You don't have any active listings currently. Post an item to start selling on campus."
                       : activeTab === 'sold'
                         ? 'You have not marked any items as sold yet.'
-                        : 'Save an unfinished product listing as a draft to continue it later.')}
+                        : activeTab === 'suspended'
+                          ? 'Listings suspended by UniMart administration will appear here. Check your notifications for the reason.'
+                          : 'Save an unfinished product listing as a draft to continue it later.')}
                 </Text>
                 {activeError ? (
                   <TouchableOpacity
@@ -502,6 +545,8 @@ export default function MyListingsScreen() {
           </View>
         }
       />
+
+      <BottomNav activeTab="marketplace" />
 
       {/* Floating Action Button */}
       <TouchableOpacity
@@ -702,16 +747,29 @@ const styles = StyleSheet.create({
     backgroundColor: '#E2E8F0',
     borderRadius: 10,
     padding: 3,
-    marginHorizontal: 16,
+    alignSelf: 'flex-start',
+  },
+
+  tabScrollView: {
+    height: 48,
+    flexGrow: 0,
+    flexShrink: 0,
     marginTop: 14,
     marginBottom: 10,
   },
 
+  tabScrollContent: {
+    paddingHorizontal: 16,
+    alignItems: 'center',
+  },
+
   tabButton: {
-    flex: 1,
+    minWidth: 88,
+    paddingHorizontal: 8,
     paddingVertical: 8,
     alignItems: 'center',
     borderRadius: 8,
+    flexShrink: 0,
   },
 
   tabButtonActive: {
@@ -738,8 +796,12 @@ const styles = StyleSheet.create({
   listContent: {
     paddingHorizontal: 16,
     paddingTop: 6,
-    paddingBottom: 80,
+    paddingBottom: 96,
     gap: 12,
+  },
+
+  list: {
+    flex: 1,
   },
 
   listingCard: {
@@ -756,11 +818,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.04,
     shadowRadius: 4,
     elevation: 2,
-  },
-
-  listingCardSold: {
-    opacity: 0.75,
-    backgroundColor: '#F8FAFC',
   },
 
   listingCardDraft: {
@@ -810,6 +867,22 @@ const styles = StyleSheet.create({
 
   soldBadgeText: {
     fontSize: 9,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+
+  suspendedBadge: {
+    position: 'absolute',
+    top: 6,
+    left: 6,
+    backgroundColor: '#B45309',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+
+  suspendedBadgeText: {
+    fontSize: 8,
     fontWeight: '700',
     color: '#FFFFFF',
   },
@@ -987,7 +1060,7 @@ const styles = StyleSheet.create({
   // FAB
   fab: {
     position: 'absolute',
-    bottom: 20,
+    bottom: 82,
     right: 20,
     width: 48,
     height: 48,

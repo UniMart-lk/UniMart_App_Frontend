@@ -103,11 +103,20 @@ export default function PostProductScreen() {
   const {
     draftId: rawDraftId,
     copyFromProductId: rawCopyFromProductId,
+    editSuspendedProductId: rawEditSuspendedProductId,
   } = useLocalSearchParams();
   const routeDraftId = Array.isArray(rawDraftId) ? rawDraftId[0] : rawDraftId;
   const routeCopyFromProductId = Array.isArray(rawCopyFromProductId)
     ? rawCopyFromProductId[0]
     : rawCopyFromProductId;
+  const routeEditSuspendedProductId = Array.isArray(rawEditSuspendedProductId)
+    ? rawEditSuspendedProductId[0]
+    : rawEditSuspendedProductId;
+  const routeProductId =
+    routeEditSuspendedProductId || routeCopyFromProductId;
+  const isEditingSuspendedProduct = Boolean(
+    routeEditSuspendedProductId && !routeDraftId
+  );
 
   // --- FORM STATE ---
   const [photos, setPhotos] = useState([]);
@@ -142,7 +151,7 @@ export default function PostProductScreen() {
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLoadingProductCopy, setIsLoadingProductCopy] = useState(
-    Boolean(routeCopyFromProductId && !routeDraftId)
+    Boolean(routeProductId && !routeDraftId)
   );
 
   React.useEffect(() => {
@@ -178,12 +187,15 @@ export default function PostProductScreen() {
   }, [routeDraftId]);
 
   React.useEffect(() => {
-    if (!routeCopyFromProductId || routeDraftId) return undefined;
+    if (!routeProductId || routeDraftId) return undefined;
     let isCurrent = true;
     marketplaceService
-      .getProductById(routeCopyFromProductId)
+      .getProductById(routeProductId)
       .then((product) => {
         if (!isCurrent) return;
+        if (isEditingSuspendedProduct && product.status !== 'deactivated') {
+          throw new Error('This listing is no longer suspended and cannot be edited here.');
+        }
         const address = product.locationDetails?.address || '';
         const locationSuffix = product.location ? `, ${product.location}` : '';
         const detailedAddress =
@@ -209,7 +221,10 @@ export default function PostProductScreen() {
       })
       .catch((error) => {
         if (isCurrent) {
-          Alert.alert('Could not copy listing', error.message || 'Please try again.');
+          Alert.alert(
+            isEditingSuspendedProduct ? 'Could not open suspended listing' : 'Could not copy listing',
+            error.message || 'Please try again.'
+          );
         }
       })
       .finally(() => {
@@ -218,7 +233,7 @@ export default function PostProductScreen() {
     return () => {
       isCurrent = false;
     };
-  }, [routeCopyFromProductId, routeDraftId]);
+  }, [isEditingSuspendedProduct, routeProductId, routeDraftId]);
 
   // --- CATEGORY SELECTION ---
   const handleSelectCategory = (selectedCat) => {
@@ -383,8 +398,7 @@ export default function PostProductScreen() {
     setIsSubmitting(true);
 
     try {
-      // 1. Call backend marketplace service to store in database
-      const created = await marketplaceService.createProduct({
+      const productData = {
         title: title.trim(),
         price: numPrice,
         condition,
@@ -396,9 +410,15 @@ export default function PostProductScreen() {
         details: validDetails,
         allowNegotiation,
         providerType,
-      });
+      };
+      const savedProduct = isEditingSuspendedProduct
+        ? await marketplaceService.updateSuspendedProduct(
+            routeEditSuspendedProductId,
+            productData
+          )
+        : await marketplaceService.createProduct(productData);
 
-      if (!created?.id) {
+      if (!savedProduct?.id) {
         throw new Error('The server did not confirm that the product was saved.');
       }
       if (savedDraftId) {
@@ -408,11 +428,14 @@ export default function PostProductScreen() {
           console.warn('Published draft could not be removed from local storage:', draftError.message);
         }
       }
-      setPublishedProductId(created.id);
+      setPublishedProductId(savedProduct.id);
       setIsPublishSuccessVisible(true);
     } catch (apiError) {
       console.error('Product publish failed:', apiError.message);
-      Alert.alert('Publish failed', apiError.message || 'Could not save your product listing.');
+      Alert.alert(
+        isEditingSuspendedProduct ? 'Update failed' : 'Publish failed',
+        apiError.message || 'Could not save your product listing.'
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -432,13 +455,20 @@ export default function PostProductScreen() {
           <Ionicons name="arrow-back" size={24} color="#0F172A" />
         </TouchableOpacity>
 
-        <Text style={styles.headerTitle}>Sell Item</Text>
+        <Text style={styles.headerTitle}>
+          {isEditingSuspendedProduct ? 'Edit Suspended Listing' : 'Sell Item'}
+        </Text>
 
         <TouchableOpacity
           onPress={handleSaveDraft}
           style={styles.draftHeaderBtn}
           activeOpacity={0.7}
-          disabled={isSavingDraft}
+          disabled={
+            isSavingDraft ||
+            isSubmitting ||
+            isUploadingPhotos ||
+            isLoadingProductCopy
+          }
         >
           <Text style={styles.draftHeaderText}>
             {isSavingDraft ? 'Saving...' : savedDraftAlert ? 'Draft ✓' : 'Draft'}
@@ -890,7 +920,11 @@ export default function PostProductScreen() {
             <ActivityIndicator color="#FFFFFF" size="small" />
           ) : (
             <Text style={styles.publishBtnText}>
-              {routeCopyFromProductId ? 'Publish Again' : 'Publish Listing'}
+              {isEditingSuspendedProduct
+                ? 'Publish Changes'
+                : routeCopyFromProductId
+                  ? 'Publish Again'
+                  : 'Publish Listing'}
             </Text>
           )}
         </TouchableOpacity>
@@ -1069,9 +1103,13 @@ export default function PostProductScreen() {
               <Ionicons name="checkmark-circle" size={54} color="#10B981" />
             </View>
 
-            <Text style={styles.successTitle}>Listing Published!</Text>
+            <Text style={styles.successTitle}>
+              {isEditingSuspendedProduct ? 'Listing Updated!' : 'Listing Published!'}
+            </Text>
             <Text style={styles.successMessage}>
-              {`"${title}" has been successfully added to the UniMart Marketplace and is visible to buyers.`}
+              {isEditingSuspendedProduct
+                ? `"${title}" has been updated and republished to the UniMart Marketplace.`
+                : `"${title}" has been successfully added to the UniMart Marketplace and is visible to buyers.`}
             </Text>
 
             <View style={styles.successActions}>
