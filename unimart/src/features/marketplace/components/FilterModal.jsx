@@ -8,11 +8,12 @@ import { StatusBar } from 'expo-status-bar';
 import Slider from '@react-native-community/slider';
 
 const { height } = Dimensions.get('window');
+const MAX_FILTER_PRICE = 100000000;
 
 export default function FilterModal({ visible, onClose, onApply, currentFilters }) {
   // --- FILTER STATES ---
   const [selectedCategory, setSelectedCategory] = useState(currentFilters?.category || '');
-  const [priceRange, setPriceRange] = useState(currentFilters?.maxPrice || 100000);
+  const [priceRange, setPriceRange] = useState(currentFilters?.maxPrice || MAX_FILTER_PRICE);
   const [conditions, setConditions] = useState(currentFilters?.conditions || []);
   const [providerType, setProviderType] = useState(currentFilters?.providerType || 'All');
   const [minRating, setMinRating] = useState(currentFilters?.minRating || 0);
@@ -30,7 +31,7 @@ export default function FilterModal({ visible, onClose, onApply, currentFilters 
 
   const handleClearAll = () => {
     setSelectedCategory('');
-    setPriceRange(100000);
+    setPriceRange(MAX_FILTER_PRICE);
     setConditions([]);
     setProviderType('All');
     setMinRating(0);
@@ -82,7 +83,7 @@ export default function FilterModal({ visible, onClose, onApply, currentFilters 
             <Slider
               style={{ width: '100%', height: 40, marginTop: 10 }}
               minimumValue={0}
-              maximumValue={100000}
+              maximumValue={MAX_FILTER_PRICE}
               step={1000}
               value={priceRange}
               onValueChange={setPriceRange}

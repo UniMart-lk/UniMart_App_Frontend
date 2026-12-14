@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+import { File } from 'expo-file-system';
 import { apiRequest } from '../../../services/api';
 import { getUser } from '../../../services/storage';
 
@@ -236,6 +238,57 @@ export async function getRentalById(rentalId) {
 export async function createRental(listing) {
   const response = await apiRequest('/rentals', { method: 'POST', body: JSON.stringify(listing) });
   return toLoadedRental(response?.data, 'create rental');
+}
+
+/**
+ * What the Add Rental form can offer right now (the security deposit needs a server update first)
+ * GET /api/rentals/form-options
+ * @returns {Promise<{ maxPhotos: number, securityDepositAvailable: boolean }>}
+ */
+export async function getRentalFormOptions() {
+  const response = await apiRequest('/rentals/form-options', { method: 'GET' });
+  const data = response?.data ?? {};
+  return {
+    maxPhotos: Number.isInteger(data.maxPhotos) && data.maxPhotos > 0 ? data.maxPhotos : 5,
+    securityDepositAvailable: data.securityDepositAvailable === true,
+  };
+}
+
+/**
+ * Upload one photo chosen with the image picker, for a new rental
+ * POST /api/rentals/images (multipart, field "image")
+ * @param {object} asset - an expo-image-picker asset
+ * @returns {Promise<string>} the photo's public URL, to send in createRental's images
+ */
+export async function uploadRentalPhoto(asset) {
+  const formData = new FormData();
+  const fileName = asset?.fileName || `rental-photo-${Date.now()}.jpg`;
+
+  if (Platform.OS === 'web') {
+    let file = asset?.file;
+    if (!file) {
+      const imageResponse = await fetch(asset.uri);
+      if (!imageResponse.ok) {
+        throw new Error('Could not read the selected photo.');
+      }
+      file = await imageResponse.blob();
+    }
+    formData.append('image', file, fileName);
+  } else {
+    const imageFile = new File(asset.uri);
+    formData.append('image', {
+      name: fileName,
+      type: asset.mimeType || 'image/jpeg',
+      bytes: () => imageFile.bytes(),
+    });
+  }
+
+  const response = await apiRequest('/rentals/images', { method: 'POST', body: formData, timeoutMs: 60000 });
+  const imageUrl = response?.data?.imageUrl;
+  if (typeof imageUrl !== 'string' || imageUrl === '') {
+    throw new Error('Invalid photo upload response from server.');
+  }
+  return imageUrl;
 }
 
 /**
@@ -571,4 +624,136 @@ export async function getMyRentalRequests() {
     if (!cursor) return { bookings, truncated: false };
   }
   return { bookings, truncated: true };
+}
+
+/**
+ * Every rental booking request made on the logged-in provider's listings, newest first
+ * GET /api/bookings/provider (pages of 50, up to 10 pages)
+ * @returns {Promise<{ bookings: object[], truncated: boolean }>}
+ */
+export async function getProviderBookingRequests() {
+  const bookings = [];
+  let cursor = null;
+  for (let page = 0; page < REQUESTS_MAX_PAGES; page += 1) {
+    const query = `limit=${REQUESTS_PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+    const response = await apiRequest(`/bookings/provider?${query}`, { method: 'GET' });
+    const data = response?.data;
+    if (!data || typeof data !== 'object' || !Array.isArray(data.bookings)) {
+      throw new Error('Invalid bookings response from server.');
+    }
+    bookings.push(...data.bookings);
+    cursor = data.nextCursor ?? null;
+    if (!cursor) return { bookings, truncated: false };
+  }
+  return { bookings, truncated: true };
+}
+
+/**
+ * Accept or reject a booking request on one of the provider's listings
+ * PATCH /api/bookings/:id/status
+ * @param {number} bookingId
+ * @param {'ACCEPTED'|'REJECTED'} status
+ */
+export async function respondToBookingRequest(bookingId, status) {
+  if (status !== 'ACCEPTED' && status !== 'REJECTED') {
+    throw new Error('Status must be ACCEPTED or REJECTED.');
+  }
+  const response = await apiRequest(`/bookings/${encodeURIComponent(bookingId)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  });
+  return response?.data ?? null;
+}
+
+/**
+ * One of the signed-in user's rental booking requests, with its listing and provider contact
+ * GET /api/bookings/:id (the backend only returns it to the renter or the listing's provider)
+ * @param {number|string} bookingId
+ */
+export async function getRentalRequest(bookingId) {
+  const response = await apiRequest(`/bookings/${encodeURIComponent(bookingId)}`, { method: 'GET' });
+  const booking = response?.data?.booking ?? response?.data;
+  if (!booking || typeof booking !== 'object' || booking.id === undefined) {
+    throw new Error('Invalid booking response from server.');
+  }
+  return booking;
+}
+
+/**
+ * Opens (creating it the first time) the chat between a booking's renter and the listing's provider
+ * POST /api/rentals/requests/:bookingId/conversation
+ * @returns {Promise<{ conversationId: number, role: 'RENTER'|'PROVIDER', otherParticipant: object, booking: object, messages: object[] }>}
+ */
+const CHAT_OPEN_TIMEOUT_MS = 30000;
+
+export async function openRentalConversation(bookingId) {
+  // Opening runs several queries on the shared database, so it gets more time than the 12 s default
+  const response = await apiRequest(`/rentals/requests/${encodeURIComponent(bookingId)}/conversation`, {
+    method: 'POST',
+    timeoutMs: CHAT_OPEN_TIMEOUT_MS,
+  });
+  const data = response?.data;
+  if (!data || typeof data.conversationId !== 'number' || !Array.isArray(data.messages) || !data.booking) {
+    throw new Error('Invalid conversation response from server.');
+  }
+  return data;
+}
+
+/**
+ * Messages of a rental conversation, oldest first (also marks the ones sent to you as read)
+ * GET /api/rentals/conversations/:id/messages
+ */
+export async function getRentalMessages(conversationId) {
+  const response = await apiRequest(`/rentals/conversations/${encodeURIComponent(conversationId)}/messages`, { method: 'GET' });
+  const messages = response?.data?.messages;
+  if (!Array.isArray(messages)) throw new Error('Invalid messages response from server.');
+  return messages;
+}
+
+/**
+ * Sends a text message in a rental conversation
+ * POST /api/rentals/conversations/:id/messages
+ */
+export async function sendRentalMessage(conversationId, text) {
+  const response = await apiRequest(`/rentals/conversations/${encodeURIComponent(conversationId)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({ text }),
+  });
+  const message = response?.data?.message;
+  if (!message || typeof message.id !== 'number') throw new Error('Invalid message response from server.');
+  return message;
+}
+
+
+/**
+ * Reports the other person in a rental chat to the UniMart admins
+ * POST /api/rentals/conversations/:id/report
+ * @param {number} conversationId
+ * @param {string} reason one of the keys of REPORT_REASONS in utils/rentalChat.js
+ * @param {string} [details]
+ */
+export async function reportRentalChatUser(conversationId, reason, details) {
+  const response = await apiRequest(`/rentals/conversations/${encodeURIComponent(conversationId)}/report`, {
+    method: 'POST',
+    body: JSON.stringify({ reason, ...(details ? { details } : {}) }),
+  });
+  return response?.data?.report ?? null;
+}
+
+/** Blocks (true) or unblocks (false) the other person of a rental chat; returns the new safety state */
+export async function setRentalChatBlocked(conversationId, blocked) {
+  const response = await apiRequest(`/rentals/conversations/${encodeURIComponent(conversationId)}/block`, {
+    method: 'PUT',
+    body: JSON.stringify({ blocked: Boolean(blocked) }),
+  });
+  return response?.data?.safety ?? null;
+}
+
+/** Turns this rental chat's new-message notifications off (true) or on (false); returns the new safety state */
+export async function setRentalChatMuted(conversationId, muted) {
+  const response = await apiRequest(`/rentals/conversations/${encodeURIComponent(conversationId)}/mute`, {
+    method: 'PUT',
+    body: JSON.stringify({ muted: Boolean(muted) }),
+  });
+  return response?.data?.safety ?? null;
 }

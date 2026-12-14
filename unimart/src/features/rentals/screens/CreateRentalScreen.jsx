@@ -10,23 +10,44 @@ import {
   Platform,
   KeyboardAvoidingView,
   ActivityIndicator,
+  Image,
+  Switch,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
+import { File, Paths } from 'expo-file-system';
 import { useRentalDraft } from '../context/RentalDraftContext';
 import { formatVehicleType } from '../components/RentalCard';
 import { formatCoordinate, toPickerCoordinate } from '../components/LocationPickerMap';
 import AssetListEditor from '../components/AssetListEditor';
+import RentalDateRangeModal from '../components/RentalDateRangeModal';
 import { findAssetListProblem, toAssetRequestList } from '../utils/rentalAssets';
+import {
+  ADD_RENTAL_DESCRIPTION_MAX,
+  MAX_RENTAL_PHOTOS,
+  MONEY_PATTERN,
+  availabilityFromPicker,
+  buildDraftSnapshot,
+  formatAvailability,
+  fromDateKey,
+  parseDraftSnapshot,
+  parseSecurityDeposit,
+  remainingPhotoSlots,
+  uploadedPhotoUrls,
+  validateAvailabilityRange,
+} from '../utils/rentalForm';
 import {
   createRental,
   getCurrentProviderId,
   getRentalById,
   getRentalCategories,
   getRentalErrorMessage,
+  getRentalFormOptions,
   updateRental,
+  uploadRentalPhoto,
 } from '../services/rentalService';
 
 // Backend VehicleType enum values
@@ -57,6 +78,38 @@ const RENTAL_PERIODS = [
 ];
 
 const CONDITIONS = ['Excellent', 'Good', 'Fair'];
+
+// "Price per Day" label for each rental period
+const PERIOD_NOUNS = { HOURLY: 'Hour', DAILY: 'Day', WEEKLY: 'Week', MONTHLY: 'Month' };
+
+// The Add Rental form's draft, kept on this phone only (one draft at a time)
+const DRAFT_FILE_NAME = 'rental-add-draft.json';
+const draftFile = () => new File(Paths.document, DRAFT_FILE_NAME);
+
+function readSavedDraft() {
+  try {
+    const file = draftFile();
+    return file.exists ? parseDraftSnapshot(file.textSync()) : null;
+  } catch {
+    return null;
+  }
+}
+
+function deleteSavedDraft() {
+  try {
+    const file = draftFile();
+    if (file.exists) file.delete();
+  } catch {
+    // A draft that cannot be removed is replaced by the next save
+  }
+}
+
+const savedOnLabel = (iso) => {
+  const date = iso ? new Date(iso) : null;
+  return date && !Number.isNaN(date.getTime())
+    ? date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    : null;
+};
 
 // Same limits as the backend columns: title VarChar(200), make_model VarChar(150), rental_price Decimal(10, 2)
 const TITLE_MAX_LENGTH = 200;
@@ -162,7 +215,37 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
   );
   const originalDraftRef = useRef(null);
   // An existing description may be longer than the usual limit; it is never cut short
-  const [descriptionLimit, setDescriptionLimit] = useState(DESCRIPTION_MAX_LENGTH);
+  const [descriptionLimit, setDescriptionLimit] = useState(isEdit ? DESCRIPTION_MAX_LENGTH : ADD_RENTAL_DESCRIPTION_MAX);
+
+  // Add Rental only: photos (uploaded as soon as they are picked), deposit, available dates and form extras
+  const [photos, setPhotos] = useState([]);
+  const photoKeyRef = useRef(0);
+  const [securityDeposit, setSecurityDeposit] = useState('');
+  const [depositAvailable, setDepositAvailable] = useState(null);
+  const [availability, setAvailability] = useState({ availableFrom: null, availableUntil: null });
+  const [datePickerVisible, setDatePickerVisible] = useState(false);
+  const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
+  const [showInfoBanner, setShowInfoBanner] = useState(true);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Whether the server can store a security deposit yet (it needs a server update first)
+  useEffect(() => {
+    if (isEdit) return undefined;
+    let active = true;
+    getRentalFormOptions().then(
+      (options) => active && setDepositAvailable(options.securityDepositAvailable),
+      () => active && setDepositAvailable(false)
+    );
+    return () => {
+      active = false;
+    };
+  }, [isEdit]);
   // Ignores a response that arrives after the screen is gone or a newer request started
   const requestIdRef = useRef(0);
 
@@ -315,9 +398,121 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
     updateDraft({ pickupLocation: { ...draft.pickupLocation, pickupLocationName } });
   };
 
+  // ---------- Add Rental: photos ----------
+  const updatePhoto = (key, changes) => {
+    if (!mountedRef.current) return;
+    setPhotos((current) => current.map((photo) => (photo.key === key ? { ...photo, ...changes } : photo)));
+  };
+
+  const uploadPhoto = (photo) => {
+    updatePhoto(photo.key, { status: 'uploading', error: null });
+    uploadRentalPhoto(photo.asset).then(
+      (url) => updatePhoto(photo.key, { status: 'done', url, asset: null }),
+      (error) => updatePhoto(photo.key, { status: 'failed', error: getRentalErrorMessage(error, 'The photo could not be uploaded.') })
+    );
+  };
+
+  const removePhoto = (key) => setPhotos((current) => current.filter((photo) => photo.key !== key));
+
+  const handleAddPhotos = async () => {
+    const slots = remainingPhotoSlots(photos);
+    if (slots === 0) {
+      Alert.alert('Photo Limit', `You can add up to ${MAX_RENTAL_PHOTOS} photos.`);
+      return;
+    }
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('Photos Not Allowed', 'Allow UniMart to use your photos to add pictures of your rental.');
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsMultipleSelection: true,
+        selectionLimit: slots,
+        quality: 0.8,
+        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+      });
+      if (result.canceled || !mountedRef.current) return;
+      const picked = (result.assets ?? []).slice(0, slots).map((asset) => {
+        photoKeyRef.current += 1;
+        return { key: `photo-${photoKeyRef.current}`, uri: asset.uri, url: null, asset, status: 'uploading', error: null };
+      });
+      setPhotos((current) => [...current, ...picked].slice(0, MAX_RENTAL_PHOTOS));
+      picked.forEach(uploadPhoto);
+    } catch {
+      Alert.alert('Could Not Open Photos', 'Your photos could not be opened. Please try again.');
+    }
+  };
+
+  const handlePhotoPress = (photo) => {
+    if (photo.status !== 'failed') return;
+    Alert.alert('Photo Not Uploaded', photo.error || 'The photo could not be uploaded.', [
+      { text: 'Remove', style: 'destructive', onPress: () => removePhoto(photo.key) },
+      { text: 'Try Again', onPress: () => uploadPhoto(photo) },
+    ]);
+  };
+
+  // ---------- Add Rental: deposit and draft ----------
+  const handleDepositChange = (text) => {
+    if (MONEY_PATTERN.test(text)) setSecurityDeposit(text);
+  };
+
+  const handleSaveDraft = () => {
+    if (photos.some((photo) => photo.status === 'uploading')) {
+      Alert.alert('Photos Uploading', 'Please wait until your photos finish uploading, then save the draft.');
+      return;
+    }
+    try {
+      const file = draftFile();
+      if (!file.exists) file.create({ intermediates: true });
+      file.write(JSON.stringify(buildDraftSnapshot({ draft, photos, securityDeposit, ...availability })));
+      const skipped = photos.filter((photo) => photo.status === 'failed').length;
+      Alert.alert(
+        'Draft Saved',
+        `Your rental is saved on this phone. Tap Draft at the top to continue it later.${
+          skipped > 0 ? ` ${skipped} photo${skipped === 1 ? '' : 's'} that did not upload ${skipped === 1 ? 'was' : 'were'} left out.` : ''
+        }`
+      );
+    } catch {
+      Alert.alert('Could Not Save Draft', 'Your draft could not be saved on this phone. Please try again.');
+    }
+  };
+
+  const applySavedDraft = (saved) => {
+    updateDraft(saved.draft);
+    setPhotos(
+      saved.photos.map((url) => {
+        photoKeyRef.current += 1;
+        return { key: `photo-${photoKeyRef.current}`, uri: url, url, asset: null, status: 'done', error: null };
+      })
+    );
+    setSecurityDeposit(saved.securityDeposit);
+    setAvailability({ availableFrom: saved.availableFrom, availableUntil: saved.availableUntil });
+    setShowAssetErrors(false);
+  };
+
+  const handleOpenDraft = () => {
+    const saved = readSavedDraft();
+    if (!saved) {
+      Alert.alert('No Draft', 'You have no saved draft. Tap Save as Draft at the bottom to keep a rental for later.');
+      return;
+    }
+    const when = savedOnLabel(saved.savedAt);
+    Alert.alert(
+      'Continue Draft?',
+      `Replace what is on this form with your draft${saved.draft.title ? ` "${saved.draft.title}"` : ''}${when ? ` saved ${when}` : ''}?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete Draft', style: 'destructive', onPress: deleteSavedDraft },
+        { text: 'Continue', onPress: () => applySavedDraft(saved) },
+      ]
+    );
+  };
+
   // First problem with the form, or null; shown in an alert before anything is sent
   const findFormProblem = () => {
-    if (!draft.title.trim()) return ['Required Field', 'Please enter a Listing Title.'];
+    if (!draft.title.trim()) return ['Required Field', isEdit ? 'Please enter a Listing Title.' : 'Please enter the Rental Item Name.'];
     if (!draft.categoryId) {
       return ['Required Field', categoriesError ? 'Rental categories could not be loaded. Tap Retry under Category.' : 'Please select a Category.'];
     }
@@ -331,6 +526,14 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
     const price = Number(draft.rentalPrice);
     if (draft.rentalPrice === '' || !Number.isFinite(price) || price <= 0) {
       return ['Invalid Price', 'Please enter a valid rental price in LKR.'];
+    }
+    if (!isEdit) {
+      const deposit = parseSecurityDeposit(securityDeposit);
+      if (deposit.error) return ['Invalid Deposit', deposit.error];
+      const from = fromDateKey(availability.availableFrom);
+      const until = fromDateKey(availability.availableUntil);
+      const datesProblem = from && until ? validateAvailabilityRange(from, until) : null;
+      if (datesProblem) return ['Check Availability', datesProblem];
     }
     if (!isEdit && !hasPickupLocation) {
       return [
@@ -408,6 +611,14 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
       Alert.alert(problem[0], problem[1]);
       return;
     }
+    if (photos.some((photo) => photo.status === 'uploading')) {
+      Alert.alert('Photos Uploading', 'Please wait until your photos finish uploading.');
+      return;
+    }
+    if (photos.some((photo) => photo.status === 'failed')) {
+      Alert.alert('Photo Not Uploaded', 'A photo did not upload. Tap it to try again, or remove it.');
+      return;
+    }
     const assetProblem = findAssetListProblem(draft.assets);
     if (assetProblem) {
       const hasAssets = draft.assets.length > 0;
@@ -443,13 +654,23 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
       // No status (the backend makes new assets AVAILABLE) and no temporary key.
       assets: toAssetRequestList(draft.assets),
     };
+    const images = uploadedPhotoUrls(photos);
+    if (images.length > 0) listing.images = images;
+    const deposit = parseSecurityDeposit(securityDeposit).value;
+    if (deposit !== null && depositAvailable) listing.securityDeposit = deposit;
+    if (availability.availableFrom && availability.availableUntil) {
+      listing.availableFrom = availability.availableFrom;
+      listing.availableUntil = availability.availableUntil;
+    }
 
     submit(
       () => createRental(listing),
       (created) => {
+        deleteSavedDraft();
         // The new listing replaces the form, so Back does not return to a form that was already sent
         router.replace({ pathname: '/rentalDetails', params: { id: String(created.id) } });
-        Alert.alert('Rental Published', 'Your rental listing is now live.');
+        const notices = Array.isArray(created.notices) ? created.notices.filter((notice) => typeof notice === 'string') : [];
+        Alert.alert('Rental Published', ['Your rental is now visible to all UniMart users.', ...notices].join('\n\n'));
       },
       'Could Not Publish',
       'Your rental could not be published. Please try again.'
@@ -481,7 +702,7 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
     );
   };
 
-  const headerTitle = isEdit ? 'Edit Listing' : showEquipmentFields ? 'List Equipment' : 'List a Vehicle';
+  const headerTitle = isEdit ? 'Edit Listing' : 'Add Rental';
   const header = (
     <View style={styles.header}>
       <TouchableOpacity
@@ -496,8 +717,21 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
 
       <Text style={styles.headerTitle}>{headerTitle}</Text>
 
-      {/* Empty placeholder to balance the centred title */}
-      <View style={styles.headerRightPlaceholder} />
+      {isEdit ? (
+        // Empty placeholder to balance the centred title
+        <View style={styles.headerRightPlaceholder} />
+      ) : (
+        <TouchableOpacity
+          onPress={handleOpenDraft}
+          style={styles.headerDraftButton}
+          activeOpacity={0.7}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Open saved draft"
+        >
+          <Text style={styles.headerDraftText}>Draft</Text>
+        </TouchableOpacity>
+      )}
     </View>
   );
 
@@ -534,6 +768,7 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
   }
 
   const submitLabel = isEdit ? 'Save Changes' : 'Publish Rental';
+  const availabilityLabel = formatAvailability(availability.availableFrom, availability.availableUntil);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -547,14 +782,75 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
           contentContainerStyle={styles.scrollContainer}
           keyboardShouldPersistTaps="handled"
         >
+          {!isEdit ? (
+            <View style={styles.fieldGroup}>
+              <Text style={styles.inputLabel}>Photos</Text>
+              <Text style={styles.sectionHint}>Add up to {MAX_RENTAL_PHOTOS} photos</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoRow}>
+                {photos.map((photo, index) => (
+                  <TouchableOpacity
+                    key={photo.key}
+                    style={styles.photoTile}
+                    onPress={() => handlePhotoPress(photo)}
+                    activeOpacity={photo.status === 'failed' ? 0.7 : 1}
+                    accessibilityLabel={`Photo ${index + 1}${photo.status === 'uploading' ? ', uploading' : photo.status === 'failed' ? ', not uploaded, tap to retry' : ''}`}
+                  >
+                    <Image source={{ uri: photo.uri }} style={styles.photoImage} />
+                    {photo.status !== 'done' ? (
+                      <View style={styles.photoOverlay}>
+                        {photo.status === 'uploading' ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <Ionicons name="refresh" size={22} color="#FFFFFF" />
+                        )}
+                      </View>
+                    ) : null}
+                    {index === 0 && photo.status === 'done' ? (
+                      <View style={styles.coverBadge}>
+                        <Text style={styles.coverBadgeText}>Cover</Text>
+                      </View>
+                    ) : null}
+                    <TouchableOpacity
+                      style={styles.photoRemove}
+                      onPress={() => removePhoto(photo.key)}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove photo ${index + 1}`}
+                    >
+                      <Ionicons name="close" size={14} color="#FFFFFF" />
+                    </TouchableOpacity>
+                  </TouchableOpacity>
+                ))}
+                {remainingPhotoSlots(photos) > 0 ? (
+                  <TouchableOpacity
+                    style={styles.addPhotoTile}
+                    onPress={handleAddPhotos}
+                    activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityLabel="Add photos"
+                  >
+                    <Ionicons name="camera-outline" size={24} color="#2563EB" />
+                    <Text style={styles.addPhotoText}>Add</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </ScrollView>
+            </View>
+          ) : null}
+
           <View style={styles.fieldGroup}>
             <Text style={styles.inputLabel}>
-              Listing Title <Text style={styles.requiredStar}>*</Text>
+              {isEdit ? 'Listing Title' : 'Rental Item Name'} <Text style={styles.requiredStar}>*</Text>
             </Text>
             <View style={styles.inputContainer}>
               <TextInput
                 style={styles.textInput}
-                placeholder={showEquipmentFields ? 'e.g., 4-person camping tent' : 'e.g., Honda Dio scooter for daily rent'}
+                placeholder={
+                  !isEdit
+                    ? 'e.g., Honda CB150R'
+                    : showEquipmentFields
+                      ? 'e.g., 4-person camping tent'
+                      : 'e.g., Honda Dio scooter for daily rent'
+                }
                 placeholderTextColor="#94A3B8"
                 value={draft.title}
                 onChangeText={(title) => updateDraft({ title })}
@@ -587,13 +883,54 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
               </View>
             ) : categoryOptions.length === 0 ? (
               <Text style={[styles.inlineStatusText, styles.inlineErrorText]}>No rental categories are available yet.</Text>
-            ) : (
+            ) : isEdit ? (
               <OptionChips
                 options={categoryOptions}
                 selected={draft.categoryId}
                 onSelect={(categoryId) => updateDraft({ categoryId })}
                 accessibilityLabel="Category"
               />
+            ) : (
+              <View>
+                <TouchableOpacity
+                  style={[styles.inputContainer, styles.dropdownField, categoryMenuOpen && styles.dropdownFieldOpen]}
+                  onPress={() => setCategoryMenuOpen((open) => !open)}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: categoryMenuOpen }}
+                  accessibilityLabel={`Category, ${selectedCategory?.name ?? 'not selected'}`}
+                >
+                  <Text style={[styles.dropdownText, !selectedCategory && styles.dropdownPlaceholder]}>
+                    {selectedCategory?.name ?? 'Select category'}
+                  </Text>
+                  <Ionicons name={categoryMenuOpen ? 'chevron-up' : 'chevron-down'} size={18} color="#64748B" />
+                </TouchableOpacity>
+                {categoryMenuOpen ? (
+                  <View style={styles.dropdownMenu}>
+                    {categoryOptions.map((option) => {
+                      const isSelected = option.value === draft.categoryId;
+                      return (
+                        <TouchableOpacity
+                          key={option.value}
+                          style={styles.dropdownOption}
+                          onPress={() => {
+                            updateDraft({ categoryId: option.value });
+                            setCategoryMenuOpen(false);
+                          }}
+                          activeOpacity={0.7}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: isSelected }}
+                        >
+                          <Text style={[styles.dropdownOptionText, isSelected && styles.dropdownOptionTextActive]}>
+                            {option.label}
+                          </Text>
+                          {isSelected ? <Ionicons name="checkmark" size={18} color="#2563EB" /> : null}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                ) : null}
+              </View>
             )}
           </View>
 
@@ -651,9 +988,11 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
               <TextInput
                 style={styles.textArea}
                 placeholder={
-                  showEquipmentFields
-                    ? "Describe the equipment... (rules, what's included, e.g. pegs and carry bag)"
-                    : "Describe the vehicle... (rules, what's included, e.g. helmet)"
+                  !isEdit
+                    ? 'Describe your item, its condition, and any rules or requirements...'
+                    : showEquipmentFields
+                      ? "Describe the equipment... (rules, what's included, e.g. pegs and carry bag)"
+                      : "Describe the vehicle... (rules, what's included, e.g. helmet)"
                 }
                 placeholderTextColor="#94A3B8"
                 value={draft.description}
@@ -684,7 +1023,8 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
 
           <View style={styles.fieldGroup}>
             <Text style={styles.inputLabel}>
-              Rental Price <Text style={styles.requiredStar}>*</Text>
+              {isEdit ? 'Rental Price' : `Price per ${PERIOD_NOUNS[draft.rentalPeriod] ?? 'Day'} (LKR)`}{' '}
+              <Text style={styles.requiredStar}>*</Text>
             </Text>
             <View style={styles.priceInputContainer}>
               <View style={styles.currencyBadge}>
@@ -713,15 +1053,70 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
           {!isEdit ? (
             <View style={styles.fieldGroup}>
               <Text style={styles.inputLabel}>
+                Security Deposit (LKR) <Text style={styles.optionalTag}>(optional)</Text>
+              </Text>
+              <View style={[styles.priceInputContainer, depositAvailable !== true && styles.disabledField]}>
+                <View style={styles.currencyBadge}>
+                  <Text style={styles.currencyBadgeText}>LKR</Text>
+                </View>
+                <TextInput
+                  style={styles.priceInput}
+                  placeholder="0"
+                  placeholderTextColor="#94A3B8"
+                  keyboardType="decimal-pad"
+                  value={securityDeposit}
+                  onChangeText={handleDepositChange}
+                  editable={depositAvailable === true}
+                  accessibilityLabel="Security deposit in LKR"
+                />
+              </View>
+              <Text style={styles.fieldHint}>
+                {depositAvailable === false
+                  ? 'Not available yet. The security deposit can be added after the next server update.'
+                  : depositAvailable === null
+                    ? 'Checking...'
+                    : 'Shown on your rental page. Leave empty if you do not ask for one.'}
+              </Text>
+            </View>
+          ) : null}
+
+          {!isEdit ? (
+            <View style={styles.fieldGroup}>
+              <Text style={styles.inputLabel}>
+                Availability <Text style={styles.optionalTag}>(optional)</Text>
+              </Text>
+              <TouchableOpacity
+                style={[styles.inputContainer, styles.dropdownField]}
+                onPress={() => setDatePickerVisible(true)}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel={`Availability, ${availabilityLabel ?? 'always available'}`}
+              >
+                <Ionicons name="calendar-outline" size={18} color="#64748B" style={styles.fieldIcon} />
+                <Text style={[styles.dropdownText, !availabilityLabel && styles.dropdownPlaceholder]}>
+                  {availabilityLabel ?? 'Select available dates'}
+                </Text>
+                <Ionicons name="chevron-down" size={18} color="#64748B" />
+              </TouchableOpacity>
+              <Text style={styles.fieldHint}>
+                {availabilityLabel ? 'Renters can only book within these dates.' : 'Leave empty if the item is always available.'}
+              </Text>
+            </View>
+          ) : null}
+
+          {!isEdit ? (
+            <View style={styles.fieldGroup}>
+              <Text style={styles.inputLabel}>
                 Pickup Location <Text style={styles.requiredStar}>*</Text>
               </Text>
 
               {showEquipmentFields ? (
                 <>
                   <View style={styles.inputContainer}>
+                    <Ionicons name="location-outline" size={18} color="#64748B" style={styles.fieldIcon} />
                     <TextInput
                       style={styles.textInput}
-                      placeholder="e.g., Hostel B gate"
+                      placeholder="Where can the item be picked up?"
                       placeholderTextColor="#94A3B8"
                       value={draft.pickupLocation?.pickupLocationName ?? ''}
                       onChangeText={handlePickupNameChange}
@@ -789,10 +1184,61 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
           ) : null}
 
           {!isEdit ? <AssetListEditor showAllErrors={showAssetErrors} style={styles.fieldGroup} /> : null}
+
+          {!isEdit ? (
+            <View style={styles.approvalRow}>
+              <View style={styles.approvalTextWrap}>
+                <Text style={styles.approvalTitle}>Require approval for each request</Text>
+                <Text style={styles.approvalHint}>Every request needs your approval before it is confirmed.</Text>
+              </View>
+              <Switch
+                value
+                disabled
+                trackColor={{ true: '#93C5FD', false: '#CBD5E1' }}
+                thumbColor="#2563EB"
+                accessibilityLabel="Require approval for each request, always on"
+              />
+            </View>
+          ) : null}
+
+          {!isEdit && showInfoBanner ? (
+            <View style={styles.infoBanner}>
+              <Ionicons name="information-circle" size={20} color="#2563EB" />
+              <Text style={styles.infoBannerText}>Your rental will be visible to all UniMart users after publishing.</Text>
+              <TouchableOpacity onPress={() => setShowInfoBanner(false)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Dismiss">
+                <Ionicons name="close" size={18} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+          ) : null}
         </ScrollView>
       </KeyboardAvoidingView>
 
+      {!isEdit ? (
+        <RentalDateRangeModal
+          visible={datePickerVisible}
+          onClose={() => setDatePickerVisible(false)}
+          onApply={(period) => setAvailability(availabilityFromPicker(period))}
+          startDate={fromDateKey(availability.availableFrom)}
+          endDate={fromDateKey(availability.availableUntil)}
+          title="Available Dates"
+          showTimes={false}
+          validatePeriod={(start, end) => validateAvailabilityRange(start, end)}
+        />
+      ) : null}
+
       <View style={styles.bottomBar}>
+        {!isEdit ? (
+          <TouchableOpacity
+            style={styles.draftBtn}
+            onPress={handleSaveDraft}
+            disabled={isSubmitting}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="Save as draft"
+          >
+            <Text style={styles.draftBtnText}>Save as Draft</Text>
+          </TouchableOpacity>
+        ) : null}
         <TouchableOpacity
           style={[styles.publishBtn, isSubmitting && styles.publishBtnBusy]}
           onPress={isEdit ? handleSaveChanges : handlePublish}
@@ -842,6 +1288,181 @@ const styles = StyleSheet.create({
   },
   headerRightPlaceholder: {
     width: 36,
+  },
+  headerDraftButton: {
+    minWidth: 36,
+    alignItems: 'flex-end',
+  },
+  headerDraftText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#2563EB',
+  },
+  sectionHint: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: -4,
+    marginBottom: 10,
+  },
+  photoRow: {
+    gap: 10,
+    paddingRight: 4,
+  },
+  photoTile: {
+    width: 84,
+    height: 84,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: '#F1F5F9',
+  },
+  photoImage: {
+    width: '100%',
+    height: '100%',
+  },
+  photoOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoRemove: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(15, 23, 42, 0.7)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  coverBadge: {
+    position: 'absolute',
+    left: 4,
+    bottom: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: 'rgba(37, 99, 235, 0.9)',
+  },
+  coverBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  addPhotoTile: {
+    width: 84,
+    height: 84,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#93C5FD',
+    backgroundColor: '#F8FAFC',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addPhotoText: {
+    marginTop: 2,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#2563EB',
+  },
+  dropdownField: {
+    justifyContent: 'space-between',
+  },
+  dropdownFieldOpen: {
+    borderColor: '#2563EB',
+  },
+  dropdownText: {
+    flex: 1,
+    fontSize: 15,
+    color: '#0F172A',
+  },
+  dropdownPlaceholder: {
+    color: '#94A3B8',
+  },
+  dropdownMenu: {
+    marginTop: 6,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    overflow: 'hidden',
+  },
+  dropdownOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: '#E2E8F0',
+  },
+  dropdownOptionText: {
+    fontSize: 15,
+    color: '#0F172A',
+  },
+  dropdownOptionTextActive: {
+    color: '#2563EB',
+    fontWeight: '600',
+  },
+  fieldIcon: {
+    marginRight: 8,
+  },
+  disabledField: {
+    backgroundColor: '#F8FAFC',
+    opacity: 0.7,
+  },
+  approvalRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    marginBottom: 14,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  approvalTextWrap: {
+    flex: 1,
+    marginRight: 12,
+  },
+  approvalTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  approvalHint: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  infoBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: '#EFF6FF',
+  },
+  infoBannerText: {
+    flex: 1,
+    fontSize: 13,
+    color: '#1E3A8A',
+  },
+  draftBtn: {
+    flex: 1,
+    marginRight: 10,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    borderColor: '#2563EB',
+    paddingVertical: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  draftBtnText: {
+    color: '#2563EB',
+    fontSize: 15,
+    fontWeight: '700',
   },
   keyboardAvoid: {
     flex: 1,

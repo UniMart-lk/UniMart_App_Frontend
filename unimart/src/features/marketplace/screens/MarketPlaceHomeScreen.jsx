@@ -13,7 +13,7 @@ import {
   FlatList,
   ActivityIndicator,
 } from 'react-native';
-import React, { useState, useCallback } from 'react'
+import React, { useState, useCallback, useRef } from 'react'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
 import { Ionicons } from '@expo/vector-icons';
@@ -21,14 +21,18 @@ import { Ionicons } from '@expo/vector-icons';
 import BottomNav from '../../../components/BottomNav';
 import ProductCard from '../components/ProductCard';
 import FilterModal from '../components/FilterModal'; // 👈 Import FilterModal
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import marketplaceService from '../../../services/marketplaceService';
 import authService from '../../../services/authService';
 
 const categories = ['All', 'Favourites', 'Electronics', 'Books', 'Furniture', 'Clothing', 'Sports'];
+const MAX_FILTER_PRICE = 100000000;
 
 export default function MarketplaceHomeScreen() {
   const router = useRouter();
+  const { newProductId: rawNewProductId } = useLocalSearchParams();
+  const newProductId = Array.isArray(rawNewProductId) ? rawNewProductId[0] : rawNewProductId;
+  const processedNewProductId = useRef(null);
 
   const [activeCategory, setActiveCategory] = useState('All');
   const [activeTab, setActiveTab] = useState('marketplace');
@@ -48,7 +52,7 @@ export default function MarketplaceHomeScreen() {
   const [isFilterVisible, setIsFilterVisible] = useState(false);
   const [appliedFilters, setAppliedFilters] = useState({
     category: '',
-    maxPrice: 100000,
+    maxPrice: MAX_FILTER_PRICE,
     conditions: [],
     providerType: 'All',
     minRating: 0,
@@ -115,12 +119,25 @@ export default function MarketplaceHomeScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      if (newProductId && processedNewProductId.current !== String(newProductId)) {
+        processedNewProductId.current = String(newProductId);
+        setActiveCategory('All');
+        setSortOption('Newest');
+        setSearchQuery('');
+        setAppliedFilters({
+          category: '',
+          maxPrice: MAX_FILTER_PRICE,
+          conditions: [],
+          providerType: 'All',
+          minRating: 0,
+        });
+      }
       checkUserRole();
       fetchLiveProducts();
       const onBackPress = () => true;
       const subscription = BackHandler.addEventListener('hardwareBackPress', onBackPress);
       return () => subscription.remove();
-    }, [checkUserRole, fetchLiveProducts])
+    }, [checkUserRole, fetchLiveProducts, newProductId])
   );
 
   useFocusEffect(

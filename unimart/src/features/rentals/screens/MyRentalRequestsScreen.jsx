@@ -22,11 +22,10 @@ const RequestCard = React.memo(function RequestCard({ request, onPress }) {
     <TouchableOpacity
       style={styles.card}
       onPress={() => onPress(request)}
-      disabled={request.rentalId === null}
       activeOpacity={0.85}
       accessibilityRole="button"
       accessibilityLabel={`Request ${request.reference}, ${badge.label}, ${request.title}${dates ? `, ${request.startKey} to ${request.endKey}` : ''}${request.total ? `, ${request.total} total` : ''}`}
-      accessibilityHint="Opens the rental"
+      accessibilityHint="Opens the request details"
     >
       <View style={styles.cardHeader}>
         <Text style={styles.reference}>{request.reference}</Text>
@@ -56,7 +55,7 @@ const RequestCard = React.memo(function RequestCard({ request, onPress }) {
           {dates ? <Text style={styles.dates}>{dates}</Text> : null}
           {request.total ? <Text style={styles.total}>{`${request.total} total`}</Text> : null}
         </View>
-        {request.rentalId !== null ? <Ionicons name="chevron-forward" size={20} color="#64748B" /> : null}
+        <Ionicons name="chevron-forward" size={20} color="#64748B" />
       </View>
     </TouchableOpacity>
   );
@@ -116,7 +115,7 @@ export default function MyRentalRequestsScreen() {
 
   const openRequest = useCallback(
     (request) => {
-      if (request.rentalId !== null) router.push({ pathname: '/rentalDetails', params: { id: String(request.rentalId) } });
+      router.push({ pathname: '/rentalRequestDetails', params: { id: request.id } });
     },
     [router]
   );

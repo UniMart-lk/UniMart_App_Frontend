@@ -14,9 +14,9 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { getRentalErrorMessage, searchRentals } from '../services/rentalService';
+import { getCurrentProviderId, getRentalErrorMessage, searchRentals } from '../services/rentalService';
 import RentalCard from '../components/RentalCard';
 import RentalSearchFilterModal from '../components/RentalSearchFilterModal';
 import RentalDateRangeModal from '../components/RentalDateRangeModal';
@@ -39,6 +39,8 @@ const keyExtractor = (item) => String(item.id);
 
 // Floating button size (56) plus its margin (24) and a small gap
 const FAB_CLEARANCE = 88;
+// Providers have two stacked buttons (64 + 18 + 64, plus the 24 bottom offset)
+const PROVIDER_FAB_CLEARANCE = 176;
 
 // Rentals from `page` that are not already in `existing` (or earlier in `page`), keeping the first copy.
 // Compared by list key, so 5 and '5' are the same rental; duplicate keys would break FlatList rendering.
@@ -99,6 +101,20 @@ export default function RentalFeedScreen() {
   const [sortSheetVisible, setSortSheetVisible] = useState(false);
   // While the renter's location is being read for "Nearest"
   const [locating, setLocating] = useState(false);
+  // Providers get their incoming "Booking Requests" from the blue button; renters get "My Requests".
+  const [isProvider, setIsProvider] = useState(false);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      getCurrentProviderId().then((providerId) => {
+        if (active) setIsProvider(providerId !== null);
+      });
+      return () => {
+        active = false;
+      };
+    }, [])
+  );
   const isLocating = useRef(false);
   // The renter's last known location, so cards can show distances; only ever read with permission already granted
   // or after the renter chose "Nearest" (read in callbacks only)
@@ -407,7 +423,7 @@ export default function RentalFeedScreen() {
           contentContainerStyle={[
             styles.listContent,
             // Room below the last card for the floating map button
-            { paddingBottom: Math.max(insets.bottom, 16) + FAB_CLEARANCE },
+            { paddingBottom: Math.max(insets.bottom, 16) + (isProvider ? PROVIDER_FAB_CLEARANCE : FAB_CLEARANCE) },
             rentals.length === 0 && styles.listContentEmpty,
           ]}
           ListEmptyComponent={searching ? null : emptyState}
@@ -510,11 +526,11 @@ export default function RentalFeedScreen() {
         </View>
         <Pressable
           style={({ pressed }) => [styles.calendarButton, pressed && styles.fabPressed]}
-          onPress={() => router.push('/myRentalRequests')}
+          onPress={() => router.push(isProvider ? '/bookingRequests' : '/myRentalRequests')}
           accessibilityRole="button"
-          accessibilityLabel="My rental requests"
+          accessibilityLabel={isProvider ? 'Booking requests for your rentals' : 'My rental requests'}
         >
-          <Ionicons name="document-text-outline" size={22} color="#FFFFFF" />
+          <Ionicons name={isProvider ? 'clipboard-outline' : 'document-text-outline'} size={22} color="#FFFFFF" />
         </Pressable>
       </View>
 
@@ -608,8 +624,30 @@ export default function RentalFeedScreen() {
 
       {content}
 
-      {/* Floating map button from the design; only once rentals have loaded */}
-      {!loading && !showFullError ? (
+      {/* Providers: "My Rentals" (inventory) and "Create rental" buttons. The map stays in the header. */}
+      {isProvider ? (
+        <View style={styles.fabColumn} pointerEvents="box-none">
+          <Pressable
+            style={({ pressed }) => [styles.fabStacked, pressed && styles.fabPressed]}
+            onPress={() => router.push('/providerRentals')}
+            accessibilityRole="button"
+            accessibilityLabel="My rental listings and inventory"
+          >
+            <Ionicons name="archive-outline" size={26} color="#FFFFFF" />
+          </Pressable>
+          <Pressable
+            style={({ pressed }) => [styles.fabStacked, styles.fabSpacing, pressed && styles.fabPressed]}
+            onPress={() => router.push('/createRental')}
+            accessibilityRole="button"
+            accessibilityLabel="Create a rental listing"
+          >
+            <Ionicons name="add" size={32} color="#FFFFFF" />
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* Floating map button from the design (renters); only once rentals have loaded */}
+      {!isProvider && !loading && !showFullError ? (
         <Pressable
           style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
           onPress={openNearbyMap}
@@ -726,6 +764,28 @@ const styles = StyleSheet.create({
   },
   fabPressed: {
     opacity: 0.85,
+  },
+  fabColumn: {
+    position: 'absolute',
+    right: 20,
+    bottom: 24,
+    alignItems: 'center',
+  },
+  fabStacked: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#2563EB',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  fabSpacing: {
+    marginTop: 18,
   },
   listContent: {
     paddingTop: 4,

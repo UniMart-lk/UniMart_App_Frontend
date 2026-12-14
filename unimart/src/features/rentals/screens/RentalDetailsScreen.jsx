@@ -32,6 +32,7 @@ import {
   getRentalImageUrls,
   getSpecificationRows,
 } from '../utils/rentalDetails';
+import { formatSecurityDeposit } from '../utils/rentalForm';
 
 const IMAGE_HEIGHT = 320;
 
@@ -246,6 +247,7 @@ export default function RentalDetailsScreen() {
   const title = toText(rental.title) || 'Untitled rental';
   const price = formatRentalPrice(rental.rentalPrice, rental.rentalPeriod);
   const priceParts = getRentalPriceParts(rental.rentalPrice, rental.rentalPeriod);
+  const depositLabel = formatSecurityDeposit(rental.securityDeposit);
   const isEquipment = rental.itemType === 'EQUIPMENT';
   // vehicle is null for equipment rentals and equipment for vehicles, so every read is optional
   const vehicleType = formatVehicleType(rental.vehicle?.vehicleType);
@@ -371,6 +373,7 @@ export default function RentalDetailsScreen() {
           ) : (
             <Text style={styles.priceUnavailable}>Price not available</Text>
           )}
+          {depositLabel ? <Text style={styles.depositText}>{depositLabel}</Text> : null}
 
           {totalAssets > 0 ? (
             <View style={styles.availabilityRow}>
@@ -702,6 +705,11 @@ const styles = StyleSheet.create({
     marginLeft: 8,
     fontSize: 15,
     color: '#64748B',
+  },
+  depositText: {
+    marginTop: 6,
+    fontSize: 13,
+    color: '#475569',
   },
   priceUnavailable: {
     marginTop: 10,
