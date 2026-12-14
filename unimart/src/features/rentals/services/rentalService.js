@@ -611,3 +611,17 @@ export async function respondToBookingRequest(bookingId, status) {
   });
   return response?.data ?? null;
 }
+
+/**
+ * One of the signed-in user's rental booking requests, with its listing and provider contact
+ * GET /api/bookings/:id (the backend only returns it to the renter or the listing's provider)
+ * @param {number|string} bookingId
+ */
+export async function getRentalRequest(bookingId) {
+  const response = await apiRequest(`/bookings/${encodeURIComponent(bookingId)}`, { method: 'GET' });
+  const booking = response?.data?.booking ?? response?.data;
+  if (!booking || typeof booking !== 'object' || booking.id === undefined) {
+    throw new Error('Invalid booking response from server.');
+  }
+  return booking;
+}
