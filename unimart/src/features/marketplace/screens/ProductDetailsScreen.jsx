@@ -449,7 +449,10 @@ export default function ProductDetailsScreen() {
 
         {/* 2. PRODUCT DETAILS SECTION */}
         <View style={styles.detailsContainer}>
-          <Text style={styles.title}>{product.title}</Text>
+          <View style={styles.titleRow}>
+            <Text style={styles.title}>{product.title}</Text>
+            <Text style={styles.productId} accessibilityLabel={`Product ID ${product.id}`}>#{product.id}</Text>
+          </View>
           <Text style={styles.price}>{product.price}</Text>
 
           <View style={styles.badgeRow}>
@@ -1142,11 +1145,24 @@ const styles = StyleSheet.create({
     padding: 20,
   },
 
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 12,
+    marginBottom: 8,
+  },
+
+  productId: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+
   title: {
+    flex: 1,
     fontSize: 20,
     fontWeight: 'bold',
     color: '#0F172A',
-    marginBottom: 8,
   },
 
   price: {
