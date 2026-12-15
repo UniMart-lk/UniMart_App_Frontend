@@ -7,6 +7,13 @@ import { apiRequest } from './api';
  * Handles communication with the backend marketplace endpoints
  */
 const marketplaceService = {
+  async reportProduct(id, reasonType, note) {
+    return apiRequest(`/marketplace/${id}/reports`, {
+      method: 'POST',
+      body: JSON.stringify({ reasonType, note }),
+    });
+  },
+
   /**
    * Fetch marketplace product feed with optional filters
    * @param {Object} params - { category, search, sort, maxPrice, conditions, minRating, providerType }

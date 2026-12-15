@@ -115,9 +115,9 @@ export default function PostProductScreen() {
     : rawEditSuspendedProductId;
   const routeProductId =
     routeEditSuspendedProductId || routeCopyFromProductId;
-  const isEditingSuspendedProduct = Boolean(
-    routeEditSuspendedProductId && !routeDraftId
-  );
+  const [draftSuspendedId, setDraftSuspendedId] = useState(null);
+  const suspendedId = routeDraftId ? draftSuspendedId : routeEditSuspendedProductId;
+  const isEditingSuspendedProduct = Boolean(suspendedId);
 
   // --- FORM STATE ---
   const [photos, setPhotos] = useState([]);
@@ -163,6 +163,7 @@ export default function PostProductScreen() {
       .then((draft) => {
         if (!draft) throw new Error('This draft could not be found.');
         if (!isCurrent) return;
+        setDraftSuspendedId(draft.suspendedId || null);
         setPhotos(Array.isArray(draft.photos) ? draft.photos : []);
         setTitle(draft.title || '');
         setCategory(draft.category || '');
@@ -194,6 +195,9 @@ export default function PostProductScreen() {
       .getProductById(routeProductId)
       .then((product) => {
         if (!isCurrent) return;
+        if (!isEditingSuspendedProduct && ['deactivated', 'pending_review', 'reported'].includes(product.status)) {
+          throw new Error('Restricted listings cannot be copied.');
+        }
         if (isEditingSuspendedProduct && product.status !== 'deactivated') {
           throw new Error('This listing is no longer suspended and cannot be edited here.');
         }
@@ -333,6 +337,7 @@ export default function PostProductScreen() {
     try {
       const savedDraft = await marketplaceDraftService.saveDraft(
         {
+          suspendedId,
           photos,
           title: title.trim(),
           category,
@@ -414,7 +419,7 @@ export default function PostProductScreen() {
       };
       const savedProduct = isEditingSuspendedProduct
         ? await marketplaceService.updateSuspendedProduct(
-            routeEditSuspendedProductId,
+            suspendedId,
             productData
           )
         : await marketplaceService.createProduct(productData);
@@ -883,7 +888,7 @@ export default function PostProductScreen() {
                 style={{ marginRight: 10 }}
               />
               <Text style={styles.infoBannerText}>
-                Your listing will be visible to all UniMart users after publishing.
+                {isEditingSuspendedProduct ? 'Your listing will stay suspended until an admin approves your changes.' : 'Your listing will be visible to all UniMart users after publishing.'}
               </Text>
               <TouchableOpacity
                 onPress={() => setShowNotice(false)}
@@ -922,7 +927,7 @@ export default function PostProductScreen() {
           ) : (
             <Text style={styles.publishBtnText}>
               {isEditingSuspendedProduct
-                ? 'Publish Changes'
+                ? 'Submit for Review'
                 : routeCopyFromProductId
                   ? 'Publish Again'
                   : 'Publish Listing'}
@@ -1107,11 +1112,11 @@ export default function PostProductScreen() {
             </View>
 
             <Text style={styles.successTitle}>
-              {isEditingSuspendedProduct ? 'Listing Updated!' : 'Listing Published!'}
+              {isEditingSuspendedProduct ? 'Submitted for Review' : 'Listing Published!'}
             </Text>
             <Text style={styles.successMessage}>
               {isEditingSuspendedProduct
-                ? `"${title}" has been updated and republished to the UniMart Marketplace.`
+                ? `"${title}" will remain under Suspended with a Pending label until an admin approves your changes.`
                 : `"${title}" has been successfully added to the UniMart Marketplace and is visible to buyers.`}
             </Text>
 
@@ -1121,13 +1126,13 @@ export default function PostProductScreen() {
                 onPress={() => {
                   setIsPublishSuccessVisible(false);
                   router.replace({
-                    pathname: '/marketplace',
-                    params: { newProductId: String(publishedProductId) },
+                    pathname: isEditingSuspendedProduct ? '/myListings' : '/marketplace',
+                    params: isEditingSuspendedProduct ? { tab: 'suspended' } : { newProductId: String(publishedProductId) },
                   });
                 }}
               >
                 <Ionicons name="grid-outline" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
-                <Text style={styles.successPrimaryBtnText}>Go to Marketplace</Text>
+                <Text style={styles.successPrimaryBtnText}>{isEditingSuspendedProduct ? 'View Suspended Listings' : 'Go to Marketplace'}</Text>
               </TouchableOpacity>
 
               <TouchableOpacity

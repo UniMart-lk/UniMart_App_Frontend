@@ -16,10 +16,14 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import BottomNav from '../../../components/BottomNav';
 import marketplaceService from '../../../services/marketplaceService';
 import marketplaceDraftService from '../../../services/marketplaceDraftService';
+
+function isReported(product) {
+  return product.status === 'reported' || product.hasPendingReport;
+}
 
 function formatListingDate(value) {
   if (!value) return 'Date unavailable';
@@ -32,7 +36,8 @@ function formatListingDate(value) {
 export default function MyListingsScreen() {
   const router = useRouter();
 
-  const [activeTab, setActiveTab] = useState('active');
+  const { tab } = useLocalSearchParams();
+  const [activeTab, setActiveTab] = useState(tab === 'suspended' ? 'suspended' : 'active');
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [listingsError, setListingsError] = useState('');
@@ -89,7 +94,8 @@ export default function MyListingsScreen() {
 
   const activeCount = myProducts.filter((p) => p.status === 'active').length;
   const soldCount = myProducts.filter((p) => p.status === 'sold').length;
-  const suspendedCount = myProducts.filter((p) => p.status === 'deactivated').length;
+  const suspendedCount = myProducts.filter((p) => ['deactivated', 'pending_review'].includes(p.status)).length;
+  const reportedCount = myProducts.filter(isReported).length;
   const draftsCount = myDrafts.length;
   const totalViews = myProducts.reduce(
     (total, product) => total + (Number(product.viewsCount) || 0),
@@ -102,7 +108,8 @@ export default function MyListingsScreen() {
   const displayedListings = myProducts.filter((item) => {
     if (activeTab === 'active') return item.status === 'active';
     if (activeTab === 'sold') return item.status === 'sold';
-    if (activeTab === 'suspended') return item.status === 'deactivated';
+    if (activeTab === 'suspended') return ['deactivated', 'pending_review'].includes(item.status);
+    if (activeTab === 'reported') return isReported(item);
     return false;
   });
   const draftListings = myDrafts.map((draft) => {
@@ -217,7 +224,9 @@ export default function MyListingsScreen() {
   const renderListingCard = ({ item }) => {
     const isSold = item.status === 'sold';
     const isDraft = item.status === 'draft';
-    const isSuspended = item.status === 'deactivated';
+    const isRestricted = ['deactivated', 'pending_review', 'reported'].includes(item.status);
+    const restrictionLabel = item.status === 'reported' ? 'REPORTED'
+      : item.status === 'pending_review' ? 'PENDING' : 'SUSPENDED';
 
     return (
       <TouchableOpacity
@@ -251,9 +260,9 @@ export default function MyListingsScreen() {
             <View style={styles.soldBadge}>
               <Text style={styles.soldBadgeText}>SOLD</Text>
             </View>
-          ) : isSuspended ? (
+          ) : isRestricted ? (
             <View style={styles.suspendedBadge}>
-              <Text style={styles.suspendedBadgeText}>SUSPENDED</Text>
+              <Text style={styles.suspendedBadgeText}>{restrictionLabel}</Text>
             </View>
           ) : isDraft ? (
             <View style={styles.draftBadge}>
@@ -276,6 +285,10 @@ export default function MyListingsScreen() {
           <Text style={styles.cardTitle} numberOfLines={1}>
             {item.title || 'Untitled draft'}
           </Text>
+
+          {item.hasPendingReport && activeTab === 'reported' && (
+            <Text style={styles.pendingReportBadge}>Pending approval</Text>
+          )}
 
           <Text style={styles.cardPrice}>{item.price || 'Price not set'}</Text>
 
@@ -315,7 +328,7 @@ export default function MyListingsScreen() {
                   <Ionicons name="trash-outline" size={15} color="#EF4444" />
                 </TouchableOpacity>
               </>
-            ) : isSuspended ? (
+            ) : isRestricted ? (
               <TouchableOpacity
                 style={styles.actionBtnPrimary}
                 onPress={() =>
@@ -468,6 +481,17 @@ export default function MyListingsScreen() {
               Suspended ({displayedCount(suspendedCount)})
             </Text>
           </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'reported' && styles.tabButtonActive]}
+            onPress={() => {
+              setActiveTab('reported');
+              loadListings();
+            }}
+          >
+            <Text style={[styles.tabText, activeTab === 'reported' && styles.tabTextActive]}>
+              Reported ({displayedCount(reportedCount)})
+            </Text>
+          </TouchableOpacity>
         </View>
       </ScrollView>
 
@@ -511,7 +535,7 @@ export default function MyListingsScreen() {
                         ? 'No drafts saved'
                         : activeTab === 'suspended'
                           ? 'No suspended listings'
-                          : 'No listings found'}
+                          : activeTab === 'reported' ? 'No reported listings' : 'No listings found'}
                   </Text>
                   <Text style={styles.emptySubtitle}>
                     {activeError ||
@@ -521,7 +545,9 @@ export default function MyListingsScreen() {
                           ? 'You have not marked any items as sold yet.'
                           : activeTab === 'suspended'
                             ? 'Listings suspended by UniMart administration will appear here. Check your notifications for the reason.'
-                            : 'Save an unfinished product listing as a draft to continue it later.')}
+                            : activeTab === 'reported'
+                              ? 'Listings with pending or approved reports will appear here.'
+                              : 'Save an unfinished product listing as a draft to continue it later.')}
                   </Text>
                   {activeError ? (
                     <TouchableOpacity
@@ -934,6 +960,17 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
   },
 
+  pendingReportBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#FEF3C7',
+    color: '#92400E',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    marginVertical: 4,
+    fontSize: 12,
+    fontWeight: '600',
+  },
   cardTitle: {
     fontSize: 14,
     fontWeight: '600',
