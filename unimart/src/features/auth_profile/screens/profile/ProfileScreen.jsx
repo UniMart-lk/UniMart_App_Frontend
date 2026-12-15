@@ -19,7 +19,7 @@ import { Ionicons } from '@expo/vector-icons';
 import authService from '@/services/authService';
 import providerService from '@/services/providerService';
 import BottomNav from '@/components/BottomNav';
-import { parseUniversityEmail } from './StudentDetailsScreen';
+import { isUniversityEmail, parseUniversityEmail } from './StudentDetailsScreen';
 
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
@@ -184,28 +184,46 @@ export default function ProfileScreen() {
   const studentIdDoc = user?.userProfile?.studentEvidenceUrl || user?.providerProfile?.verificationDocUrl;
   const hasUploadedStudentId = Boolean(studentIdDoc && studentIdDoc.trim());
 
-  // Default shows registration number until student adds real full name
+  // Default shows registration number for campus email or email prefix for normal email until real full name is added
   const displayName = hasRealFullName
     ? rawFullName
     : isExternal
     ? (user?.userProfile?.fullName || displayEmail.split('@')[0])
     : parsedUni.isMatched
     ? regNumber
-    : (user?.userProfile?.fullName || regNumber);
+    : (user?.userProfile?.fullName || displayEmail.split('@')[0]);
 
   // Profile completion status:
-  // For students: requires real full name AND uploaded student ID
-  // For external providers: requires real full name (no student ID or uni details needed)
-  const isProfileCompleted = isExternal
-    ? Boolean(
-        hasRealFullName &&
-        (user?.userProfile?.isCompleted || profileCompletedLocal)
-      )
-    : Boolean(
-        hasRealFullName &&
-        hasUploadedStudentId &&
-        (user?.userProfile?.isCompleted || profileCompletedLocal)
-      );
+  // - Student provider (with uni email): requires real full name AND uploaded student ID
+  // - External provider: requires real full name
+  // - Student buyer (normal user with uni email): requires full name, contact, university, faculty
+  // - Normal buyer (normal user with normal email): requires full name, contact, ID number, date of birth
+  const hasUniEmail = isUniversityEmail(displayEmail);
+  const hasContact = Boolean((user?.contactNumber || user?.userProfile?.contactNumber || '').trim());
+  const isCompletedFlag = Boolean(user?.userProfile?.isCompleted || profileCompletedLocal);
+
+  let isProfileCompleted = false;
+  if (!isProvider && hasUniEmail) {
+    isProfileCompleted = Boolean(
+      hasRealFullName &&
+        hasContact &&
+        user?.userProfile?.university?.trim() &&
+        user?.userProfile?.faculty?.trim() &&
+        isCompletedFlag
+    );
+  } else if (!isProvider && !hasUniEmail) {
+    isProfileCompleted = Boolean(
+      hasRealFullName &&
+        hasContact &&
+        user?.userProfile?.nicNumber?.trim() &&
+        user?.userProfile?.dateOfBirth &&
+        isCompletedFlag
+    );
+  } else if (!isExternal && hasUniEmail) {
+    isProfileCompleted = Boolean(hasRealFullName && hasUploadedStudentId && isCompletedFlag);
+  } else {
+    isProfileCompleted = Boolean(hasRealFullName && isCompletedFlag);
+  }
 
   // Providers require Admin approval (verificationStatus === 'VERIFIED') before badges unlock
   const providerVerificationStatus =
@@ -285,16 +303,18 @@ export default function ProfileScreen() {
           {/* Verification & Account Type Badges */}
           {isAccountVerified ? (
             <View style={styles.badgesRow}>
-              {isExternal ? (
-                <View style={styles.externalProviderPill}>
-                  <Ionicons name="earth" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
-                  <Text style={styles.badgePillText}>External</Text>
-                </View>
-              ) : (
-                <View style={styles.studentPill}>
-                  <Ionicons name="school" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
-                  <Text style={styles.badgePillText}>Student</Text>
-                </View>
+              {isProvider && (
+                isExternal ? (
+                  <View style={styles.externalProviderPill}>
+                    <Ionicons name="earth" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
+                    <Text style={styles.badgePillText}>External</Text>
+                  </View>
+                ) : (
+                  <View style={styles.studentPill}>
+                    <Ionicons name="school" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
+                    <Text style={styles.badgePillText}>Student</Text>
+                  </View>
+                )
               )}
               <View style={styles.verifiedPill}>
                 <Ionicons name="checkmark-circle" size={13} color="#FFFFFF" style={{ marginRight: 5 }} />

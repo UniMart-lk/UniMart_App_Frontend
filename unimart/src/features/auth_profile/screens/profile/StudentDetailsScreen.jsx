@@ -20,6 +20,10 @@ import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import authService from '@/services/authService';
+import {
+  SRI_LANKAN_UNIVERSITIES,
+  getFacultiesForUniversity,
+} from '@/constants/sriLankanUniversities';
 
 // All 8 Sabaragamuwa University Faculties and their Departments
 export const UNIVERSITY_FACULTIES = {
@@ -243,6 +247,26 @@ export function parseUniversityEmail(email) {
   };
 }
 
+/**
+ * Returns true if the email address belongs to a university / campus domain
+ * or matches a university student ID email pattern (e.g., 22cse0373@ms.sab.ac.lk).
+ */
+export function isUniversityEmail(email) {
+  if (!email || typeof email !== 'string') return false;
+  const clean = email.toLowerCase().trim();
+  const domain = clean.split('@')[1] || '';
+  if (
+    domain.endsWith('.ac.lk') ||
+    domain.endsWith('.edu') ||
+    domain.includes('university') ||
+    domain.includes('campus') ||
+    domain.includes('student')
+  ) {
+    return true;
+  }
+  return parseUniversityEmail(clean).isMatched;
+}
+
 export default function StudentDetailsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -253,6 +277,15 @@ export default function StudentDetailsScreen() {
   const [contactNumber, setContactNumber] = useState('+94 77 234 5678');
   const [profileType, setProfileType] = useState('Student provider');
   const [profilePhotoUrl, setProfilePhotoUrl] = useState(null);
+
+  // Student Buyer dropdown fields
+  const [selectedUniversity, setSelectedUniversity] = useState('');
+  const [selectedFaculty, setSelectedFaculty] = useState('');
+  const [pickerModal, setPickerModal] = useState(null); // null | 'university' | 'faculty'
+
+  // Normal Buyer fields (non-university email)
+  const [nicNumber, setNicNumber] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
 
   // Provider specific fields (Amaya's Campus Essentials)
   const [providerDisplayName, setProviderDisplayName] = useState("Amaya's Campus Essentials");
@@ -284,9 +317,17 @@ export default function StudentDetailsScreen() {
     return parseUniversityEmail(email);
   }, [email]);
 
-  useEffect(() => {
-    loadUserData();
-  }, []);
+  // Show university details & student ID section only for student providers with a university email
+  const hasUniEmail = useMemo(() => {
+    return isUniversityEmail(email);
+  }, [email]);
+  const isStudentBuyer = !isProvider && hasUniEmail;
+  const isNormalBuyer = !isProvider && !hasUniEmail;
+  const showUniversitySection = isStudentProvider && hasUniEmail;
+  const availableFaculties = useMemo(
+    () => getFacultiesForUniversity(selectedUniversity),
+    [selectedUniversity]
+  );
 
   const loadUserData = async () => {
     try {
@@ -366,7 +407,7 @@ export default function StudentDetailsScreen() {
       if (hasRealName) {
         setFullName(rawName);
       } else {
-        setFullName(isExt ? (rawName || '') : regNumber);
+        setFullName(isExt || (!isProv && !parsed.isMatched) ? (rawName || '') : regNumber);
       }
 
       // Check if student ID document is uploaded (for students)
@@ -400,36 +441,87 @@ export default function StudentDetailsScreen() {
         );
       }
 
-      if (isExt) {
+      const hasUni = isUniversityEmail(userEmail);
+      const savedUni = stored?.userProfile?.university || (parsed.isMatched ? parsed.university : '');
+      const savedFaculty = stored?.userProfile?.faculty || (parsed.isMatched ? parsed.faculty : '');
+      const savedNic = stored?.userProfile?.nicNumber || '';
+      const savedDob = stored?.userProfile?.dateOfBirth
+        ? String(stored.userProfile.dateOfBirth).slice(0, 10)
+        : '';
+      const savedPhone = stored?.contactNumber || stored?.userProfile?.contactNumber || '';
+
+      setSelectedUniversity(savedUni);
+      setSelectedFaculty(savedFaculty);
+      setNicNumber(savedNic);
+      setDateOfBirth(savedDob);
+
+      if (isProv && isExt) {
         setProfileType('External provider');
       } else if (isProv) {
         setProfileType('Student provider');
       } else {
-        setProfileType('Student buyer');
+        setProfileType('Buyer');
       }
 
       // Completed check:
-      // For external providers: full name and provider details completed (isCompleted or storedBadge)
-      // For students: must have real full name AND uploaded student ID
-      if (isExt) {
-        const completed = Boolean(
-          hasRealName &&
-          (stored?.userProfile?.isCompleted || storedBadge === 'EXTERNAL_PROVIDER')
+      // - Student provider (with uni email): requires real full name AND uploaded student ID
+      // - External provider: requires real full name
+      // - Student buyer (normal user with uni email): requires full name, contact, university, faculty
+      // - Normal buyer (normal user with normal email): requires full name, contact, ID number, date of birth
+      if (!isProv && hasUni) {
+        setIsProfileCompleted(
+          Boolean(
+            hasRealName &&
+              savedPhone.trim() &&
+              savedUni.trim() &&
+              savedFaculty.trim() &&
+              stored?.userProfile?.isCompleted
+          )
         );
-        setIsProfileCompleted(completed);
+      } else if (!isProv && !hasUni) {
+        setIsProfileCompleted(
+          Boolean(
+            hasRealName &&
+              savedPhone.trim() &&
+              savedNic.trim() &&
+              savedDob.trim() &&
+              stored?.userProfile?.isCompleted
+          )
+        );
+      } else if (!isExt && hasUni) {
+        setIsProfileCompleted(
+          Boolean(
+            hasRealName &&
+              existingId &&
+              existingId.trim() &&
+              stored?.userProfile?.isCompleted
+          )
+        );
       } else {
-        const completed = Boolean(
-          hasRealName &&
-          existingId &&
-          existingId.trim() &&
-          stored?.userProfile?.isCompleted
+        setIsProfileCompleted(
+          Boolean(
+            hasRealName &&
+              (stored?.userProfile?.isCompleted || storedBadge === 'EXTERNAL_PROVIDER')
+          )
         );
-        setIsProfileCompleted(completed);
       }
     } catch {
       // Keep sensible initial defaults
     }
   };
+
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      if (active) {
+        await loadUserData();
+      }
+    };
+    init();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleChooseProfilePhoto = async (source) => {
     try {
@@ -517,7 +609,7 @@ export default function StudentDetailsScreen() {
     const trimmedName = fullName.trim();
     if (
       !trimmedName ||
-      (!isExternalProvider && trimmedName.toUpperCase() === parsedUni.regNumber.toUpperCase())
+      (hasUniEmail && trimmedName.toUpperCase() === parsedUni.regNumber.toUpperCase())
     ) {
       Alert.alert(
         'Full Name Required',
@@ -526,8 +618,43 @@ export default function StudentDetailsScreen() {
       return;
     }
 
-    // 2. Verify Student ID has been uploaded (ONLY for student profiles)
-    if (!isExternalProvider) {
+    if (!contactNumber.trim()) {
+      Alert.alert('Required', 'Please enter your contact number.');
+      return;
+    }
+
+    // 2. Student Buyer validations (normal user with university email)
+    if (isStudentBuyer) {
+      if (!selectedUniversity.trim()) {
+        Alert.alert('University Required', 'Please select your university.');
+        return;
+      }
+      if (!selectedFaculty.trim()) {
+        Alert.alert('Faculty Required', 'Please select your faculty.');
+        return;
+      }
+    }
+
+    // 3. Normal Buyer validations (normal user with non-university email)
+    if (isNormalBuyer) {
+      if (!nicNumber.trim()) {
+        Alert.alert('ID Number Required', 'Please enter your National ID / Passport number.');
+        return;
+      }
+      const trimmedDob = dateOfBirth.trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedDob)) {
+        Alert.alert('Date of Birth Required', 'Please enter your date of birth in YYYY-MM-DD format (e.g. 2001-05-14).');
+        return;
+      }
+      const parsedDob = new Date(`${trimmedDob}T00:00:00Z`);
+      if (Number.isNaN(parsedDob.getTime()) || parsedDob >= new Date()) {
+        Alert.alert('Invalid Date of Birth', 'Please enter a valid date of birth in the past.');
+        return;
+      }
+    }
+
+    // 4. Student Provider ID evidence validation
+    if (showUniversitySection) {
       if (!studentEvidenceFile || !studentEvidenceFile.trim()) {
         Alert.alert(
           'Student ID Required',
@@ -537,12 +664,7 @@ export default function StudentDetailsScreen() {
       }
     }
 
-    if (!contactNumber.trim()) {
-      Alert.alert('Required', 'Please enter your contact number.');
-      return;
-    }
-
-    // 3. Provider validations (both Student Provider and External Provider)
+    // 5. Provider validations (both Student Provider and External Provider)
     if (isProvider) {
       if (!providerDisplayName.trim()) {
         Alert.alert('Required', 'Please enter your Provider Display Name.');
@@ -563,19 +685,35 @@ export default function StudentDetailsScreen() {
         providerDisplayName: isProvider ? providerDisplayName.trim() : null,
         serviceArea: isProvider ? serviceArea.trim() : null,
         description: isProvider ? aboutService.trim() : null,
-        university: isExternalProvider ? null : parsedUni.university,
-        faculty: isExternalProvider ? null : parsedUni.faculty,
-        department: isExternalProvider ? null : parsedUni.department,
-        intakeBatch: isExternalProvider ? null : parsedUni.intakeBatch,
-        studentRegistrationNumber: isExternalProvider ? null : parsedUni.regNumber,
-        studentEvidenceUrl: isExternalProvider ? null : (studentEvidenceFile ? studentEvidenceFile.trim() : null),
+        university: isStudentBuyer
+          ? selectedUniversity.trim()
+          : showUniversitySection
+            ? parsedUni.university
+            : null,
+        faculty: isStudentBuyer
+          ? selectedFaculty.trim()
+          : showUniversitySection
+            ? parsedUni.faculty
+            : null,
+        department: showUniversitySection ? parsedUni.department : null,
+        intakeBatch: showUniversitySection ? parsedUni.intakeBatch : null,
+        studentRegistrationNumber: showUniversitySection ? parsedUni.regNumber : null,
+        studentEvidenceUrl: showUniversitySection ? (studentEvidenceFile ? studentEvidenceFile.trim() : null) : null,
+        nicNumber: isNormalBuyer ? nicNumber.trim() : null,
+        dateOfBirth: isNormalBuyer ? dateOfBirth.trim() : null,
         profilePictureUrl: profilePhotoUrl,
         isProvider: isProvider,
         providerType: isProvider
           ? (isExternalProvider ? 'EXTERNAL_PROVIDER' : 'STUDENT_PROVIDER')
           : null,
         isCompleted: true,
-        badgeType: isExternalProvider ? 'EXTERNAL_PROVIDER' : (isStudentProvider ? 'STUDENT_PROVIDER' : 'STUDENT'),
+        badgeType: isExternalProvider
+          ? 'EXTERNAL_PROVIDER'
+          : isStudentProvider
+            ? 'STUDENT_PROVIDER'
+            : isNormalBuyer
+              ? 'EXTERNAL'
+              : 'STUDENT',
       });
 
       const savedUser = result?.user || result;
@@ -692,12 +830,16 @@ export default function StudentDetailsScreen() {
               </TouchableOpacity>
             </View>
 
-            {/* Verified Student / Provider Badge Pill: providers require Admin approval */}
+            {/* Verified Badge Pill: providers require Admin approval */}
             {(isProvider ? isProfileCompleted && providerVerificationStatus === 'VERIFIED' : isProfileCompleted) && (
               <View style={styles.verifiedStudentPill}>
                 <Ionicons name="checkmark" size={13} color="#059669" style={{ marginRight: 5 }} />
                 <Text style={styles.verifiedStudentPillText}>
-                  {isExternalProvider ? 'Verified external provider' : 'Verified student'}
+                  {isExternalProvider
+                    ? 'Verified external provider'
+                    : isProvider
+                    ? 'Verified student'
+                    : 'Verified'}
                 </Text>
               </View>
             )}
@@ -718,15 +860,17 @@ export default function StudentDetailsScreen() {
                 />
               </View>
               <Text style={styles.fieldHelperText}>
-                {!isExternalProvider && fullName.toUpperCase() === parsedUni.regNumber.toUpperCase()
+                {showUniversitySection && fullName.toUpperCase() === parsedUni.regNumber.toUpperCase()
                   ? 'Default is registration number. Please enter your real full name to verify.'
                   : 'Changes to your verified name require review.'}
               </Text>
             </View>
 
-            {/* Field 2: Email (Locked) */}
+            {/* Field 2: Email / University Email (Locked) */}
             <View style={styles.fieldGroup}>
-              <Text style={styles.fieldLabel}>Email</Text>
+              <Text style={styles.fieldLabel}>
+                {isStudentBuyer ? 'University Email' : 'Email'}
+              </Text>
               <View style={[styles.inputBox, styles.inputBoxLocked]}>
                 <Text style={styles.lockedInputText} numberOfLines={1}>
                   {email}
@@ -750,6 +894,23 @@ export default function StudentDetailsScreen() {
               </View>
             </View>
 
+            {/* Normal Buyer Field: ID Number */}
+            {isNormalBuyer && (
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>ID Number</Text>
+                <View style={styles.inputBox}>
+                  <TextInput
+                    style={styles.textInput}
+                    value={nicNumber}
+                    onChangeText={setNicNumber}
+                    placeholder="Enter NIC or Passport number"
+                    placeholderTextColor="#94A3B8"
+                    autoCapitalize="characters"
+                  />
+                </View>
+              </View>
+            )}
+
             {/* Field 4: Profile Type (Locked) */}
             <View style={styles.fieldGroup}>
               <Text style={styles.fieldLabel}>Profile Type</Text>
@@ -758,6 +919,82 @@ export default function StudentDetailsScreen() {
                 <Ionicons name="lock-closed-outline" size={17} color="#94A3B8" />
               </View>
             </View>
+
+            {/* Student Buyer Fields: University & Faculty Dropdowns */}
+            {isStudentBuyer && (
+              <>
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.fieldLabel}>University</Text>
+                  <TouchableOpacity
+                    style={styles.inputBox}
+                    activeOpacity={0.75}
+                    onPress={() => setPickerModal('university')}
+                  >
+                    <Text
+                      style={[
+                        styles.textInput,
+                        !selectedUniversity && { color: '#94A3B8' },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {selectedUniversity || 'Select your university'}
+                    </Text>
+                    <Ionicons name="chevron-down" size={18} color="#64748B" />
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.fieldLabel}>Faculty</Text>
+                  <TouchableOpacity
+                    style={[
+                      styles.inputBox,
+                      !selectedUniversity && styles.inputBoxLocked,
+                    ]}
+                    activeOpacity={0.75}
+                    onPress={() => {
+                      if (!selectedUniversity) {
+                        Alert.alert('Select University First', 'Please choose your university before selecting a faculty.');
+                        return;
+                      }
+                      setPickerModal('faculty');
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.textInput,
+                        !selectedFaculty && { color: '#94A3B8' },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {selectedFaculty || 'Select your faculty'}
+                    </Text>
+                    <Ionicons name="chevron-down" size={18} color="#64748B" />
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+
+            {/* Normal Buyer Field: Date of Birth */}
+            {isNormalBuyer && (
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Date of Birth</Text>
+                <View style={styles.inputBox}>
+                  <TextInput
+                    style={styles.textInput}
+                    value={dateOfBirth}
+                    onChangeText={setDateOfBirth}
+                    placeholder="YYYY-MM-DD (e.g. 2001-05-14)"
+                    placeholderTextColor="#94A3B8"
+                    keyboardType="numbers-and-punctuation"
+                    maxLength={10}
+                  />
+                  <Ionicons name="calendar-outline" size={17} color="#64748B" />
+                </View>
+                <Text style={styles.fieldHelperText}>
+                  Enter your date of birth in YYYY-MM-DD format.
+                </Text>
+              </View>
+            )}
 
             {/* 4. PROVIDER INFORMATION SECTION (Shown for Student Provider and External Provider) */}
             {isProvider && (
@@ -832,12 +1069,14 @@ export default function StudentDetailsScreen() {
               <Text style={styles.infoCalloutText}>
                 {isProvider
                   ? 'Your provider type is linked to your verified identity and cannot be changed here.'
-                  : 'Student buyers must keep a student profile. Your account type cannot be changed here.'}
+                  : showUniversitySection
+                  ? 'Student buyers must keep a student profile. Your account type cannot be changed here.'
+                  : 'Your account type is linked to your profile and cannot be changed here.'}
               </Text>
             </View>
 
-            {/* 6. STUDENT ID ATTACHMENT SECTION (Required for Students, omitted for External Providers) */}
-            {!isExternalProvider && (
+            {/* 6. STUDENT ID ATTACHMENT SECTION (Shown only when registered with a university email) */}
+            {showUniversitySection && (
               <View style={styles.fieldGroup}>
                 <Text style={styles.fieldLabel}>
                   Student ID or Enrolment Evidence{' '}
@@ -906,8 +1145,8 @@ export default function StudentDetailsScreen() {
               </View>
             )}
 
-            {/* 7. COLLAPSIBLE ACCORDION: University details · Protected (Omitted for External Providers) */}
-            {!isExternalProvider && (
+            {/* 7. COLLAPSIBLE ACCORDION: University details · Protected (Shown only when registered with a university email) */}
+            {showUniversitySection && (
               <View style={styles.accordionContainer}>
                 <TouchableOpacity
                   style={styles.accordionHeader}
@@ -987,6 +1226,76 @@ export default function StudentDetailsScreen() {
         </ScrollView>
       </KeyboardAvoidingView>
 
+      {/* DROPDOWN PICKER MODAL (University / Faculty) */}
+      <Modal
+        visible={pickerModal !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPickerModal(null)}
+      >
+        <TouchableOpacity
+          style={styles.pickerBackdrop}
+          activeOpacity={1}
+          onPress={() => setPickerModal(null)}
+        >
+          <View style={styles.pickerSheet} onStartShouldSetResponder={() => true}>
+            <View style={styles.pickerHeader}>
+              <Text style={styles.pickerTitle}>
+                {pickerModal === 'university' ? 'Select University' : 'Select Faculty'}
+              </Text>
+              <TouchableOpacity onPress={() => setPickerModal(null)}>
+                <Ionicons name="close" size={22} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={styles.pickerList} showsVerticalScrollIndicator={false}>
+              {(pickerModal === 'university'
+                ? SRI_LANKAN_UNIVERSITIES.map((u) => u.name)
+                : availableFaculties
+              ).map((item) => {
+                const isSelected =
+                  pickerModal === 'university'
+                    ? selectedUniversity === item
+                    : selectedFaculty === item;
+                return (
+                  <TouchableOpacity
+                    key={item}
+                    style={[
+                      styles.pickerOption,
+                      isSelected && styles.pickerOptionSelected,
+                    ]}
+                    onPress={() => {
+                      if (pickerModal === 'university') {
+                        setSelectedUniversity(item);
+                        const nextFaculties = getFacultiesForUniversity(item);
+                        if (!nextFaculties.includes(selectedFaculty)) {
+                          setSelectedFaculty('');
+                        }
+                      } else {
+                        setSelectedFaculty(item);
+                      }
+                      setPickerModal(null);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.pickerOptionText,
+                        isSelected && styles.pickerOptionTextSelected,
+                      ]}
+                    >
+                      {item}
+                    </Text>
+                    {isSelected && (
+                      <Ionicons name="checkmark" size={18} color="#2563EB" />
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+
       {/* 9. SUCCESS CONFIRMATION MODAL */}
       <Modal
         visible={showSuccessModal}
@@ -1007,7 +1316,7 @@ export default function StudentDetailsScreen() {
             <Text style={styles.successModalMessage}>
               {isProvider && providerVerificationStatus !== 'VERIFIED'
                 ? `Your ${isExternalProvider ? 'External Provider' : 'Student Provider'} profile has been saved and submitted for admin verification.`
-                : `Your ${isStudentProvider ? 'Student Provider' : 'Student'} profile details have been saved and verified!`}
+                : `Your ${isStudentProvider ? 'Student Provider' : isExternalProvider ? 'External Provider' : hasUniEmail ? 'Student Buyer' : 'Buyer'} profile details have been saved and verified!`}
             </Text>
 
             <TouchableOpacity
@@ -1416,5 +1725,58 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: '#FFFFFF',
+  },
+  // Dropdown Picker Modal
+  pickerBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'flex-end',
+  },
+  pickerSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '70%',
+    paddingBottom: 24,
+  },
+  pickerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingVertical: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  pickerTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  pickerList: {
+    paddingHorizontal: 16,
+    paddingTop: 8,
+  },
+  pickerOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 13,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    marginBottom: 4,
+  },
+  pickerOptionSelected: {
+    backgroundColor: '#EFF6FF',
+  },
+  pickerOptionText: {
+    flex: 1,
+    fontSize: 14,
+    color: '#1E293B',
+    marginRight: 8,
+  },
+  pickerOptionTextSelected: {
+    fontWeight: '600',
+    color: '#2563EB',
   },
 });

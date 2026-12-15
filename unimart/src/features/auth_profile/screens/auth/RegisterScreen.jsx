@@ -140,13 +140,12 @@ export default function RegisterScreen({ navigation } = {}) {
   const validateBasicForm = () => {
     const trimmedEmail = email.trim();
     const trimmedContact = contactNumber.trim();
-    const isStudent =
-      userType === 'buyer' ||
-      (userType === 'provider' && providerType.toLowerCase().includes('student'));
+    const isStudentProviderEmail =
+      userType === 'provider' && providerType.toLowerCase().includes('student');
 
     if (!trimmedEmail) {
       setErrorMessage(
-        isStudent
+        isStudentProviderEmail
           ? 'Please enter your university email address.'
           : 'Please enter your email address.'
       );
@@ -155,7 +154,7 @@ export default function RegisterScreen({ navigation } = {}) {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(trimmedEmail)) {
       setErrorMessage(
-        isStudent
+        isStudentProviderEmail
           ? 'Please enter a valid university email address.'
           : 'Please enter a valid email address.'
       );
@@ -346,17 +345,25 @@ export default function RegisterScreen({ navigation } = {}) {
           : {
               fullName: trimmedEmail.split('@')[0],
             }
-        : {
-            fullName: parsedAcademic?.isMatched
-              ? parsedAcademic.regNumber
-              : trimmedEmail.split('@')[0],
-            universityEmail: trimmedEmail,
-            university: parsedAcademic?.university || null,
-            faculty: parsedAcademic?.faculty || null,
-            department: parsedAcademic?.department || null,
-            intakeBatch: parsedAcademic?.intakeBatch || null,
-            studentId: parsedAcademic?.regNumber || null,
-          },
+        : parsedAcademic?.isMatched
+          ? {
+              fullName: parsedAcademic.regNumber,
+              universityEmail: trimmedEmail,
+              university: parsedAcademic.university,
+              faculty: parsedAcademic.faculty,
+              department: parsedAcademic.department,
+              intakeBatch: parsedAcademic.intakeBatch,
+              studentId: parsedAcademic.regNumber,
+            }
+          : {
+              fullName: trimmedEmail.split('@')[0],
+              universityEmail: null,
+              university: null,
+              faculty: null,
+              department: null,
+              intakeBatch: null,
+              studentId: null,
+            },
     };
 
     try {
@@ -513,11 +520,12 @@ export default function RegisterScreen({ navigation } = {}) {
                   </View>
                 )}
 
-                {/* University email / Email address */}
+                {/* University email / Email */}
                 <View style={styles.inputGroup}>
                   <Text style={styles.label}>
-                    {userType === 'buyer' ||
-                    (userType === 'provider' && providerType.toLowerCase().includes('student'))
+                    {userType === 'buyer'
+                      ? 'Email'
+                      : providerType.toLowerCase().includes('student')
                       ? 'University email'
                       : 'Email address'}
                   </Text>
@@ -530,7 +538,7 @@ export default function RegisterScreen({ navigation } = {}) {
                     }}
                     placeholder={
                       userType === 'buyer'
-                        ? 'e.g. 22cse0589@ms.sab.ac.lk'
+                        ? 'e.g. yourname@gmail.com'
                         : providerType.toLowerCase().includes('student')
                         ? 'amaya@student.demo.example'
                         : 'nimal@provider.demo.example'
