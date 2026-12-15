@@ -194,19 +194,36 @@ export default function ProfileScreen() {
     : (user?.userProfile?.fullName || displayEmail.split('@')[0]);
 
   // Profile completion status:
-  // For university-email students: requires real full name AND uploaded student ID
-  // For external providers & normal-email buyers: requires real full name only
-  const requiresStudentId = !isExternal && isUniversityEmail(displayEmail);
-  const isProfileCompleted = !requiresStudentId
-    ? Boolean(
-        hasRealFullName &&
-        (user?.userProfile?.isCompleted || profileCompletedLocal)
-      )
-    : Boolean(
-        hasRealFullName &&
-        hasUploadedStudentId &&
-        (user?.userProfile?.isCompleted || profileCompletedLocal)
-      );
+  // - Student provider (with uni email): requires real full name AND uploaded student ID
+  // - External provider: requires real full name
+  // - Student buyer (normal user with uni email): requires full name, contact, university, faculty
+  // - Normal buyer (normal user with normal email): requires full name, contact, ID number, date of birth
+  const hasUniEmail = isUniversityEmail(displayEmail);
+  const hasContact = Boolean((user?.contactNumber || user?.userProfile?.contactNumber || '').trim());
+  const isCompletedFlag = Boolean(user?.userProfile?.isCompleted || profileCompletedLocal);
+
+  let isProfileCompleted = false;
+  if (!isProvider && hasUniEmail) {
+    isProfileCompleted = Boolean(
+      hasRealFullName &&
+        hasContact &&
+        user?.userProfile?.university?.trim() &&
+        user?.userProfile?.faculty?.trim() &&
+        isCompletedFlag
+    );
+  } else if (!isProvider && !hasUniEmail) {
+    isProfileCompleted = Boolean(
+      hasRealFullName &&
+        hasContact &&
+        user?.userProfile?.nicNumber?.trim() &&
+        user?.userProfile?.dateOfBirth &&
+        isCompletedFlag
+    );
+  } else if (!isExternal && hasUniEmail) {
+    isProfileCompleted = Boolean(hasRealFullName && hasUploadedStudentId && isCompletedFlag);
+  } else {
+    isProfileCompleted = Boolean(hasRealFullName && isCompletedFlag);
+  }
 
   // Providers require Admin approval (verificationStatus === 'VERIFIED') before badges unlock
   const providerVerificationStatus =
