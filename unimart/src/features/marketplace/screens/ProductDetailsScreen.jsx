@@ -24,6 +24,7 @@ import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
 import marketplaceService from '../../../services/marketplaceService';
 import { getUser } from '../../../services/storage';
+import ReviewActions, { useEditableReviews } from '../components/ReviewActions';
 import WriteReviewModal from '../components/WriteReviewModal';
 import { useChat } from '../../chat/ChatContext';
 import BottomNav from '../../../components/BottomNav';
@@ -280,6 +281,8 @@ export default function ProductDetailsScreen() {
       isCurrent = false;
     };
   }, [product?.id]);
+
+  const editable = useEditableReviews(product?.provider?.reviews ?? product?.reviews);
 
   if (isLoadingProduct) {
     return (
@@ -596,6 +599,7 @@ export default function ProductDetailsScreen() {
                     </View>
                   </View>
                   <Text style={styles.reviewItemComment}>{rev.comment}</Text>
+                  {editable[rev.id] && <ReviewActions review={rev} onChanged={loadProductAndEligibility} />}
                 </View>
               ))
             ) : (
@@ -701,13 +705,10 @@ export default function ProductDetailsScreen() {
             <View style={styles.providerRatingRow}>
               <View style={styles.ratingGroup}>
                 <View style={styles.starsContainer}>
-                  {[1, 2, 3, 4].map((star) => (
-                    <Ionicons key={star} name="star" size={14} color="#F59E0B" style={{ marginRight: 2 }} />
-                  ))}
-                  <Ionicons name="star-half" size={14} color="#F59E0B" style={{ marginRight: 4 }} />
+                  {renderReviewStars(Number(providerDetails.rating || 0), 14)}
                 </View>
-                <Text style={styles.ratingScoreText}>{providerDetails.rating || '4.8'}</Text>
-                <Text style={styles.reviewCountText}>({providerDetails.reviewsCount || 25})</Text>
+                <Text style={styles.ratingScoreText}>{providerDetails.rating || '0.0'}</Text>
+                <Text style={styles.reviewCountText}>({providerDetails.reviewsCount ?? 0})</Text>
               </View>
 
               <TouchableOpacity 

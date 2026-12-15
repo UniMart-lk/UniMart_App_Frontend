@@ -10,10 +10,11 @@ import {
 
   StatusBar,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import marketplaceService from '../../../services/marketplaceService';
+import ReviewActions, { useEditableReviews } from '../components/ReviewActions';
 import WriteReviewModal from '../components/WriteReviewModal';
 
 
@@ -54,9 +55,10 @@ export default function ProductReviewsScreen() {
     }
   }, [id]);
 
-  React.useEffect(() => {
-    Promise.resolve().then(fetchReviews);
-  }, [fetchReviews]);
+  useFocusEffect(React.useCallback(() => {
+    fetchReviews();
+  }, [fetchReviews]));
+  const editable = useEditableReviews(product?.provider?.reviews ?? product?.reviews);
 
   if (isLoadingProduct || !product) {
     return (
@@ -160,6 +162,7 @@ export default function ProductReviewsScreen() {
 
         {/* Comment Text */}
         <Text style={styles.reviewComment}>{item.comment}</Text>
+        {editable[item.id] && <ReviewActions review={item} onChanged={fetchReviews} />}
 
         {/* Footer: Helpful button */}
         <View style={styles.reviewFooter}>

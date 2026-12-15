@@ -16,6 +16,7 @@ import * as Linking from 'expo-linking';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import ProductCard from '../components/ProductCard';
 import providerService from '../../../services/providerService';
+import ReviewActions, { useEditableReviews } from '../components/ReviewActions';
 import BottomNav from '../../../components/BottomNav';
 import { useChat } from '../../chat/ChatContext';
 
@@ -90,6 +91,7 @@ export default function ProviderProfileScreen() {
 
   const isExternalProvider = provider?.providerType === 'EXTERNAL_PROVIDER';
   const isVerified = provider?.verificationStatus === 'VERIFIED';
+  const editable = useEditableReviews(provider?.reviews);
   const reviews = provider?.reviews || [];
   const rating = Number(provider?.rating) || 0;
   const totalReviews = provider?.totalReviews ?? reviews.length;
@@ -467,6 +469,7 @@ export default function ProviderProfileScreen() {
                       <Text style={styles.reviewComment}>
                         {review.comment || 'No written review.'}
                       </Text>
+                      {editable[review.id] && <ReviewActions review={review} onChanged={loadProfile} />}
                     </View>
                   ))}
                 </View>
