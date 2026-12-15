@@ -27,8 +27,8 @@ import marketplaceDraftService from '../../../services/marketplaceDraftService';
 
 
 
-// Available marketplace product categories
-const CATEGORIES = [
+// Icons for familiar categories. Availability comes from the server.
+const CATEGORY_ICONS = [
   { name: 'Books', icon: 'book-open-page-variant', iconFamily: 'MaterialCommunityIcons' },
   { name: 'Electronics', icon: 'cellphone', iconFamily: 'MaterialCommunityIcons' },
   { name: 'Furniture', icon: 'table-chair', iconFamily: 'MaterialCommunityIcons' },
@@ -104,6 +104,7 @@ export default function PostProductScreen() {
   const {
     draftId: rawDraftId,
     copyFromProductId: rawCopyFromProductId,
+    editActiveProductId: rawActiveId,
     editSuspendedProductId: rawEditSuspendedProductId,
   } = useLocalSearchParams();
   const routeDraftId = Array.isArray(rawDraftId) ? rawDraftId[0] : rawDraftId;
@@ -113,15 +114,20 @@ export default function PostProductScreen() {
   const routeEditSuspendedProductId = Array.isArray(rawEditSuspendedProductId)
     ? rawEditSuspendedProductId[0]
     : rawEditSuspendedProductId;
-  const routeProductId =
-    routeEditSuspendedProductId || routeCopyFromProductId;
+  const routeActiveId = Array.isArray(rawActiveId) ? rawActiveId[0] : rawActiveId;
+  const routeProductId = routeEditSuspendedProductId || routeActiveId || routeCopyFromProductId;
+  const [draftActiveId, setDraftActiveId] = useState(null);
+  const activeId = routeDraftId ? draftActiveId : routeActiveId;
   const [draftSuspendedId, setDraftSuspendedId] = useState(null);
   const suspendedId = routeDraftId ? draftSuspendedId : routeEditSuspendedProductId;
   const isEditingSuspendedProduct = Boolean(suspendedId);
+  const editId = suspendedId || activeId;
 
   // --- FORM STATE ---
   const [photos, setPhotos] = useState([]);
   const [title, setTitle] = useState('');
+  const [categories, setCategories] = useState(null);
+  const [categoryError, setCategoryError] = useState('');
   const [category, setCategory] = useState('');
   const [description, setDescription] = useState('');
   const [condition, setCondition] = useState('');
@@ -163,6 +169,7 @@ export default function PostProductScreen() {
       .then((draft) => {
         if (!draft) throw new Error('This draft could not be found.');
         if (!isCurrent) return;
+        setDraftActiveId(draft.activeId || null);
         setDraftSuspendedId(draft.suspendedId || null);
         setPhotos(Array.isArray(draft.photos) ? draft.photos : []);
         setTitle(draft.title || '');
@@ -195,6 +202,9 @@ export default function PostProductScreen() {
       .getProductById(routeProductId)
       .then((product) => {
         if (!isCurrent) return;
+        if (activeId && product.status !== 'active') {
+          throw new Error('Only active products can be edited here.');
+        }
         if (!isEditingSuspendedProduct && ['deactivated', 'pending_review', 'reported'].includes(product.status)) {
           throw new Error('Restricted listings cannot be copied.');
         }
@@ -227,7 +237,7 @@ export default function PostProductScreen() {
       .catch((error) => {
         if (isCurrent) {
           Alert.alert(
-            isEditingSuspendedProduct ? 'Could not open suspended listing' : 'Could not copy listing',
+            isEditingSuspendedProduct ? 'Could not open suspended listing' : activeId ? 'Could not edit listing' : 'Could not copy listing',
             error.message || 'Please try again.'
           );
         }
@@ -238,9 +248,20 @@ export default function PostProductScreen() {
     return () => {
       isCurrent = false;
     };
-  }, [isEditingSuspendedProduct, routeProductId, routeDraftId]);
+  }, [activeId, isEditingSuspendedProduct, routeProductId, routeDraftId]);
 
   // --- CATEGORY SELECTION ---
+  React.useEffect(() => {
+    if (!isCategoryModalVisible) return;
+    let active = true;
+    marketplaceService.getCategories().then(rows => {
+      if (active) setCategories(rows);
+    }).catch(() => {
+      if (active) setCategoryError('Could not load categories. Close and reopen to retry.');
+    });
+    return () => { active = false; };
+  }, [isCategoryModalVisible]);
+
   const handleSelectCategory = (selectedCat) => {
     setCategory(selectedCat);
     setIsCategoryModalVisible(false);
@@ -338,6 +359,7 @@ export default function PostProductScreen() {
       const savedDraft = await marketplaceDraftService.saveDraft(
         {
           suspendedId,
+          activeId,
           photos,
           title: title.trim(),
           category,
@@ -417,11 +439,11 @@ export default function PostProductScreen() {
         allowNegotiation,
         providerType,
       };
-      const savedProduct = isEditingSuspendedProduct
-        ? await marketplaceService.updateSuspendedProduct(
-            suspendedId,
-            productData
-          )
+      const savedProduct = editId
+        ? await marketplaceService.updateProductDetails(editId, {
+            ...productData,
+            expectedStatus: activeId ? 'AVAILABLE' : 'DEACTIVATED',
+          })
         : await marketplaceService.createProduct(productData);
 
       if (!savedProduct?.id) {
@@ -439,7 +461,7 @@ export default function PostProductScreen() {
     } catch (apiError) {
       console.error('Product publish failed:', apiError.message);
       Alert.alert(
-        isEditingSuspendedProduct ? 'Update failed' : 'Publish failed',
+        editId ? 'Update failed' : 'Publish failed',
         apiError.message || 'Could not save your product listing.'
       );
     } finally {
@@ -462,7 +484,7 @@ export default function PostProductScreen() {
         </TouchableOpacity>
 
         <Text style={styles.headerTitle}>
-          {isEditingSuspendedProduct ? 'Edit Suspended Listing' : 'Sell Item'}
+          {isEditingSuspendedProduct ? 'Edit Suspended Listing' : activeId ? 'Edit Product Details' : 'Sell Item'}
         </Text>
 
         <TouchableOpacity
@@ -571,7 +593,11 @@ export default function PostProductScreen() {
             </Text>
             <TouchableOpacity
               style={styles.selectorContainer}
-              onPress={() => setIsCategoryModalVisible(true)}
+              onPress={() => {
+                setCategories(null);
+                setCategoryError('');
+                setIsCategoryModalVisible(true);
+              }}
               activeOpacity={0.7}
             >
               <Text
@@ -888,7 +914,7 @@ export default function PostProductScreen() {
                 style={{ marginRight: 10 }}
               />
               <Text style={styles.infoBannerText}>
-                {isEditingSuspendedProduct ? 'Your listing will stay suspended until an admin approves your changes.' : 'Your listing will be visible to all UniMart users after publishing.'}
+                {isEditingSuspendedProduct ? 'Your listing will stay suspended until an admin approves your changes.' : activeId ? 'Your changes will appear on the same active listing.' : 'Your listing will be visible to all UniMart users after publishing.'}
               </Text>
               <TouchableOpacity
                 onPress={() => setShowNotice(false)}
@@ -926,7 +952,7 @@ export default function PostProductScreen() {
             <ActivityIndicator color="#FFFFFF" size="small" />
           ) : (
             <Text style={styles.publishBtnText}>
-              {isEditingSuspendedProduct
+              {activeId ? 'Save Changes' : isEditingSuspendedProduct
                 ? 'Submit for Review'
                 : routeCopyFromProductId
                   ? 'Publish Again'
@@ -956,11 +982,15 @@ export default function PostProductScreen() {
                   </TouchableOpacity>
                 </View>
 
-                {CATEGORIES.map((cat) => {
+                {categoryError ? <Text>{categoryError}</Text> : !categories ? (
+                  <ActivityIndicator color="#2563EB" />
+                ) : !categories.length ? <Text>No active categories available.</Text> : null}
+                <ScrollView style={{ maxHeight: 360 }}>
+                {categories?.map((cat) => {
                   const isSelected = category === cat.name;
                   return (
                     <TouchableOpacity
-                      key={cat.name}
+                      key={cat.id}
                       style={[
                         styles.modalListItem,
                         isSelected && styles.modalListItemActive,
@@ -969,7 +999,7 @@ export default function PostProductScreen() {
                     >
                       <View style={styles.modalItemLeft}>
                         <MaterialCommunityIcons
-                          name={cat.icon}
+                          name={CATEGORY_ICONS.find(item => item.name === cat.name)?.icon || 'tag-outline'}
                           size={20}
                           color={isSelected ? '#2563EB' : '#64748B'}
                           style={{ marginRight: 12 }}
@@ -989,6 +1019,7 @@ export default function PostProductScreen() {
                     </TouchableOpacity>
                   );
                 })}
+                </ScrollView>
               </View>
             </TouchableWithoutFeedback>
           </View>
@@ -1112,11 +1143,12 @@ export default function PostProductScreen() {
             </View>
 
             <Text style={styles.successTitle}>
-              {isEditingSuspendedProduct ? 'Submitted for Review' : 'Listing Published!'}
+              {isEditingSuspendedProduct ? 'Submitted for Review' : activeId ? 'Listing Updated!' : 'Listing Published!'}
             </Text>
             <Text style={styles.successMessage}>
               {isEditingSuspendedProduct
                 ? `"${title}" will remain under Suspended with a Pending label until an admin approves your changes.`
+                : activeId ? `"${title}" has been updated.`
                 : `"${title}" has been successfully added to the UniMart Marketplace and is visible to buyers.`}
             </Text>
 

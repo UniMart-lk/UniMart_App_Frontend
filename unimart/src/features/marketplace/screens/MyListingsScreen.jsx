@@ -378,6 +378,21 @@ export default function MyListingsScreen() {
                   <Text style={styles.actionBtnPrimaryText}>View</Text>
                 </TouchableOpacity>
 
+                {item.status === 'active' && (
+                  <TouchableOpacity
+                    style={styles.actionBtnPrimary}
+                    onPress={() => router.push({
+                      pathname: '/postProduct',
+                      params: { editActiveProductId: item.id },
+                    })}
+                    accessibilityRole="button"
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons name="create-outline" size={14} color="#2563EB" />
+                    <Text style={styles.actionBtnPrimaryText}>Edit</Text>
+                  </TouchableOpacity>
+                )}
+
                 <TouchableOpacity
                   style={styles.actionBtnDelete}
                   onPress={() => handleDeleteListing(item.id, item.title)}
@@ -1005,9 +1020,10 @@ const styles = StyleSheet.create({
 
   actionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    gap: 8,
+    gap: 4,
     marginTop: 8,
     paddingTop: 6,
     borderTopWidth: 1,
@@ -1021,7 +1037,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#ECFDF5',
     borderWidth: 1,
     borderColor: '#A7F3D0',
-    paddingHorizontal: 8,
+    paddingHorizontal: 5,
     paddingVertical: 4,
     borderRadius: 6,
   },
@@ -1039,7 +1055,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#EFF6FF',
     borderWidth: 1,
     borderColor: '#BFDBFE',
-    paddingHorizontal: 8,
+    paddingHorizontal: 5,
     paddingVertical: 4,
     borderRadius: 6,
   },

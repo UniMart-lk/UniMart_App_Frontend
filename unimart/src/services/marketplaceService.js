@@ -79,23 +79,9 @@ const marketplaceService = {
    * @returns {Promise<Array>}
    */
   async getCategories() {
-    try {
-      const response = await apiRequest('/marketplace/categories', { method: 'GET' });
-      if (Array.isArray(response?.data) && response.data.length > 0) {
-        return response.data;
-      }
-    } catch (error) {
-      console.warn('Failed to fetch categories from API:', error.message);
-    }
-
-    return [
-      { name: 'Books', slug: 'books' },
-      { name: 'Electronics', slug: 'electronics' },
-      { name: 'Furniture', slug: 'furniture' },
-      { name: 'Clothing', slug: 'clothing' },
-      { name: 'Stationery', slug: 'stationery' },
-      { name: 'Sports', slug: 'sports' },
-    ];
+    const response = await apiRequest('/marketplace/categories', { method: 'GET' });
+    if (!Array.isArray(response?.data)) throw new Error('Invalid category list.');
+    return response.data;
   },
 
   /**
@@ -112,7 +98,7 @@ const marketplaceService = {
     return response?.data;
   },
 
-  async updateSuspendedProduct(id, productData) {
+  async updateProductDetails(id, productData) {
     const response = await apiRequest(`/marketplace/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(productData),
