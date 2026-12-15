@@ -16,7 +16,7 @@ import {
   ActivityIndicator,
   TextInput,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -251,9 +251,9 @@ export default function ProductDetailsScreen() {
     }
   }, [id]);
 
-  React.useEffect(() => {
-    Promise.resolve().then(loadProductAndEligibility);
-  }, [loadProductAndEligibility]);
+  useFocusEffect(React.useCallback(() => {
+    loadProductAndEligibility();
+  }, [loadProductAndEligibility]));
 
   React.useEffect(() => {
     let isCurrent = true;
@@ -832,60 +832,75 @@ export default function ProductDetailsScreen() {
       {currentUser !== undefined && (
         <View style={styles.bottomBar}>
           {isOwner ? (
-            <TouchableOpacity
-              style={[
-                styles.ownerActionBtn,
-                !['active', 'sold', 'deactivated'].includes(product.status) &&
-                  styles.ownerActionBtnDisabled,
-              ]}
-              onPress={() => {
-                const productId = String(product.numericId || product.id);
-                if (product.status === 'sold') {
-                  router.push({
-                    pathname: '/postProduct',
-                    params: { copyFromProductId: productId },
-                  });
-                } else if (product.status === 'deactivated') {
-                  router.push({
-                    pathname: '/postProduct',
-                    params: { editSuspendedProductId: productId },
-                  });
-                } else if (product.status === 'active') {
-                  openBuyerPicker();
-                }
-              }}
-              disabled={!['active', 'sold', 'deactivated'].includes(product.status)}
-              accessibilityRole="button"
-              accessibilityLabel={
-                product.status === 'sold'
-                  ? 'Publish this item again'
-                  : product.status === 'deactivated'
-                    ? 'Edit suspended product details'
-                    : 'Mark product as sold'
-              }
-            >
-              <Ionicons
-                name={
+            <>
+              <TouchableOpacity
+                style={[
+                  styles.ownerActionBtn,
+                  !['active', 'sold', 'deactivated'].includes(product.status) &&
+                    styles.ownerActionBtnDisabled,
+                ]}
+                onPress={() => {
+                  const productId = String(product.numericId || product.id);
+                  if (product.status === 'sold') {
+                    router.push({
+                      pathname: '/postProduct',
+                      params: { copyFromProductId: productId },
+                    });
+                  } else if (product.status === 'deactivated') {
+                    router.push({
+                      pathname: '/postProduct',
+                      params: { editSuspendedProductId: productId },
+                    });
+                  } else if (product.status === 'active') {
+                    openBuyerPicker();
+                  }
+                }}
+                disabled={!['active', 'sold', 'deactivated'].includes(product.status)}
+                accessibilityRole="button"
+                accessibilityLabel={
                   product.status === 'sold'
-                    ? 'refresh-outline'
+                    ? 'Publish this item again'
                     : product.status === 'deactivated'
-                      ? 'create-outline'
-                      : 'pricetag-outline'
+                      ? 'Edit suspended product details'
+                      : 'Mark product as sold'
                 }
-                size={20}
-                color="#FFFFFF"
-              />
-              <Text style={styles.chatBtnText}>
-                {product.status === 'sold'
-                  ? 'Publish Again'
-                  : product.status === 'active'
-                    ? 'Mark as Sold'
-                    : product.status === 'deactivated'
-                      ? 'Edit Product Details'
-                      : product.status === 'pending_review' ? 'Pending admin review'
-                        : product.status === 'reported' ? 'Reported' : 'Unavailable'}
-              </Text>
-            </TouchableOpacity>
+              >
+                <Ionicons
+                  name={
+                    product.status === 'sold'
+                      ? 'refresh-outline'
+                      : product.status === 'deactivated'
+                        ? 'create-outline'
+                        : 'pricetag-outline'
+                  }
+                  size={20}
+                  color="#FFFFFF"
+                />
+                <Text style={[styles.chatBtnText, { flexShrink: 1 }]} numberOfLines={1} adjustsFontSizeToFit>
+                  {product.status === 'sold'
+                    ? 'Publish Again'
+                    : product.status === 'active'
+                      ? 'Mark as Sold'
+                      : product.status === 'deactivated'
+                        ? 'Edit Product Details'
+                        : product.status === 'pending_review' ? 'Pending admin review'
+                          : product.status === 'reported' ? 'Reported' : 'Unavailable'}
+                </Text>
+              </TouchableOpacity>
+              {product.status === 'active' && (
+                <TouchableOpacity
+                  style={styles.ownerActionBtn}
+                  accessibilityRole="button"
+                  onPress={() => router.push({
+                    pathname: '/postProduct',
+                    params: { editActiveProductId: product.id },
+                  })}
+                >
+                  <Ionicons name="create-outline" size={20} color="#FFFFFF" />
+                  <Text style={[styles.chatBtnText, { flexShrink: 1 }]} numberOfLines={1} adjustsFontSizeToFit>Edit Details</Text>
+                </TouchableOpacity>
+              )}
+            </>
           ) : ['reported', 'pending_review', 'deactivated'].includes(product.status) ? (
             <Text style={styles.soldModalTitle}>Listing unavailable</Text>
           ) : (
