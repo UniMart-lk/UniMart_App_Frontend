@@ -7,6 +7,13 @@ import { apiRequest } from './api';
  * Handles communication with the backend marketplace endpoints
  */
 const marketplaceService = {
+  async reportProduct(id, reasonType, note) {
+    return apiRequest(`/marketplace/${id}/reports`, {
+      method: 'POST',
+      body: JSON.stringify({ reasonType, note }),
+    });
+  },
+
   /**
    * Fetch marketplace product feed with optional filters
    * @param {Object} params - { category, search, sort, maxPrice, conditions, minRating, providerType }
@@ -99,6 +106,15 @@ const marketplaceService = {
   async createProduct(productData) {
     const response = await apiRequest('/marketplace', {
       method: 'POST',
+      body: JSON.stringify(productData),
+    });
+
+    return response?.data;
+  },
+
+  async updateSuspendedProduct(id, productData) {
+    const response = await apiRequest(`/marketplace/${id}`, {
+      method: 'PATCH',
       body: JSON.stringify(productData),
     });
 

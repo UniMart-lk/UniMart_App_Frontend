@@ -11,6 +11,8 @@ import {
   Alert,
   Share,
   Modal,
+  KeyboardAvoidingView,
+  Platform,
   ActivityIndicator,
   TextInput,
 } from 'react-native';
@@ -147,6 +149,27 @@ export default function ProductDetailsScreen() {
 
   const [canReview, setCanReview] = useState(false);
   const [hasReviewed, setHasReviewed] = useState(false);
+  const [reportVisible, setReportVisible] = useState(false);
+  const [reason, setReason] = useState('');
+  const [note, setNote] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
+
+  const submitReport = async () => {
+    if (!reason || reportBusy) return;
+    setReportBusy(true);
+    try {
+      await marketplaceService.reportProduct(product.numericId || product.id, reason, note.trim());
+      setReportVisible(false);
+      setNote('');
+      setReason('');
+      Alert.alert('Report submitted', 'An admin will review this listing.');
+    } catch (error) {
+      Alert.alert('Cannot submit report', error.message || 'Please try again.');
+    } finally {
+      setReportBusy(false);
+    }
+  };
+
   const [isReviewModalVisible, setIsReviewModalVisible] = useState(false);
 
   const favoriteProductId = id || product?.numericId || product?.id;
@@ -809,22 +832,43 @@ export default function ProductDetailsScreen() {
             <TouchableOpacity
               style={[
                 styles.ownerActionBtn,
-                product.status !== 'active' && product.status !== 'sold' && styles.ownerActionBtnDisabled,
+                !['active', 'sold', 'deactivated'].includes(product.status) &&
+                  styles.ownerActionBtnDisabled,
               ]}
-              onPress={() =>
-                product.status === 'sold'
-                  ? router.push({
-                      pathname: '/postProduct',
-                      params: { copyFromProductId: String(product.numericId || product.id) },
-                    })
-                  : openBuyerPicker()
-              }
-              disabled={product.status !== 'active' && product.status !== 'sold'}
+              onPress={() => {
+                const productId = String(product.numericId || product.id);
+                if (product.status === 'sold') {
+                  router.push({
+                    pathname: '/postProduct',
+                    params: { copyFromProductId: productId },
+                  });
+                } else if (product.status === 'deactivated') {
+                  router.push({
+                    pathname: '/postProduct',
+                    params: { editSuspendedProductId: productId },
+                  });
+                } else if (product.status === 'active') {
+                  openBuyerPicker();
+                }
+              }}
+              disabled={!['active', 'sold', 'deactivated'].includes(product.status)}
               accessibilityRole="button"
-              accessibilityLabel={product.status === 'sold' ? 'Publish this item again' : 'Mark product as sold'}
+              accessibilityLabel={
+                product.status === 'sold'
+                  ? 'Publish this item again'
+                  : product.status === 'deactivated'
+                    ? 'Edit suspended product details'
+                    : 'Mark product as sold'
+              }
             >
               <Ionicons
-                name={product.status === 'sold' ? 'refresh-outline' : 'pricetag-outline'}
+                name={
+                  product.status === 'sold'
+                    ? 'refresh-outline'
+                    : product.status === 'deactivated'
+                      ? 'create-outline'
+                      : 'pricetag-outline'
+                }
                 size={20}
                 color="#FFFFFF"
               />
@@ -833,9 +877,14 @@ export default function ProductDetailsScreen() {
                   ? 'Publish Again'
                   : product.status === 'active'
                     ? 'Mark as Sold'
-                    : 'Unavailable'}
+                    : product.status === 'deactivated'
+                      ? 'Edit Product Details'
+                      : product.status === 'pending_review' ? 'Pending admin review'
+                        : product.status === 'reported' ? 'Reported' : 'Unavailable'}
               </Text>
             </TouchableOpacity>
+          ) : ['reported', 'pending_review', 'deactivated'].includes(product.status) ? (
+            <Text style={styles.soldModalTitle}>Listing unavailable</Text>
           ) : (
             <>
               <TouchableOpacity
@@ -848,16 +897,51 @@ export default function ProductDetailsScreen() {
                   {isStartingChat ? 'Opening chat...' : 'Chat with Seller'}
                 </Text>
               </TouchableOpacity>
-              <TouchableOpacity
+              {product.status === 'active' && <TouchableOpacity
+                accessibilityLabel="Report product"
                 style={styles.reportBtn}
-                onPress={() => Alert.alert('Report', 'Report listing')}
+                onPress={() => setReportVisible(true)}
               >
                 <Ionicons name="flag-outline" size={20} color="#2563EB" />
-              </TouchableOpacity>
+              </TouchableOpacity>}
             </>
           )}
         </View>
       )}
+
+      <Modal visible={reportVisible} transparent animationType="fade"
+        onRequestClose={() => !reportBusy && setReportVisible(false)}>
+        <KeyboardAvoidingView style={styles.soldModalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+          <View style={styles.soldModalCard}>
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <Text style={styles.soldModalTitle}>Report product</Text>
+              <Text style={styles.soldModalSubtitle}>Choose a reason. The seller will see the category, but your name and note stay private.</Text>
+              {['FRAUD', 'MISLEADING', 'INAPPROPRIATE', 'OTHER'].map((value) => (
+                <TouchableOpacity key={value} accessibilityRole="radio"
+                  accessibilityState={{ checked: reason === value }}
+                  disabled={reportBusy} onPress={() => setReason(value)}
+                  style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10 }}>
+                  <Ionicons name={reason === value ? 'radio-button-on' : 'radio-button-off'} size={20} color="#2563EB" />
+                  <Text style={{ marginLeft: 10 }}>{value[0] + value.slice(1).toLowerCase()}</Text>
+                </TouchableOpacity>
+              ))}
+              <TextInput multiline maxLength={1000} value={note} onChangeText={setNote}
+                editable={!reportBusy} placeholder="Add a note for the admin (optional)"
+                style={{ minHeight: 88, borderColor: '#CBD5E1', borderWidth: 1, borderRadius: 10, padding: 12, textAlignVertical: 'top' }} />
+              <View style={[styles.soldModalHeader, { marginTop: 16 }]}>
+                <TouchableOpacity disabled={reportBusy} onPress={() => setReportVisible(false)}>
+                  <Text style={{ padding: 10 }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity disabled={!reason || reportBusy} onPress={submitReport}
+                  style={{ backgroundColor: '#2563EB', borderRadius: 10, padding: 12, opacity: reason ? 1 : 0.5 }}>
+                  <Text style={styles.chatBtnText}>{reportBusy ? 'Submitting...' : 'Submit Report'}</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       <WriteReviewModal
         visible={isReviewModalVisible}
