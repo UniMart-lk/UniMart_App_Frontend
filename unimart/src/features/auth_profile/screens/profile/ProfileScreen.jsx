@@ -19,7 +19,7 @@ import { Ionicons } from '@expo/vector-icons';
 import authService from '@/services/authService';
 import providerService from '@/services/providerService';
 import BottomNav from '@/components/BottomNav';
-import { parseUniversityEmail } from './StudentDetailsScreen';
+import { isUniversityEmail, parseUniversityEmail } from './StudentDetailsScreen';
 
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
@@ -184,19 +184,20 @@ export default function ProfileScreen() {
   const studentIdDoc = user?.userProfile?.studentEvidenceUrl || user?.providerProfile?.verificationDocUrl;
   const hasUploadedStudentId = Boolean(studentIdDoc && studentIdDoc.trim());
 
-  // Default shows registration number until student adds real full name
+  // Default shows registration number for campus email or email prefix for normal email until real full name is added
   const displayName = hasRealFullName
     ? rawFullName
     : isExternal
     ? (user?.userProfile?.fullName || displayEmail.split('@')[0])
     : parsedUni.isMatched
     ? regNumber
-    : (user?.userProfile?.fullName || regNumber);
+    : (user?.userProfile?.fullName || displayEmail.split('@')[0]);
 
   // Profile completion status:
-  // For students: requires real full name AND uploaded student ID
-  // For external providers: requires real full name (no student ID or uni details needed)
-  const isProfileCompleted = isExternal
+  // For university-email students: requires real full name AND uploaded student ID
+  // For external providers & normal-email buyers: requires real full name only
+  const requiresStudentId = !isExternal && isUniversityEmail(displayEmail);
+  const isProfileCompleted = !requiresStudentId
     ? Boolean(
         hasRealFullName &&
         (user?.userProfile?.isCompleted || profileCompletedLocal)
@@ -285,16 +286,18 @@ export default function ProfileScreen() {
           {/* Verification & Account Type Badges */}
           {isAccountVerified ? (
             <View style={styles.badgesRow}>
-              {isExternal ? (
-                <View style={styles.externalProviderPill}>
-                  <Ionicons name="earth" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
-                  <Text style={styles.badgePillText}>External</Text>
-                </View>
-              ) : (
-                <View style={styles.studentPill}>
-                  <Ionicons name="school" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
-                  <Text style={styles.badgePillText}>Student</Text>
-                </View>
+              {isProvider && (
+                isExternal ? (
+                  <View style={styles.externalProviderPill}>
+                    <Ionicons name="earth" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
+                    <Text style={styles.badgePillText}>External</Text>
+                  </View>
+                ) : (
+                  <View style={styles.studentPill}>
+                    <Ionicons name="school" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
+                    <Text style={styles.badgePillText}>Student</Text>
+                  </View>
+                )
               )}
               <View style={styles.verifiedPill}>
                 <Ionicons name="checkmark-circle" size={13} color="#FFFFFF" style={{ marginRight: 5 }} />

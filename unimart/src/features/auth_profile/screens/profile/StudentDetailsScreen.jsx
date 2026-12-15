@@ -243,6 +243,26 @@ export function parseUniversityEmail(email) {
   };
 }
 
+/**
+ * Returns true if the email address belongs to a university / campus domain
+ * or matches a university student ID email pattern (e.g., 22cse0373@ms.sab.ac.lk).
+ */
+export function isUniversityEmail(email) {
+  if (!email || typeof email !== 'string') return false;
+  const clean = email.toLowerCase().trim();
+  const domain = clean.split('@')[1] || '';
+  if (
+    domain.endsWith('.ac.lk') ||
+    domain.endsWith('.edu') ||
+    domain.includes('university') ||
+    domain.includes('campus') ||
+    domain.includes('student')
+  ) {
+    return true;
+  }
+  return parseUniversityEmail(clean).isMatched;
+}
+
 export default function StudentDetailsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -283,6 +303,12 @@ export default function StudentDetailsScreen() {
   const parsedUni = useMemo(() => {
     return parseUniversityEmail(email);
   }, [email]);
+
+  // Show university details & student ID section only for non-external accounts registered with a university email
+  const hasUniEmail = useMemo(() => {
+    return isUniversityEmail(email);
+  }, [email]);
+  const showUniversitySection = !isExternalProvider && hasUniEmail;
 
   useEffect(() => {
     loadUserData();
@@ -366,7 +392,7 @@ export default function StudentDetailsScreen() {
       if (hasRealName) {
         setFullName(rawName);
       } else {
-        setFullName(isExt ? (rawName || '') : regNumber);
+        setFullName(isExt || (!isProv && !parsed.isMatched) ? (rawName || '') : regNumber);
       }
 
       // Check if student ID document is uploaded (for students)
@@ -400,18 +426,22 @@ export default function StudentDetailsScreen() {
         );
       }
 
-      if (isExt) {
+      const hasUni = isUniversityEmail(userEmail);
+      if (isProv && isExt) {
         setProfileType('External provider');
       } else if (isProv) {
         setProfileType('Student provider');
-      } else {
+      } else if (hasUni) {
         setProfileType('Student buyer');
+      } else {
+        setProfileType('Buyer');
       }
 
       // Completed check:
-      // For external providers: full name and provider details completed (isCompleted or storedBadge)
-      // For students: must have real full name AND uploaded student ID
-      if (isExt) {
+      // For university-email students: requires real full name AND uploaded student ID
+      // For external providers & normal-email buyers: requires real full name only
+      const requiresStudentId = !isExt && isUniversityEmail(userEmail);
+      if (!requiresStudentId) {
         const completed = Boolean(
           hasRealName &&
           (stored?.userProfile?.isCompleted || storedBadge === 'EXTERNAL_PROVIDER')
@@ -517,7 +547,7 @@ export default function StudentDetailsScreen() {
     const trimmedName = fullName.trim();
     if (
       !trimmedName ||
-      (!isExternalProvider && trimmedName.toUpperCase() === parsedUni.regNumber.toUpperCase())
+      (showUniversitySection && trimmedName.toUpperCase() === parsedUni.regNumber.toUpperCase())
     ) {
       Alert.alert(
         'Full Name Required',
@@ -526,8 +556,8 @@ export default function StudentDetailsScreen() {
       return;
     }
 
-    // 2. Verify Student ID has been uploaded (ONLY for student profiles)
-    if (!isExternalProvider) {
+    // 2. Verify Student ID has been uploaded (ONLY when university section is active)
+    if (showUniversitySection) {
       if (!studentEvidenceFile || !studentEvidenceFile.trim()) {
         Alert.alert(
           'Student ID Required',
@@ -563,12 +593,12 @@ export default function StudentDetailsScreen() {
         providerDisplayName: isProvider ? providerDisplayName.trim() : null,
         serviceArea: isProvider ? serviceArea.trim() : null,
         description: isProvider ? aboutService.trim() : null,
-        university: isExternalProvider ? null : parsedUni.university,
-        faculty: isExternalProvider ? null : parsedUni.faculty,
-        department: isExternalProvider ? null : parsedUni.department,
-        intakeBatch: isExternalProvider ? null : parsedUni.intakeBatch,
-        studentRegistrationNumber: isExternalProvider ? null : parsedUni.regNumber,
-        studentEvidenceUrl: isExternalProvider ? null : (studentEvidenceFile ? studentEvidenceFile.trim() : null),
+        university: showUniversitySection ? parsedUni.university : null,
+        faculty: showUniversitySection ? parsedUni.faculty : null,
+        department: showUniversitySection ? parsedUni.department : null,
+        intakeBatch: showUniversitySection ? parsedUni.intakeBatch : null,
+        studentRegistrationNumber: showUniversitySection ? parsedUni.regNumber : null,
+        studentEvidenceUrl: showUniversitySection ? (studentEvidenceFile ? studentEvidenceFile.trim() : null) : null,
         profilePictureUrl: profilePhotoUrl,
         isProvider: isProvider,
         providerType: isProvider
@@ -692,12 +722,16 @@ export default function StudentDetailsScreen() {
               </TouchableOpacity>
             </View>
 
-            {/* Verified Student / Provider Badge Pill: providers require Admin approval */}
+            {/* Verified Badge Pill: providers require Admin approval */}
             {(isProvider ? isProfileCompleted && providerVerificationStatus === 'VERIFIED' : isProfileCompleted) && (
               <View style={styles.verifiedStudentPill}>
                 <Ionicons name="checkmark" size={13} color="#059669" style={{ marginRight: 5 }} />
                 <Text style={styles.verifiedStudentPillText}>
-                  {isExternalProvider ? 'Verified external provider' : 'Verified student'}
+                  {isExternalProvider
+                    ? 'Verified external provider'
+                    : isProvider
+                    ? 'Verified student'
+                    : 'Verified'}
                 </Text>
               </View>
             )}
@@ -718,7 +752,7 @@ export default function StudentDetailsScreen() {
                 />
               </View>
               <Text style={styles.fieldHelperText}>
-                {!isExternalProvider && fullName.toUpperCase() === parsedUni.regNumber.toUpperCase()
+                {showUniversitySection && fullName.toUpperCase() === parsedUni.regNumber.toUpperCase()
                   ? 'Default is registration number. Please enter your real full name to verify.'
                   : 'Changes to your verified name require review.'}
               </Text>
@@ -832,12 +866,14 @@ export default function StudentDetailsScreen() {
               <Text style={styles.infoCalloutText}>
                 {isProvider
                   ? 'Your provider type is linked to your verified identity and cannot be changed here.'
-                  : 'Student buyers must keep a student profile. Your account type cannot be changed here.'}
+                  : showUniversitySection
+                  ? 'Student buyers must keep a student profile. Your account type cannot be changed here.'
+                  : 'Your account type is linked to your profile and cannot be changed here.'}
               </Text>
             </View>
 
-            {/* 6. STUDENT ID ATTACHMENT SECTION (Required for Students, omitted for External Providers) */}
-            {!isExternalProvider && (
+            {/* 6. STUDENT ID ATTACHMENT SECTION (Shown only when registered with a university email) */}
+            {showUniversitySection && (
               <View style={styles.fieldGroup}>
                 <Text style={styles.fieldLabel}>
                   Student ID or Enrolment Evidence{' '}
@@ -906,8 +942,8 @@ export default function StudentDetailsScreen() {
               </View>
             )}
 
-            {/* 7. COLLAPSIBLE ACCORDION: University details · Protected (Omitted for External Providers) */}
-            {!isExternalProvider && (
+            {/* 7. COLLAPSIBLE ACCORDION: University details · Protected (Shown only when registered with a university email) */}
+            {showUniversitySection && (
               <View style={styles.accordionContainer}>
                 <TouchableOpacity
                   style={styles.accordionHeader}
@@ -1007,7 +1043,7 @@ export default function StudentDetailsScreen() {
             <Text style={styles.successModalMessage}>
               {isProvider && providerVerificationStatus !== 'VERIFIED'
                 ? `Your ${isExternalProvider ? 'External Provider' : 'Student Provider'} profile has been saved and submitted for admin verification.`
-                : `Your ${isStudentProvider ? 'Student Provider' : 'Student'} profile details have been saved and verified!`}
+                : `Your ${isStudentProvider ? 'Student Provider' : isExternalProvider ? 'External Provider' : hasUniEmail ? 'Student Buyer' : 'Buyer'} profile details have been saved and verified!`}
             </Text>
 
             <TouchableOpacity
