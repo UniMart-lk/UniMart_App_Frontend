@@ -27,8 +27,8 @@ import marketplaceDraftService from '../../../services/marketplaceDraftService';
 
 
 
-// Available marketplace product categories
-const CATEGORIES = [
+// Icons for familiar categories. Availability comes from the server.
+const CATEGORY_ICONS = [
   { name: 'Books', icon: 'book-open-page-variant', iconFamily: 'MaterialCommunityIcons' },
   { name: 'Electronics', icon: 'cellphone', iconFamily: 'MaterialCommunityIcons' },
   { name: 'Furniture', icon: 'table-chair', iconFamily: 'MaterialCommunityIcons' },
@@ -126,6 +126,8 @@ export default function PostProductScreen() {
   // --- FORM STATE ---
   const [photos, setPhotos] = useState([]);
   const [title, setTitle] = useState('');
+  const [categories, setCategories] = useState(null);
+  const [categoryError, setCategoryError] = useState('');
   const [category, setCategory] = useState('');
   const [description, setDescription] = useState('');
   const [condition, setCondition] = useState('');
@@ -249,6 +251,17 @@ export default function PostProductScreen() {
   }, [activeId, isEditingSuspendedProduct, routeProductId, routeDraftId]);
 
   // --- CATEGORY SELECTION ---
+  React.useEffect(() => {
+    if (!isCategoryModalVisible) return;
+    let active = true;
+    marketplaceService.getCategories().then(rows => {
+      if (active) setCategories(rows);
+    }).catch(() => {
+      if (active) setCategoryError('Could not load categories. Close and reopen to retry.');
+    });
+    return () => { active = false; };
+  }, [isCategoryModalVisible]);
+
   const handleSelectCategory = (selectedCat) => {
     setCategory(selectedCat);
     setIsCategoryModalVisible(false);
@@ -580,7 +593,11 @@ export default function PostProductScreen() {
             </Text>
             <TouchableOpacity
               style={styles.selectorContainer}
-              onPress={() => setIsCategoryModalVisible(true)}
+              onPress={() => {
+                setCategories(null);
+                setCategoryError('');
+                setIsCategoryModalVisible(true);
+              }}
               activeOpacity={0.7}
             >
               <Text
@@ -965,11 +982,15 @@ export default function PostProductScreen() {
                   </TouchableOpacity>
                 </View>
 
-                {CATEGORIES.map((cat) => {
+                {categoryError ? <Text>{categoryError}</Text> : !categories ? (
+                  <ActivityIndicator color="#2563EB" />
+                ) : !categories.length ? <Text>No active categories available.</Text> : null}
+                <ScrollView style={{ maxHeight: 360 }}>
+                {categories?.map((cat) => {
                   const isSelected = category === cat.name;
                   return (
                     <TouchableOpacity
-                      key={cat.name}
+                      key={cat.id}
                       style={[
                         styles.modalListItem,
                         isSelected && styles.modalListItemActive,
@@ -978,7 +999,7 @@ export default function PostProductScreen() {
                     >
                       <View style={styles.modalItemLeft}>
                         <MaterialCommunityIcons
-                          name={cat.icon}
+                          name={CATEGORY_ICONS.find(item => item.name === cat.name)?.icon || 'tag-outline'}
                           size={20}
                           color={isSelected ? '#2563EB' : '#64748B'}
                           style={{ marginRight: 12 }}
@@ -998,6 +1019,7 @@ export default function PostProductScreen() {
                     </TouchableOpacity>
                   );
                 })}
+                </ScrollView>
               </View>
             </TouchableWithoutFeedback>
           </View>
