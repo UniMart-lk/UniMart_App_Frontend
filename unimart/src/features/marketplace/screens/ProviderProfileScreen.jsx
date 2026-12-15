@@ -16,6 +16,7 @@ import * as Linking from 'expo-linking';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import ProductCard from '../components/ProductCard';
 import providerService from '../../../services/providerService';
+import BottomNav from '../../../components/BottomNav';
 import { useChat } from '../../chat/ChatContext';
 
 function renderStars(rating, size = 16) {
@@ -50,6 +51,7 @@ function formatRentalPeriod(period) {
 export default function ProviderProfileScreen() {
   const router = useRouter();
   const { id, productId } = useLocalSearchParams();
+  const fromProductDetails = Boolean(productId);
   const { createMarketplaceConversation, createOrGetConversation } = useChat();
   const [provider, setProvider] = useState(null);
   const [products, setProducts] = useState([]);
@@ -177,14 +179,16 @@ export default function ProviderProfileScreen() {
           >
             <Ionicons name="share-social-outline" size={21} color="#0F172A" />
           </TouchableOpacity>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel="More options"
-            onPress={handleReport}
-            style={styles.headerIconBtn}
-          >
-            <Ionicons name="ellipsis-horizontal" size={21} color="#0F172A" />
-          </TouchableOpacity>
+          {!fromProductDetails && (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="More options"
+              onPress={handleReport}
+              style={styles.headerIconBtn}
+            >
+              <Ionicons name="ellipsis-horizontal" size={21} color="#0F172A" />
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
@@ -289,54 +293,58 @@ export default function ProviderProfileScreen() {
             ) : null}
 
             {/* Chat + Report Buttons */}
-            <View style={styles.actionRow}>
-              <TouchableOpacity
-                style={styles.chatButton}
-                onPress={handleChat}
-                disabled={startingChat}
-                activeOpacity={0.85}
-              >
-                {startingChat ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <>
-                    <Ionicons name="chatbubble-outline" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
-                    <Text style={styles.chatButtonText}>Chat</Text>
-                  </>
-                )}
-              </TouchableOpacity>
+            {!fromProductDetails && (
+              <View style={styles.actionRow}>
+                <TouchableOpacity
+                  style={styles.chatButton}
+                  onPress={handleChat}
+                  disabled={startingChat}
+                  activeOpacity={0.85}
+                >
+                  {startingChat ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <>
+                      <Ionicons name="chatbubble-outline" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
+                      <Text style={styles.chatButtonText}>Chat</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
 
-              <TouchableOpacity
-                style={styles.reportButton}
-                onPress={handleReport}
-                activeOpacity={0.8}
-                accessibilityLabel="Report provider"
-              >
-                <Ionicons name="flag-outline" size={19} color="#2563EB" />
-              </TouchableOpacity>
-            </View>
+                <TouchableOpacity
+                  style={styles.reportButton}
+                  onPress={handleReport}
+                  activeOpacity={0.8}
+                  accessibilityLabel="Report provider"
+                >
+                  <Ionicons name="flag-outline" size={19} color="#2563EB" />
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
 
           {/* 3-Column Stats Bar */}
-          <View style={styles.statsBar}>
-            <View style={styles.statCol}>
-              <Text style={styles.statNumber}>{listingsCount}</Text>
-              <Text style={styles.statLabel}>Listings</Text>
-            </View>
-            <View style={styles.statDivider} />
-            <View style={styles.statCol}>
-              <Text style={styles.statNumber}>{bookingsCount}</Text>
-              <Text style={styles.statLabel}>Bookings</Text>
-            </View>
-            <View style={styles.statDivider} />
-            <View style={styles.statCol}>
-              <View style={styles.ratingStatRow}>
-                <Text style={styles.statNumber}>{rating.toFixed(1)}</Text>
-                <Ionicons name="star" size={15} color="#0F172A" style={{ marginLeft: 3 }} />
+          {!fromProductDetails && (
+            <View style={styles.statsBar}>
+              <View style={styles.statCol}>
+                <Text style={styles.statNumber}>{listingsCount}</Text>
+                <Text style={styles.statLabel}>Listings</Text>
               </View>
-              <Text style={styles.statLabel}>Rating</Text>
+              <View style={styles.statDivider} />
+              <View style={styles.statCol}>
+                <Text style={styles.statNumber}>{bookingsCount}</Text>
+                <Text style={styles.statLabel}>Bookings</Text>
+              </View>
+              <View style={styles.statDivider} />
+              <View style={styles.statCol}>
+                <View style={styles.ratingStatRow}>
+                  <Text style={styles.statNumber}>{rating.toFixed(1)}</Text>
+                  <Ionicons name="star" size={15} color="#0F172A" style={{ marginLeft: 3 }} />
+                </View>
+                <Text style={styles.statLabel}>Rating</Text>
+              </View>
             </View>
-          </View>
+          )}
 
           {/* 3 Tabs: Listings | Rentals | Reviews */}
           <View style={styles.tabsBar}>
@@ -469,6 +477,7 @@ export default function ProviderProfileScreen() {
           </View>
         </ScrollView>
       )}
+      {fromProductDetails && <BottomNav activeTab="marketplace" />}
     </SafeAreaView>
   );
 }
