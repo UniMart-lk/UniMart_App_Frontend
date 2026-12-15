@@ -223,7 +223,7 @@ const authService = {
         };
       }
     } catch (err) {
-      if (profilePhotoChanged) throw err;
+      if (profilePhotoChanged || err?.status) throw err;
       console.log('Backend profile sync failed or offline, updating locally:', err.message);
     }
 
@@ -231,18 +231,21 @@ const authService = {
     const currentUser = (await getUser()) || {};
     const mergedUser = {
       ...currentUser,
+      contactNumber: profileData.contactNumber || currentUser.contactNumber,
       role: profileData.isProvider ? 'PROVIDER' : (currentUser.role || 'USER'),
       userProfile: {
         ...(currentUser.userProfile || {}),
         fullName: profileData.fullName || currentUser.userProfile?.fullName,
+        contactNumber: profileData.contactNumber || currentUser.userProfile?.contactNumber,
         userType: profileData.isProvider
           ? (profileData.providerType === 'EXTERNAL_PROVIDER' ? 'EXTERNAL' : 'STUDENT')
-          : 'STUDENT',
+          : (detectedBadge === 'EXTERNAL' ? 'EXTERNAL' : 'STUDENT'),
         university: profileData.university !== undefined ? profileData.university : currentUser.userProfile?.university,
         faculty: profileData.faculty !== undefined ? profileData.faculty : currentUser.userProfile?.faculty,
         universityIdNumber: profileData.studentRegistrationNumber || currentUser.userProfile?.universityIdNumber,
         studentEvidenceUrl: profileData.studentEvidenceUrl || currentUser.userProfile?.studentEvidenceUrl,
-        nicNumber: profileData.nicNumber || currentUser.userProfile?.nicNumber,
+        nicNumber: profileData.nicNumber !== undefined ? profileData.nicNumber : currentUser.userProfile?.nicNumber,
+        dateOfBirth: profileData.dateOfBirth !== undefined ? profileData.dateOfBirth : currentUser.userProfile?.dateOfBirth,
         profilePictureUrl:
           profileData.profilePictureUrl !== undefined
             ? profileData.profilePictureUrl
