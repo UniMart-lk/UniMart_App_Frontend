@@ -1,3 +1,4 @@
+import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { File } from 'expo-file-system';
 import { apiRequest, getBaseUrl } from './api';
@@ -242,8 +243,8 @@ const chatService = {
       .filter(Boolean);
   },
 
-  async createMarketplaceConversation(productId) {
-    const response = await apiRequest(`/chat/marketplace/${productId}`, {
+  async openListingConversation(kind, listingId) {
+    const response = await apiRequest(`/chat/${kind}/${listingId}`, {
       method: 'POST',
     });
     if (!response?.data?.id) {
@@ -256,7 +257,7 @@ const chatService = {
     const productId = payload.productId ?? (payload.listingType === 'marketplace' ? payload.listingId : null);
     if (productId && /^\d+$/.test(String(productId))) {
       try {
-        const conv = await this.createMarketplaceConversation(productId);
+        const conv = await this.openListingConversation('marketplace', productId);
         return normalizeConversation(conv, currentUserId);
       } catch {
         // Fall through to generic endpoint if marketplace-specific route fails
@@ -271,12 +272,24 @@ const chatService = {
     return normalizeConversation(rawConv, currentUserId);
   },
 
-  async getConversation(conversationId) {
-    const response = await apiRequest(`/chat/${conversationId}`, { method: 'GET' });
+  async getConversation(conversationId, fullHistory = false) {
+    const suffix = fullHistory ? '?history=full' : '';
+    const response = await apiRequest(`/chat/${conversationId}${suffix}`, { method: 'GET' });
     if (!response?.data?.id) {
       throw new Error('Invalid conversation response from server.');
     }
-    return response.data;
+    const chat = response.data;
+    if (fullHistory && chat.itemType === 'RENTAL' && Array.isArray(chat.messages)) {
+      const legacyIds = [...new Set(chat.messages.map(m => m.conversationId)
+        .filter(id => id && String(id) !== String(chat.id)))];
+      const cutoffs = new Map();
+      await Promise.all(legacyIds.map(async id => {
+        const saved = await SecureStore.getItemAsync('rentalChat.clearedThrough.' + id).catch(() => null);
+        cutoffs.set(id, Number(saved) || 0);
+      }));
+      chat.messages = chat.messages.filter(m => m.id > (cutoffs.get(m.conversationId) || 0));
+    }
+    return chat;
   },
 
   async getMessages(conversationId, currentUserId = null) {

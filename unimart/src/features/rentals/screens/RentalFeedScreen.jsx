@@ -1,3 +1,4 @@
+import { useChat } from '../../chat/ChatContext';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
@@ -16,9 +17,8 @@ import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { getCurrentProviderId, getRentalErrorMessage, searchRentals } from '../services/rentalService';
+import { getCurrentProviderId, getRentalErrorMessage, searchRentals, getListingRevision, getRentalFavoriteIds, setRentalFavorite } from '../services/rentalService';
 import { useFavorites } from '../../../components/FavoriteHeart';
-import { getListingRevision, getRentalFavoriteIds, setRentalFavorite } from '../services/rentalService';
 import RentalCard from '../components/RentalCard';
 import RentalSearchFilterModal from '../components/RentalSearchFilterModal';
 import RentalDateRangeModal from '../components/RentalDateRangeModal';
@@ -367,17 +367,18 @@ export default function RentalFeedScreen() {
     if (current?.filters.favoritesOnly) runSearch(current.filters, current.sortKey);
   }, [runSearch]);
 
-  const lastRevision = useRef(getListingRevision());
+  const { notificationRevision } = useChat();
+  const lastRevision = useRef(getListingRevision() + ':' + notificationRevision);
   useFocusEffect(useCallback(() => {
     const current = latestSearch.current;
-    const revision = getListingRevision();
+    const revision = getListingRevision() + ':' + notificationRevision;
     if (current && lastRevision.current !== revision) {
       lastRevision.current = revision;
       runSearch(current.filters, current.sortKey);
     } else {
       refreshFavorites();
     }
-  }, [refreshFavorites, runSearch]));
+  }, [refreshFavorites, runSearch, notificationRevision]));
 
   const handleFavorite = useCallback(async id => {
     const saved = await toggleFavorite(id);

@@ -670,16 +670,18 @@ export async function getProviderBookingRequests() {
  * Accept or reject a booking request on one of the provider's listings
  * PATCH /api/bookings/:id/status
  * @param {number} bookingId
- * @param {'ACCEPTED'|'REJECTED'} status
+ * @param {'ACCEPTED'|'REJECTED'|'PICKUP'|'COMPLETED'} status
  */
 export async function respondToBookingRequest(bookingId, status) {
-  if (status !== 'ACCEPTED' && status !== 'REJECTED') {
-    throw new Error('Status must be ACCEPTED or REJECTED.');
+  if (!['ACCEPTED', 'REJECTED', 'PICKUP', 'COMPLETED'].includes(status)) {
+    throw new Error('Invalid booking status.');
   }
   const response = await apiRequest(`/bookings/${encodeURIComponent(bookingId)}/status`, {
     method: 'PATCH',
+    timeoutMs: 30000,
     body: JSON.stringify({ status }),
   });
+  listingRevision++;
   return response?.data ?? null;
 }
 

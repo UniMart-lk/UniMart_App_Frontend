@@ -17,7 +17,7 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
@@ -273,6 +273,7 @@ export function isUniversityEmail(email) {
 export default function StudentDetailsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const { rentalReturn } = useLocalSearchParams();
 
   // User credentials & identity
   const [fullName, setFullName] = useState('');
@@ -690,13 +691,15 @@ export default function StudentDetailsScreen() {
         Alert.alert('ID Number Required', 'Please enter your National ID / Passport number.');
         return;
       }
+    }
+    if (isNormalBuyer || dateOfBirth.trim()) {
       const trimmedDob = dateOfBirth.trim();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedDob)) {
         Alert.alert('Date of Birth Required', 'Please enter your date of birth in YYYY-MM-DD format (e.g. 2001-05-14).');
         return;
       }
       const parsedDob = new Date(`${trimmedDob}T00:00:00Z`);
-      if (Number.isNaN(parsedDob.getTime()) || parsedDob >= new Date()) {
+      if (Number.isNaN(parsedDob.getTime()) || parsedDob.toISOString().slice(0, 10) !== trimmedDob || parsedDob >= new Date()) {
         Alert.alert('Invalid Date of Birth', 'Please enter a valid date of birth in the past.');
         return;
       }
@@ -744,7 +747,7 @@ export default function StudentDetailsScreen() {
         intakeBatch: null,
         studentRegistrationNumber: isStudentProvider ? studentRegNumber.trim() : null,
         nicNumber: isNormalBuyer ? nicNumber.trim() : null,
-        dateOfBirth: isNormalBuyer ? dateOfBirth.trim() : null,
+        dateOfBirth: dateOfBirth.trim() || null,
         profilePictureUrl: profilePhotoUrl,
         isProvider: isProvider,
         providerType: isProvider
@@ -771,6 +774,10 @@ export default function StudentDetailsScreen() {
       }
       setIsProfileCompleted(true);
       setSaving(false);
+      if (rentalReturn && router.canGoBack()) {
+        router.dismissTo({ pathname: '/rentalDetails', params: { id: rentalReturn, profileSaved: String(Date.now()) } });
+        return;
+      }
       if (result?.cleanupWarning) {
         Alert.alert(
           'Profile saved',
@@ -1045,10 +1052,8 @@ export default function StudentDetailsScreen() {
               </>
             )}
 
-            {/* Normal Buyer Field: Date of Birth */}
-            {isNormalBuyer && (
-              <View style={styles.fieldGroup}>
-                <Text style={styles.fieldLabel}>Date of Birth</Text>
+            <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Date of Birth{isNormalBuyer ? '' : ' (optional)'}</Text>
                 <View style={styles.inputBox}>
                   <TextInput
                     style={styles.textInput}
@@ -1056,16 +1061,15 @@ export default function StudentDetailsScreen() {
                     onChangeText={setDateOfBirth}
                     placeholder="YYYY-MM-DD (e.g. 2001-05-14)"
                     placeholderTextColor="#94A3B8"
-                    keyboardType="numbers-and-punctuation"
+                    keyboardType="default"
                     maxLength={10}
                   />
                   <Ionicons name="calendar-outline" size={17} color="#64748B" />
                 </View>
                 <Text style={styles.fieldHelperText}>
-                  Enter your date of birth in YYYY-MM-DD format.
+                  Use YYYY-MM-DD. Your date of birth is shared with the provider when you request a rental.
                 </Text>
-              </View>
-            )}
+            </View>
 
             {/* 4. PROVIDER INFORMATION SECTION (Shown for Student Provider and External Provider) */}
             {isProvider && (

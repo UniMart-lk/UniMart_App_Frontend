@@ -388,7 +388,7 @@ export default function ManageRentalAssetsScreen({ rentalId }) {
 
   if (!rental) {
     return (
-      <SafeAreaView style={styles.safeArea}>
+      <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
         <StatusBar style="dark" />
         {header}
         <View style={styles.centered}>
@@ -419,7 +419,7 @@ export default function ManageRentalAssetsScreen({ rentalId }) {
   const isBusy = busyAction !== null;
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
       {header}
 

@@ -12,7 +12,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import BottomNav from '../../../components/BottomNav';
 import ProviderReviewCard from '../components/ProviderReviewCard';
 import providerService from '../../../services/providerService';
 
@@ -145,7 +144,6 @@ export default function ProviderDashboardScreen() {
           </>
         )}
       </ScrollView>
-      <BottomNav activeTab="profile" />
     </SafeAreaView>
   );
 }

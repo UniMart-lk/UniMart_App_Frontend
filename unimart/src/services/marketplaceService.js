@@ -173,6 +173,12 @@ const marketplaceService = {
    * Fetch user's own product listings
    * @returns {Promise<Array>}
    */
+  async getPurchases() {
+    const response = await apiRequest('/marketplace/purchases', { method: 'GET' });
+    if (!Array.isArray(response?.data)) throw new Error('Invalid purchases response.');
+    return response.data;
+  },
+
   async getMyListings() {
     const response = await apiRequest('/marketplace/my-listings', { method: 'GET' });
     if (!Array.isArray(response?.data)) {

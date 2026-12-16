@@ -19,6 +19,11 @@ export function notificationRoute(notification) {
         pathname: notification.title === 'New product review' ? '/productReviews' : '/productDetails',
         params: { id },
       };
+    case 'PROVIDER_BOOKING':
+      return id && { pathname: '/providerRequestDetails', params: { id } };
+    case 'BOOKING_REVIEW':
+    case 'RENTER_BOOKING':
+      return id && { pathname: '/rentalRequestDetails', params: { id } };
     case 'RENTAL':
       return id && { pathname: '/rentalDetails', params: { id } };
     case 'PROVIDER_PROFILE':

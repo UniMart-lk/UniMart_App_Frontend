@@ -18,7 +18,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import BottomNav from '../../../components/BottomNav';
 import marketplaceService from '../../../services/marketplaceService';
 import marketplaceDraftService from '../../../services/marketplaceDraftService';
 
@@ -597,7 +596,6 @@ export default function MyListingsScreen() {
         </TouchableOpacity>
       </View>
 
-      <BottomNav activeTab="marketplace" />
 
       {/* Select Buyer Modal when marking item as Sold */}
       <Modal

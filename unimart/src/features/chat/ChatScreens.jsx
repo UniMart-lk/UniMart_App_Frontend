@@ -1,3 +1,4 @@
+import { buildChatRows } from './chatRows';
 import Image from '../../components/AppImage';
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import {
@@ -24,7 +25,6 @@ import { File } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useChat } from './ChatContext';
 import chatService from '../../services/chatService';
-import BottomNav from '../../components/BottomNav';
 
 const COLORS = {
   primary: '#2563EB',
@@ -492,7 +492,6 @@ export function ConversationList() {
         </View>
       </Modal>
 
-      <BottomNav activeTab="messages" />
     </View>
   );
 }
@@ -514,6 +513,7 @@ export function ChatScreen() {
   const insets = useSafeAreaInsets();
 
   const conversation = conversations.find((c) => c.id === String(convId));
+  const rows = useMemo(() => buildChatRows(conversation?.messages ?? []), [conversation?.messages]);
   const [inputText, setInputText] = useState('');
   const [pendingAttachment, setPendingAttachment] = useState(null);
   const [sending, setSending] = useState(false);
@@ -762,7 +762,7 @@ export function ChatScreen() {
 
   return (
     <KeyboardAvoidingView
-      style={[styles.screen, { paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, 8) }]}
+      style={[styles.screen, { paddingTop: insets.top, paddingBottom: 8 }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
     >
@@ -835,7 +835,7 @@ export function ChatScreen() {
       {conversation.item && (
         <View style={styles.itemBanner}>
           {conversation.item.image ? (
-            <Image source={{ uri: conversation.item.image }} style={styles.itemBannerImg} />
+            <Image rental={conversation.item.listingType === 'rental'} source={{ uri: conversation.item.image }} style={styles.itemBannerImg} />
           ) : (
             <View style={[styles.itemBannerImg, { alignItems: 'center', justifyContent: 'center' }]}>
               <Ionicons name="pricetag-outline" size={20} color={COLORS.textMuted} />
@@ -896,12 +896,16 @@ export function ChatScreen() {
       {/* 3. Messages List */}
       <FlatList
         ref={flatListRef}
-        data={conversation.messages}
-        keyExtractor={(item) => item.id}
+        data={rows}
+        keyExtractor={(row) => row.key}
         contentContainerStyle={styles.messagesList}
         showsVerticalScrollIndicator={false}
         onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
-        renderItem={({ item }) => {
+        renderItem={({ item: row }) => {
+          if (row.type === 'day') {
+            return <Text accessibilityRole="header" style={styles.dayLabel}>{row.label}</Text>;
+          }
+          const item = row.message;
           const isMe = item.sender === 'user';
           const isSenderAdmin = item.sender === 'admin';
 
@@ -1629,6 +1633,17 @@ const styles = StyleSheet.create({
   },
 
   // Messages List
+  dayLabel: {
+    alignSelf: 'center',
+    marginVertical: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 14,
+    backgroundColor: '#EAF1FF',
+    color: '#425675',
+    fontSize: 12,
+    fontWeight: '600',
+  },
   messagesList: {
     paddingHorizontal: 14,
     paddingVertical: 14,
