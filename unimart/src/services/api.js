@@ -93,11 +93,14 @@ export function getBaseUrl() {
 export async function apiRequest(endpoint, options = {}) {
   const baseUrl = getBaseUrl();
   const url = `${baseUrl}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
+  const { timeoutMs = 12000, ...requestOptions } = options;
+  const isFormData =
+    typeof FormData !== 'undefined' && requestOptions.body instanceof FormData;
 
   console.log(`[API] ${options.method || 'GET'} ${url}`);
 
   const headers = {
-    'Content-Type': 'application/json',
+    ...(!isFormData && { 'Content-Type': 'application/json' }),
     ...(options.headers || {}),
   };
 
@@ -111,10 +114,10 @@ export async function apiRequest(endpoint, options = {}) {
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12000); // 12s timeout
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     const response = await fetch(url, {
-      ...options,
+      ...requestOptions,
       headers,
       signal: controller.signal,
     });

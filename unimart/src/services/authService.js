@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+import { File } from 'expo-file-system';
 import { apiRequest } from './api';
 import {
   saveToken,
@@ -199,6 +201,11 @@ const authService = {
     // Save completion flag & badge type locally
     await setProfileCompleted(true, detectedBadge);
 
+    const storedBeforeUpdate = await getUser();
+    const profilePhotoChanged =
+      profileData.profilePictureUrl !== undefined &&
+      profileData.profilePictureUrl !== storedBeforeUpdate?.userProfile?.profilePictureUrl;
+
     try {
       const response = await apiRequest('/auth/profile', {
         method: 'PUT',
@@ -210,9 +217,13 @@ const authService = {
         if (!updatedUser.userProfile) updatedUser.userProfile = {};
         updatedUser.userProfile.isCompleted = true;
         await saveUser(updatedUser);
-        return updatedUser;
+        return {
+          user: updatedUser,
+          cleanupWarning: response?.data?.cleanupWarning || null,
+        };
       }
     } catch (err) {
+      if (profilePhotoChanged || err?.status) throw err;
       console.log('Backend profile sync failed or offline, updating locally:', err.message);
     }
 
@@ -220,19 +231,25 @@ const authService = {
     const currentUser = (await getUser()) || {};
     const mergedUser = {
       ...currentUser,
+      contactNumber: profileData.contactNumber || currentUser.contactNumber,
       role: profileData.isProvider ? 'PROVIDER' : (currentUser.role || 'USER'),
       userProfile: {
         ...(currentUser.userProfile || {}),
         fullName: profileData.fullName || currentUser.userProfile?.fullName,
+        contactNumber: profileData.contactNumber || currentUser.userProfile?.contactNumber,
         userType: profileData.isProvider
           ? (profileData.providerType === 'EXTERNAL_PROVIDER' ? 'EXTERNAL' : 'STUDENT')
-          : 'STUDENT',
+          : (detectedBadge === 'EXTERNAL' ? 'EXTERNAL' : 'STUDENT'),
         university: profileData.university !== undefined ? profileData.university : currentUser.userProfile?.university,
         faculty: profileData.faculty !== undefined ? profileData.faculty : currentUser.userProfile?.faculty,
         universityIdNumber: profileData.studentRegistrationNumber || currentUser.userProfile?.universityIdNumber,
         studentEvidenceUrl: profileData.studentEvidenceUrl || currentUser.userProfile?.studentEvidenceUrl,
-        nicNumber: profileData.nicNumber || currentUser.userProfile?.nicNumber,
-        profilePictureUrl: profileData.profilePictureUrl || currentUser.userProfile?.profilePictureUrl,
+        nicNumber: profileData.nicNumber !== undefined ? profileData.nicNumber : currentUser.userProfile?.nicNumber,
+        dateOfBirth: profileData.dateOfBirth !== undefined ? profileData.dateOfBirth : currentUser.userProfile?.dateOfBirth,
+        profilePictureUrl:
+          profileData.profilePictureUrl !== undefined
+            ? profileData.profilePictureUrl
+            : currentUser.userProfile?.profilePictureUrl,
         isCompleted: true,
       },
       providerProfile:
@@ -255,7 +272,58 @@ const authService = {
     };
 
     await saveUser(mergedUser);
-    return mergedUser;
+    return { user: mergedUser, cleanupWarning: null };
+  },
+
+  async uploadProfilePhoto(asset) {
+    if (!asset?.uri) {
+      throw new Error('Select a profile photo to upload.');
+    }
+
+    const formData = new FormData();
+    const fileName = asset.fileName || `profile-photo-${Date.now()}.jpg`;
+    if (Platform.OS === 'web') {
+      let file = asset.file;
+      if (!file) {
+        const imageResponse = await fetch(asset.uri);
+        if (!imageResponse.ok) {
+          throw new Error('Could not read the selected profile photo.');
+        }
+        file = await imageResponse.blob();
+      }
+      formData.append('image', file, fileName);
+    } else {
+      const imageFile = new File(asset.uri);
+      formData.append('image', {
+        name: fileName,
+        type: asset.mimeType || 'image/jpeg',
+        bytes: () => imageFile.bytes(),
+      });
+    }
+
+    const response = await apiRequest('/auth/profile/photo', {
+      method: 'POST',
+      body: formData,
+      timeoutMs: 60000,
+    });
+    const imageUrl = response?.data?.imageUrl;
+    if (typeof imageUrl !== 'string' || !imageUrl) {
+      throw new Error('The server did not return the saved profile photo URL.');
+    }
+
+    const currentUser = (await getUser()) || {};
+    await saveUser({
+      ...currentUser,
+      userProfile: {
+        ...(currentUser.userProfile || {}),
+        profilePictureUrl: imageUrl,
+      },
+    });
+
+    return {
+      imageUrl,
+      cleanupWarning: response?.data?.cleanupWarning || null,
+    };
   },
 
   /**

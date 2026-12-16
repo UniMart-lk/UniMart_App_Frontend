@@ -21,10 +21,11 @@ import authService from '@/services/authService';
 import bookingService from '@/services/bookingService';
 import { homeService } from '@/services/homeService';
 import { fetchNotifications } from '@/services/profileSettingsService';
+import providerService from '@/services/providerService';
 import { useAppTheme } from '@/context/ThemeContext';
 import { useChat } from '@/features/chat/ChatContext';
 import BottomNav from '@/components/BottomNav';
-import { parseUniversityEmail } from './StudentDetailsScreen';
+import { isUniversityEmail, parseUniversityEmail } from './StudentDetailsScreen';
 
 const DEFAULT_AVATAR_IMAGE = require('../../../../../assets/images/student_avatar.jpg');
 
@@ -56,6 +57,7 @@ export default function ProfileScreen() {
   const [backendMessagesCount, setBackendMessagesCount] = useState(0);
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
   const [failedAvatarUri, setFailedAvatarUri] = useState(null);
+  const [providerStats, setProviderStats] = useState(null);
 
   const unreadMessagesCount =
     chatUnreadTotal > 0 ? chatUnreadTotal : backendMessagesCount;
@@ -137,6 +139,17 @@ export default function ProfileScreen() {
 
       // 4. Load live stats, unread messages, and notification counts
       await loadLiveStats(resolvedUser);
+
+      if (resolvedUser?.role === 'PROVIDER' || resolvedUser?.providerProfile) {
+        try {
+          setProviderStats(await providerService.getDashboard());
+        } catch (error) {
+          console.warn('Failed to load provider profile statistics:', error.message);
+          setProviderStats(null);
+        }
+      } else {
+        setProviderStats(null);
+      }
     } catch (err) {
       console.log('Error loading profile info:', err.message);
     } finally {
@@ -179,8 +192,12 @@ export default function ProfileScreen() {
   const explicitProviderType = String(user?.providerProfile?.providerType || '').toUpperCase();
   const explicitUserType = String(user?.userProfile?.userType || '').toUpperCase();
 
+  const isExplicitBuyer = user?.role === 'USER' && !user?.providerProfile;
+
   let isExternal = false;
-  if (explicitProviderType.includes('STUDENT')) {
+  if (isExplicitBuyer) {
+    isExternal = explicitUserType === 'EXTERNAL';
+  } else if (explicitProviderType.includes('STUDENT')) {
     isExternal = false;
   } else if (explicitProviderType.includes('EXTERNAL')) {
     isExternal = true;
@@ -200,11 +217,12 @@ export default function ProfileScreen() {
   }
 
   const isProvider =
-    isExternal ||
-    explicitProviderType.length > 0 ||
-    storedBadge === 'STUDENT_PROVIDER' ||
-    user?.role === 'PROVIDER' ||
-    Boolean(user?.providerProfile);
+    !isExplicitBuyer &&
+    (isExternal ||
+      explicitProviderType.length > 0 ||
+      storedBadge === 'STUDENT_PROVIDER' ||
+      user?.role === 'PROVIDER' ||
+      Boolean(user?.providerProfile));
 
   const userType = isProvider
     ? isExternal
@@ -241,28 +259,59 @@ export default function ProfileScreen() {
   const studentIdDoc = user?.userProfile?.studentEvidenceUrl || user?.providerProfile?.verificationDocUrl;
   const hasUploadedStudentId = Boolean(studentIdDoc && studentIdDoc.trim());
 
-  // Default shows registration number until student adds real full name
+  // Default shows registration number for campus email or email prefix for normal email until real full name is added
   const displayName = hasRealFullName
     ? rawFullName
     : isExternal
     ? (user?.userProfile?.fullName || displayEmail.split('@')[0])
     : parsedUni.isMatched
     ? regNumber
-    : (user?.userProfile?.fullName || regNumber);
+    : (user?.userProfile?.fullName || displayEmail.split('@')[0]);
 
   // Profile completion status:
-  // For students: requires real full name AND uploaded student ID
-  // For external providers: requires real full name (no student ID or uni details needed)
-  const isProfileCompleted = isExternal
-    ? Boolean(
-        hasRealFullName &&
-        (user?.userProfile?.isCompleted || profileCompletedLocal)
-      )
-    : Boolean(
-        hasRealFullName &&
+  // - Student provider (with uni email): requires real full name AND uploaded student ID
+  // - External provider: requires real full name
+  // - Student buyer (normal user with uni email): requires full name, contact, university, faculty
+  // - Normal buyer (normal user with normal email): requires full name, contact, ID number, date of birth
+  const hasUniEmail = isUniversityEmail(displayEmail);
+  const hasContact = Boolean((user?.contactNumber || user?.userProfile?.contactNumber || '').trim());
+  const isCompletedFlag = Boolean(user?.userProfile?.isCompleted || profileCompletedLocal);
+
+  let isProfileCompleted = false;
+  if (!isProvider && hasUniEmail) {
+    isProfileCompleted = Boolean(
+      hasRealFullName &&
+        hasContact &&
+        user?.userProfile?.university?.trim() &&
+        user?.userProfile?.faculty?.trim() &&
+        isCompletedFlag
+    );
+  } else if (!isProvider && !hasUniEmail) {
+    isProfileCompleted = Boolean(
+      hasRealFullName &&
+        hasContact &&
+        user?.userProfile?.nicNumber?.trim() &&
+        user?.userProfile?.dateOfBirth &&
+        isCompletedFlag
+    );
+  } else if (!isExternal) {
+    isProfileCompleted = Boolean(
+      hasRealFullName &&
+        hasContact &&
+        user?.userProfile?.university?.trim() &&
+        user?.userProfile?.faculty?.trim() &&
+        user?.userProfile?.universityIdNumber?.trim() &&
         hasUploadedStudentId &&
-        (user?.userProfile?.isCompleted || profileCompletedLocal)
-      );
+        isCompletedFlag
+    );
+  } else {
+    isProfileCompleted = Boolean(
+      hasRealFullName &&
+        hasContact &&
+        hasUploadedStudentId &&
+        isCompletedFlag
+    );
+  }
 
   // Providers require Admin approval (verificationStatus === 'VERIFIED') before badges unlock
   const providerVerificationStatus =
@@ -284,9 +333,13 @@ export default function ProfileScreen() {
   const showRemoteAvatar = isValidAvatarUri(trimmedAvatarUri) && failedAvatarUri !== trimmedAvatarUri;
 
   const listingsCount = Number(
-    user?.providerProfile?.totalListings ?? user?.providerProfile?.listingsCount ?? 0
+    providerStats?.soldItemsCount ??
+      user?.providerProfile?.totalListings ??
+      user?.providerProfile?.listingsCount ??
+      0
   );
   const backendRentalsCount =
+    providerStats?.rentalsCount ??
     user?.providerProfile?.totalRentals ??
     user?.providerProfile?.rentalsCount ??
     user?.providerProfile?.completedRentals;
@@ -296,6 +349,7 @@ export default function ProfileScreen() {
       : liveRentalsCount;
 
   const rawRating =
+    providerStats?.rating ??
     user?.providerProfile?.averageRating ??
     user?.providerProfile?.rating ??
     user?.providerProfile?.ratingScore ??
@@ -380,16 +434,18 @@ export default function ProfileScreen() {
           {/* Verification & Account Type Badges */}
           {isAccountVerified ? (
             <View style={styles.badgesRow}>
-              {isExternal ? (
-                <View style={styles.externalProviderPill}>
-                  <Ionicons name="earth" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
-                  <Text style={styles.badgePillText}>External</Text>
-                </View>
-              ) : (
-                <View style={styles.studentPill}>
-                  <Ionicons name="school" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
-                  <Text style={styles.badgePillText}>Student</Text>
-                </View>
+              {isProvider && (
+                isExternal ? (
+                  <View style={styles.externalProviderPill}>
+                    <Ionicons name="earth" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
+                    <Text style={styles.badgePillText}>External</Text>
+                  </View>
+                ) : (
+                  <View style={styles.studentPill}>
+                    <Ionicons name="school" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
+                    <Text style={styles.badgePillText}>Student</Text>
+                  </View>
+                )
               )}
               <View style={styles.verifiedPill}>
                 <Ionicons name="checkmark-circle" size={13} color="#FFFFFF" style={{ marginRight: 5 }} />
@@ -409,13 +465,17 @@ export default function ProfileScreen() {
           )}
         </View>
 
-        {/* 3. STATS SUMMARY CARD: Rendered for Providers (Listings, Rentals, Rating) */}
+        {/* 3. STATS SUMMARY CARD: Rendered for Providers (Items Sold, Rentals, Rating) */}
         {isProvider && (
-          <View
+          <TouchableOpacity
             style={[
               styles.statsCard,
               { backgroundColor: colors.surface, borderColor: colors.border },
             ]}
+            activeOpacity={0.8}
+            onPress={() => router.push('/providerDashboard')}
+            accessibilityRole="button"
+            accessibilityLabel="Open my dashboard"
           >
             <View style={styles.statCol}>
               <Text style={[styles.statNumber, { color: colors.text }]}>{listingsCount}</Text>
@@ -438,7 +498,7 @@ export default function ProfileScreen() {
               </View>
               <Text style={[styles.statLabel, { color: colors.textSecondary }]}>Rating</Text>
             </View>
-          </View>
+          </TouchableOpacity>
         )}
 
         {/* 4. INCOMPLETE PROFILE OR PENDING ADMIN VERIFICATION BANNER */}

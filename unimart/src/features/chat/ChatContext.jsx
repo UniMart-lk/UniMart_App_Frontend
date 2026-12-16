@@ -8,6 +8,8 @@ import React, {
   useRef,
 } from 'react';
 import { AppState } from 'react-native';
+import { io } from 'socket.io-client';
+import { getBaseUrl } from '@/services/api';
 import chatService, { normalizeConversation, normalizeMessage } from '@/services/chatService';
 import { homeService } from '@/services/homeService';
 import { getToken, getUser } from '@/services/storage';
@@ -30,7 +32,6 @@ function mergeMessages(existing = [], incoming = []) {
   });
   incoming.forEach((msg) => {
     if (!msg) return;
-    // Replace optimistic message if clientMessageId matches
     if (msg.clientMessageId) {
       for (const [key, val] of byId.entries()) {
         if (val.clientMessageId === msg.clientMessageId || key === msg.clientMessageId) {
@@ -46,6 +47,19 @@ function mergeMessages(existing = [], incoming = []) {
   );
 }
 
+function mergeConversation(items, incoming) {
+  const existing = items.find((item) => item.id === incoming.id);
+  if (!existing) return [incoming, ...items];
+  return [
+    {
+      ...existing,
+      ...incoming,
+      messages: mergeMessages(existing.messages || [], incoming.messages || []),
+    },
+    ...items.filter((item) => item.id !== incoming.id),
+  ];
+}
+
 export function ChatProvider({ children }) {
   const [conversations, setConversations] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -53,9 +67,12 @@ export function ChatProvider({ children }) {
   const [socketStatus, setSocketStatus] = useState('disconnected');
   const [backendUnreadCount, setBackendUnreadCount] = useState(null);
   const [activeConversationId, setActiveConversationId] = useState(null);
+  const [notificationRevision, setNotificationRevision] = useState(0);
 
   const currentUserIdRef = useRef(null);
   const activeConvRef = useRef(null);
+  const socketRef = useRef(null);
+  const socketTokenRef = useRef(null);
 
   useEffect(() => {
     activeConvRef.current = activeConversationId;
@@ -86,6 +103,69 @@ export function ChatProvider({ children }) {
     return null;
   }, []);
 
+  const connectRealtime = useCallback((token, userId) => {
+    if (!token) return;
+    if (socketRef.current && socketTokenRef.current === token) return;
+
+    socketRef.current?.disconnect();
+    const socketUrl = getBaseUrl().replace(/\/api\/?$/, '');
+    const socket = io(socketUrl, {
+      auth: { token },
+      transports: ['websocket'],
+    });
+
+    socket.on('connect', () => {
+      setSocketStatus('connected');
+    });
+
+    socket.on('disconnect', () => {
+      setSocketStatus('disconnected');
+    });
+
+    socket.on('chat:new-message', async (message) => {
+      try {
+        const rawConv = await chatService.getConversation(message.conversationId);
+        const formatted = normalizeConversation(rawConv, userId);
+        if (formatted) {
+          setConversations((items) => mergeConversation(items, formatted));
+        }
+      } catch {
+        const normalized = normalizeMessage(message, userId);
+        if (normalized && message?.conversationId) {
+          const convId = String(message.conversationId);
+          setConversations((items) =>
+            items.map((c) =>
+              c.id === convId
+                ? {
+                    ...c,
+                    updatedAt: normalized.createdAt,
+                    unreadCount:
+                      activeConvRef.current === convId ? 0 : (c.unreadCount || 0) + 1,
+                    messages: mergeMessages(c.messages, [normalized]),
+                  }
+                : c
+            )
+          );
+        }
+      }
+    });
+
+    socket.on('notifications:changed', () => {
+      setNotificationRevision((value) => value + 1);
+      refreshUnreadCount();
+    });
+
+    socketRef.current = socket;
+    socketTokenRef.current = token;
+  }, [refreshUnreadCount]);
+
+  useEffect(
+    () => () => {
+      socketRef.current?.disconnect();
+    },
+    []
+  );
+
   const refreshConversations = useCallback(
     async ({ silent = false } = {}) => {
       const token = await getToken();
@@ -102,6 +182,7 @@ export function ChatProvider({ children }) {
 
       try {
         const userId = await resolveCurrentUserId();
+        connectRealtime(token, userId);
         const [list] = await Promise.all([
           chatService.getConversations(userId),
           refreshUnreadCount(),
@@ -132,7 +213,21 @@ export function ChatProvider({ children }) {
         }
       }
     },
-    [resolveCurrentUserId, refreshUnreadCount]
+    [resolveCurrentUserId, connectRealtime, refreshUnreadCount]
+  );
+
+  const refreshConversation = useCallback(
+    async (conversationId) => {
+      if (!conversationId || String(conversationId).startsWith('local-')) return null;
+      const userId = currentUserIdRef.current ?? (await resolveCurrentUserId());
+      const rawConv = await chatService.getConversation(conversationId);
+      const formatted = normalizeConversation(rawConv, userId);
+      if (formatted) {
+        setConversations((items) => mergeConversation(items, formatted));
+      }
+      return formatted;
+    },
+    [resolveCurrentUserId]
   );
 
   const loadMessages = useCallback(
@@ -195,87 +290,11 @@ export function ChatProvider({ children }) {
     }
   }, []);
 
-  // Handle incoming WebSocket events
-  const handleSocketEvent = useCallback((event) => {
-    if (!event || typeof event !== 'object') return;
-    const eventType = String(event.type || event.event || '').toLowerCase();
-
-    if (eventType === 'new_message' || eventType === 'message') {
-      const rawMsg = event.message || event.data || event;
-      const convId = String(
-        event.conversationId || rawMsg?.conversationId || ''
-      );
-      if (!convId) return;
-
-      const normalizedMsg = normalizeMessage(rawMsg, currentUserIdRef.current);
-      if (!normalizedMsg) return;
-
-      const isCurrentlyOpen = activeConvRef.current === convId;
-      const isIncoming = normalizedMsg.sender !== 'user';
-
-      setConversations((prev) => {
-        const target = prev.find((c) => c.id === convId);
-        if (!target) {
-          if (event.conversation) {
-            const newConv = normalizeConversation(
-              event.conversation,
-              currentUserIdRef.current
-            );
-            if (newConv) {
-              return [
-                {
-                  ...newConv,
-                  unreadCount: isIncoming && !isCurrentlyOpen ? 1 : 0,
-                  messages: mergeMessages(newConv.messages, [normalizedMsg]),
-                },
-                ...prev,
-              ];
-            }
-          }
-          return prev;
-        }
-
-        const updated = {
-          ...target,
-          updatedAt: normalizedMsg.createdAt,
-          unreadCount:
-            isIncoming && !isCurrentlyOpen ? (target.unreadCount || 0) + 1 : 0,
-          messages: mergeMessages(target.messages, [normalizedMsg]),
-        };
-        return [updated, ...prev.filter((c) => c.id !== convId)];
-      });
-
-      if (isIncoming && !isCurrentlyOpen) {
-        setBackendUnreadCount((prev) => (typeof prev === 'number' ? prev + 1 : prev));
-      } else if (isIncoming && isCurrentlyOpen) {
-        chatService.markAsRead(convId).catch(() => {});
-      }
-      return;
-    }
-
-    if (eventType === 'messages_read' || eventType === 'read') {
-      const convId = String(event.conversationId || event.data?.conversationId || '');
-      if (!convId) return;
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === convId
-            ? { ...c, messages: c.messages.map((m) => ({ ...m, isRead: true })) }
-            : c
-        )
-      );
-    }
-  }, []);
-
-  // Initial load + WebSocket + foreground polling fallback
+  // Initial load + foreground refresh + polling fallback when Socket.IO is disconnected
   useEffect(() => {
     const initTimer = setTimeout(() => {
       refreshConversations();
     }, 0);
-
-    const disconnectSocket = chatService.connectLiveSocket({
-      onEvent: handleSocketEvent,
-      onStatusChange: setSocketStatus,
-    });
 
     const appSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
@@ -285,12 +304,10 @@ export function ChatProvider({ children }) {
 
     return () => {
       clearTimeout(initTimer);
-      disconnectSocket();
       appSub.remove();
     };
-  }, [refreshConversations, handleSocketEvent]);
+  }, [refreshConversations]);
 
-  // Polling fallback when WebSocket is disconnected
   useEffect(() => {
     if (socketStatus === 'connected') return undefined;
 
@@ -306,7 +323,6 @@ export function ChatProvider({ children }) {
     return () => clearInterval(timer);
   }, [socketStatus, activeConversationId, loadMessages, refreshConversations]);
 
-  // Compute total unread messages, synced with backend count when available
   const conversationUnreadSum = useMemo(() => {
     return conversations.reduce((acc, conv) => acc + (conv.unreadCount || 0), 0);
   }, [conversations]);
@@ -318,7 +334,20 @@ export function ChatProvider({ children }) {
     return typeof backendUnreadCount === 'number' ? backendUnreadCount : 0;
   }, [conversations.length, conversationUnreadSum, backendUnreadCount]);
 
-  // Create or retrieve existing conversation using real user IDs & listing IDs
+  const createMarketplaceConversation = useCallback(
+    async (productId) => {
+      const userId = currentUserIdRef.current ?? (await resolveCurrentUserId());
+      const rawConv = await chatService.createMarketplaceConversation(productId);
+      const formatted = normalizeConversation(rawConv, userId);
+      if (formatted) {
+        setConversations((items) => mergeConversation(items, formatted));
+        return formatted;
+      }
+      return rawConv;
+    },
+    [resolveCurrentUserId]
+  );
+
   const createOrGetConversation = useCallback(
     async ({
       partnerId,
@@ -342,7 +371,6 @@ export function ChatProvider({ children }) {
         item?.id !== null && item?.id !== undefined ? String(item.id) : null;
       const trimmedName = (name || (role === 'admin' ? 'UniMart Support' : 'Seller')).trim();
 
-      // 1. Check local cache by real IDs first, then name fallback
       const existing = conversations.find((c) => {
         if (resolvedPartnerIdStr && c.partnerId) {
           const samePartner = c.partnerId === resolvedPartnerIdStr;
@@ -362,7 +390,6 @@ export function ChatProvider({ children }) {
         return existing.id;
       }
 
-      // 2. Persist or retrieve from backend
       try {
         const userId = currentUserIdRef.current ?? (await resolveCurrentUserId());
         const listingType =
@@ -392,25 +419,20 @@ export function ChatProvider({ children }) {
             ...serverConv,
             name: serverConv.name || trimmedName,
             phone: serverConv.phone || phone || '',
-            avatar: serverConv.avatar || avatar || (role === 'admin' ? DEFAULT_ADMIN_AVATAR : DEFAULT_SELLER_AVATAR),
+            avatar:
+              serverConv.avatar ||
+              avatar ||
+              (role === 'admin' ? DEFAULT_ADMIN_AVATAR : DEFAULT_SELLER_AVATAR),
             item: serverConv.item || item,
           };
 
-          setConversations((prev) => {
-            const exists = prev.some((c) => c.id === enriched.id);
-            if (exists) {
-              return prev.map((c) => (c.id === enriched.id ? { ...c, ...enriched } : c));
-            }
-            return [enriched, ...prev];
-          });
-
+          setConversations((prev) => mergeConversation(prev, enriched));
           return serverConv.id;
         }
       } catch (err) {
         console.warn('Backend chat createOrGetConversation fallback:', err?.message);
       }
 
-      // 3. Offline / unauthenticated fallback so navigation still works cleanly
       if (existing) return existing.id;
 
       const localId = generateId('local-conv');
@@ -429,6 +451,7 @@ export function ChatProvider({ children }) {
         unreadCount: 0,
         updatedAt: new Date().toISOString(),
         messages: [],
+        isPersistent: false,
       };
 
       setConversations((prev) => [localConv, ...prev]);
@@ -437,7 +460,6 @@ export function ChatProvider({ children }) {
     [conversations, resolveCurrentUserId]
   );
 
-  // Send a text/attachment message to backend
   const sendMessage = useCallback(
     async (conversationId, text, attachment = null) => {
       const trimmed = (text || '').trim();
@@ -451,6 +473,7 @@ export function ChatProvider({ children }) {
         sender: 'user',
         senderId: currentUserIdRef.current,
         text: trimmed,
+        imageUrl: attachment?.type === 'image' ? attachment.uri : null,
         attachment,
         createdAt: new Date().toISOString(),
         isRead: false,
@@ -539,11 +562,14 @@ export function ChatProvider({ children }) {
       loading,
       error,
       socketStatus,
+      notificationRevision,
       setActiveConversationId,
       refreshConversations,
+      refreshConversation,
       refreshUnreadCount,
       loadMessages,
       createOrGetConversation,
+      createMarketplaceConversation,
       sendMessage,
       markAsRead,
       deleteConversation,
@@ -555,10 +581,13 @@ export function ChatProvider({ children }) {
       loading,
       error,
       socketStatus,
+      notificationRevision,
       refreshConversations,
+      refreshConversation,
       refreshUnreadCount,
       loadMessages,
       createOrGetConversation,
+      createMarketplaceConversation,
       sendMessage,
       markAsRead,
       deleteConversation,

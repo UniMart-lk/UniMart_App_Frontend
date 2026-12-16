@@ -8,67 +8,302 @@ import {
   ScrollView, 
   FlatList, 
   Dimensions,
-  Alert 
+  Alert,
+  Share,
+  Modal,
+  KeyboardAvoidingView,
+  Platform,
+  ActivityIndicator,
+  TextInput,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import * as Linking from 'expo-linking';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
-import { products as fallbackProducts } from '../data/mockData'; 
 import marketplaceService from '../../../services/marketplaceService';
-import { useChat } from '@/features/chat/ChatContext';
+import { getUser } from '../../../services/storage';
+import WriteReviewModal from '../components/WriteReviewModal';
+import { useChat } from '../../chat/ChatContext';
+import BottomNav from '../../../components/BottomNav';
 
 const { width } = Dimensions.get('window');
 
 export default function ProductDetailsScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams();
-  const { createOrGetConversation } = useChat();
+  const { createMarketplaceConversation } = useChat();
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [isExpanded, setIsExpanded] = useState(false);
   const [isFavorite, setIsFavorite] = useState(false);
+  const [isUpdatingFavorite, setIsUpdatingFavorite] = useState(false);
   const [similarFavorites, setSimilarFavorites] = useState({});
-
-  // Product state: initialize from fallback, then update with live API response
-  const [product, setProduct] = useState(() => {
-    return id 
-      ? fallbackProducts.find((p) => String(p.id) === String(id)) || fallbackProducts[0]
-      : fallbackProducts[0];
-  });
-
+  const [similarProducts, setSimilarProducts] = useState([]);
+  const [isLoadingProduct, setIsLoadingProduct] = useState(true);
+  const [isStartingChat, setIsStartingChat] = useState(false);
+  const [currentUser, setCurrentUser] = useState(undefined);
+  const [isBuyerPickerVisible, setIsBuyerPickerVisible] = useState(false);
+  const [buyerCandidates, setBuyerCandidates] = useState([]);
+  const [buyerSearchQuery, setBuyerSearchQuery] = useState('');
+  const [isLoadingBuyers, setIsLoadingBuyers] = useState(false);
+  const [isMarkingSold, setIsMarkingSold] = useState(false);
+  const [productError, setProductError] = useState('');
+  const [product, setProduct] = useState(null);
 
   React.useEffect(() => {
-    let isMounted = true;
-    async function fetchLiveProduct() {
-      if (!id) return;
-      try {
-
-        const liveData = await marketplaceService.getProductById(id);
-        if (liveData && isMounted) {
-          setProduct(liveData);
-        }
-      } catch (err) {
-        console.warn('Could not fetch live product details:', err.message);
-      } finally {
-
-      }
-    }
-    fetchLiveProduct();
+    let isCurrent = true;
+    getUser().then((user) => {
+      if (isCurrent) setCurrentUser(user);
+    });
     return () => {
-      isMounted = false;
+      isCurrent = false;
     };
+  }, []);
+
+  const isOwner =
+    Number(currentUser?.providerProfile?.id) > 0 &&
+    Number(currentUser.providerProfile.id) === Number(product?.provider?.id);
+  const normalizedBuyerSearch = buyerSearchQuery.trim().toLocaleLowerCase();
+  const filteredBuyerCandidates = buyerCandidates.filter((candidate) =>
+    [candidate.name, candidate.email].some((value) =>
+      value?.toLocaleLowerCase().includes(normalizedBuyerSearch)
+    )
+  );
+
+  const handleChatWithSeller = async () => {
+    if (isStartingChat) return;
+    setIsStartingChat(true);
+    try {
+      const conversationId = await createMarketplaceConversation(
+        product.numericId || product.id
+      );
+      router.push({ pathname: '/chat/[id]', params: { id: conversationId } });
+    } catch (error) {
+      Alert.alert(
+        error.status === 401 || error.message?.toLowerCase().includes('sign in')
+          ? 'Sign in required'
+          : 'Chat unavailable',
+        error.message || 'Could not start a conversation with this seller.'
+      );
+    } finally {
+      setIsStartingChat(false);
+    }
+  };
+
+  const openBuyerPicker = async () => {
+    setIsBuyerPickerVisible(true);
+    setIsLoadingBuyers(true);
+    setBuyerSearchQuery('');
+    try {
+      const candidates = await marketplaceService.getBuyerCandidates(
+        product.numericId || product.id
+      );
+      setBuyerCandidates(candidates);
+    } catch (error) {
+      Alert.alert('Could not load buyers', error.message || 'Please try again.');
+      setIsBuyerPickerVisible(false);
+    } finally {
+      setIsLoadingBuyers(false);
+    }
+  };
+
+  const handleMarkAsSold = async (buyerId = null) => {
+    if (isMarkingSold) return;
+    setIsMarkingSold(true);
+    try {
+      const updatedProduct = await marketplaceService.updateProductStatus(
+        product.numericId || product.id,
+        'sold',
+        buyerId
+      );
+      if (!updatedProduct) throw new Error('The product status was not updated.');
+      setProduct((currentProduct) => ({ ...currentProduct, ...updatedProduct }));
+      setIsBuyerPickerVisible(false);
+      Alert.alert('Product marked as sold', 'The listing has been updated.');
+    } catch (error) {
+      Alert.alert('Update failed', error.message || 'Could not mark this product as sold.');
+    } finally {
+      setIsMarkingSold(false);
+    }
+  };
+
+  const shareProduct = async () => {
+    const productUrl = Linking.createURL('/productDetails', {
+      queryParams: { id: String(product.numericId || product.id) },
+    });
+
+    try {
+      await Share.share(
+        {
+          title: `Share ${product.title}`,
+          message: `${product.title}${product.price ? ` - ${product.price}` : ''}\n${productUrl}`,
+        },
+        { dialogTitle: 'Share product' }
+      );
+    } catch (error) {
+      console.error('Failed to share product:', error);
+      Alert.alert('Share failed', 'This product could not be shared. Please try again.');
+    }
+  };
+
+  const [canReview, setCanReview] = useState(false);
+  const [hasReviewed, setHasReviewed] = useState(false);
+  const [reportVisible, setReportVisible] = useState(false);
+  const [reason, setReason] = useState('');
+  const [note, setNote] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
+
+  const submitReport = async () => {
+    if (!reason || reportBusy) return;
+    setReportBusy(true);
+    try {
+      await marketplaceService.reportProduct(product.numericId || product.id, reason, note.trim());
+      setReportVisible(false);
+      setNote('');
+      setReason('');
+      Alert.alert('Report submitted', 'An admin will review this listing.');
+    } catch (error) {
+      Alert.alert('Cannot submit report', error.message || 'Please try again.');
+    } finally {
+      setReportBusy(false);
+    }
+  };
+
+  const [isReviewModalVisible, setIsReviewModalVisible] = useState(false);
+
+  const favoriteProductId = id || product?.numericId || product?.id;
+
+  React.useEffect(() => {
+    let isCurrent = true;
+    Promise.resolve().then(() => {
+      if (isCurrent) setIsFavorite(false);
+    });
+
+    if (favoriteProductId) {
+      marketplaceService.getFavoriteStatus(favoriteProductId)
+        .then((saved) => {
+          if (isCurrent) setIsFavorite(saved);
+        })
+        .catch((error) => {
+          if (error.status !== 401) {
+            console.warn('Could not load product favorite status:', error.message);
+          }
+        });
+    }
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [favoriteProductId]);
+
+  const toggleFavorite = async () => {
+    if (isUpdatingFavorite) return;
+
+    setIsUpdatingFavorite(true);
+    try {
+      const saved = await marketplaceService.setFavorite(
+        product.numericId || product.id,
+        !isFavorite
+      );
+      setIsFavorite(saved);
+    } catch (error) {
+      console.warn('Could not update product favorite:', error.message);
+      Alert.alert(
+        error.status === 401 ? 'Sign in required' : 'Favorites unavailable',
+        error.status === 401
+          ? 'Please sign in to save products to your favorites.'
+          : error.message || 'Could not update your favorites. Please try again.'
+      );
+    } finally {
+      setIsUpdatingFavorite(false);
+    }
+  };
+
+  const loadProductAndEligibility = React.useCallback(async () => {
+    if (!id) {
+      setProductError('Product not found.');
+      setIsLoadingProduct(false);
+      return;
+    }
+    setIsLoadingProduct(true);
+    setProductError('');
+    try {
+      const [liveData, eligibility] = await Promise.all([
+        marketplaceService.getProductById(id),
+        marketplaceService.checkReviewEligibility(id),
+      ]);
+      if (liveData) {
+        setProduct(liveData);
+      } else {
+        setProduct(null);
+      }
+      if (eligibility) {
+        setCanReview(Boolean(eligibility.canReview));
+        setHasReviewed(Boolean(eligibility.hasReviewed));
+      }
+    } catch (err) {
+      console.warn('Could not fetch live product details:', err.message);
+      setProduct(null);
+      setProductError(err.message || 'Could not load this product.');
+    } finally {
+      setIsLoadingProduct(false);
+    }
   }, [id]);
+
+  useFocusEffect(React.useCallback(() => {
+    loadProductAndEligibility();
+  }, [loadProductAndEligibility]));
+
+  React.useEffect(() => {
+    let isCurrent = true;
+    if (!product?.id) {
+      return () => {
+        isCurrent = false;
+      };
+    }
+
+    marketplaceService.getProducts()
+      .then((products) => {
+        if (isCurrent) {
+          setSimilarProducts(
+            products.filter((item) => String(item.id) !== String(product.id)).slice(0, 6)
+          );
+        }
+      })
+      .catch((error) => {
+        console.warn('Could not load similar marketplace products:', error.message);
+        if (isCurrent) setSimilarProducts([]);
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [product?.id]);
+
+  if (isLoadingProduct) {
+    return (
+      <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+        <Text style={{ textAlign: 'center', marginTop: 50, fontSize: 16, color: '#64748B' }}>
+          Loading product...
+        </Text>
+        <BottomNav activeTab="marketplace" />
+      </SafeAreaView>
+    );
+  }
 
   if (!product) {
     return (
-      <SafeAreaView style={styles.safeArea}>
-        <Text style={{ textAlign: 'center', marginTop: 50, fontSize: 16, color: '#64748B' }}>
-          Product not found
-        </Text>
-        <TouchableOpacity onPress={() => router.back()} style={{ alignSelf: 'center', marginTop: 20 }}>
-          <Text style={{ color: '#2563EB', fontWeight: '600' }}>Go Back</Text>
-        </TouchableOpacity>
+      <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+        <View style={styles.messageContainer}>
+          <Text style={{ textAlign: 'center', marginTop: 50, fontSize: 16, color: '#64748B' }}>
+            {productError || 'Product not found.'}
+          </Text>
+          <TouchableOpacity onPress={() => router.back()} style={{ alignSelf: 'center', marginTop: 20 }}>
+            <Text style={{ color: '#2563EB', fontWeight: '600' }}>Go Back</Text>
+          </TouchableOpacity>
+        </View>
+        <BottomNav activeTab="marketplace" />
       </SafeAreaView>
     );
   }
@@ -97,7 +332,7 @@ export default function ProductDetailsScreen() {
     />
   );
 
-  // Data loaded directly from product in mockData.js
+  // Product details returned from the marketplace API
   const details = product.details || [];
   const locationDetails = product.locationDetails || {
     address: product.location || '',
@@ -105,9 +340,9 @@ export default function ProductDetailsScreen() {
   };
   const providerDetails = product.provider || {};
 
-  // Reviews data from product or fallback
-  const productReviews = product.reviews || [];
-  const productReviewsCount = product.reviewsCount || (productReviews.length > 0 ? `${productReviews.length}` : '4.8k');
+  // Provider service reviews (shared across all products by the same provider)
+  const productReviews = product.provider?.reviews ?? product.reviews ?? [];
+  const productReviewsCount = product.reviewsCount ?? String(productReviews.length);
   const displayedReviews = productReviews.slice(0, 4);
 
   const navigateToAllReviews = () => {
@@ -137,51 +372,12 @@ export default function ProductDetailsScreen() {
     return <View style={{ flexDirection: 'row', alignItems: 'center' }}>{stars}</View>;
   };
 
-  // Similar products sorted to display Mountain Bike first, Calculus Textbook second, Study Table third
-  const similarProducts = fallbackProducts
-    .filter((p) => String(p.id) !== String(product.id))
-    .sort((a, b) => {
-      const order = { '4': 1, '1': 2, '3': 3 };
-      return (order[String(a.id)] || 99) - (order[String(b.id)] || 99);
-    });
-
-  const handleChatWithSeller = async () => {
-    const sellerId =
-      providerDetails?.id ??
-      providerDetails?.userId ??
-      product?.providerId ??
-      product?.userId ??
-      null;
-    const convId = await createOrGetConversation({
-      partnerId: sellerId,
-      name: providerDetails?.name || 'Seller',
-      role: 'seller',
-      badge: providerDetails?.type || 'Student Seller',
-      isVerified: Boolean(providerDetails?.isVerified),
-      avatar: providerDetails?.avatar || null,
-      phone: providerDetails?.phone || providerDetails?.contactNumber || '',
-      item: {
-        id: product?.id,
-        title: product?.title || 'Marketplace Listing',
-        category: product?.category || 'Marketplace',
-        listingType: 'marketplace',
-        price:
-          typeof product?.price === 'number'
-            ? `LKR ${product.price.toLocaleString('en-US')}`
-            : String(product?.price || ''),
-        image: product?.images?.[0] || product?.primaryImageUrl || null,
-        location: locationDetails?.address || product?.location || '',
-      },
-    });
-    router.push({ pathname: '/chat/[id]', params: { id: convId } });
-  };
-
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="auto" />
       
       {/* --- SCROLLABLE CONTENT --- */}
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 110 }}>
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 20 }}>
         
         {/* 1. IMAGE CAROUSEL SECTION */}
         <View style={styles.imageSection}>
@@ -206,13 +402,22 @@ export default function ProductDetailsScreen() {
               </TouchableOpacity>
               
               <View style={styles.rightIcons}>
-                <TouchableOpacity style={styles.iconBtn} activeOpacity={0.8}>
+                <TouchableOpacity
+                  style={styles.iconBtn}
+                  activeOpacity={0.8}
+                  onPress={shareProduct}
+                  accessibilityRole="button"
+                  accessibilityLabel="Share this product"
+                >
                   <Ionicons name="share-social-outline" size={20} color="#0F172A" />
                 </TouchableOpacity>
                 <TouchableOpacity 
                   style={styles.iconBtn} 
                   activeOpacity={0.8}
-                  onPress={() => setIsFavorite(!isFavorite)}
+                  onPress={toggleFavorite}
+                  disabled={isUpdatingFavorite}
+                  accessibilityRole="button"
+                  accessibilityLabel={isFavorite ? 'Remove from favourites' : 'Add to favourites'}
                 >
                   <Ionicons 
                     name={isFavorite ? "heart" : "heart-outline"} 
@@ -244,7 +449,10 @@ export default function ProductDetailsScreen() {
 
         {/* 2. PRODUCT DETAILS SECTION */}
         <View style={styles.detailsContainer}>
-          <Text style={styles.title}>{product.title}</Text>
+          <View style={styles.titleRow}>
+            <Text style={styles.title}>{product.title}</Text>
+            <Text style={styles.productId} accessibilityLabel={`Product ID ${product.id}`}>#{product.id}</Text>
+          </View>
           <Text style={styles.price}>{product.price}</Text>
 
           <View style={styles.badgeRow}>
@@ -260,7 +468,7 @@ export default function ProductDetailsScreen() {
               />
               <Text style={styles.categoryText}>{product.category}</Text>
             </View>
-            <Text style={styles.timeAgo}>2 days ago</Text>
+            <Text style={styles.timeAgo}>{product.updatedAtText || 'Recently'}</Text>
           </View>
 
           <View style={styles.divider} />
@@ -336,70 +544,111 @@ export default function ProductDetailsScreen() {
 
           <View style={styles.divider} />
 
-          {/* Reviews Section */}
+          {/* Provider Service Reviews Section */}
           <View style={styles.reviewsSectionHeader}>
             <View style={styles.reviewsTitleRow}>
-              <Text style={styles.sectionTitle}>Reviews</Text>
+              <Text style={styles.sectionTitle}>Provider Reviews</Text>
               <View style={styles.reviewsCountBadge}>
                 <Ionicons name="star" size={13} color="#F59E0B" />
-                <Text style={styles.reviewsRatingText}>{product.rating || '4.8'}</Text>
+                <Text style={styles.reviewsRatingText}>{providerDetails.rating || product.rating || '0.0'}</Text>
                 <Text style={styles.reviewsCountText}>({productReviewsCount} reviews)</Text>
               </View>
             </View>
-            <TouchableOpacity 
-              activeOpacity={0.7} 
-              onPress={navigateToAllReviews}
-            >
-              <Text style={styles.viewAllReviewsLink}>View All</Text>
-            </TouchableOpacity>
+            {productReviews.length > 0 && (
+              <TouchableOpacity 
+                activeOpacity={0.7} 
+                onPress={navigateToAllReviews}
+              >
+                <Text style={styles.viewAllReviewsLink}>View All</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
-          {/* 4 Comment Reviews */}
+          {/* Provider Reviews List */}
           <View style={styles.reviewsListContainer}>
-            {displayedReviews.map((rev) => (
-              <View key={rev.id} style={styles.reviewItemCard}>
-                <View style={styles.reviewItemHeader}>
-                  {rev.avatar ? (
-                    <Image source={{ uri: rev.avatar }} style={styles.reviewItemAvatar} />
-                  ) : (
-                    <View style={styles.reviewItemAvatarFallback}>
-                      <Text style={styles.reviewItemAvatarText}>
-                        {rev.name ? rev.name.charAt(0) : 'U'}
-                      </Text>
-                    </View>
-                  )}
-                  <View style={styles.reviewItemMeta}>
-                    <View style={styles.reviewItemNameRow}>
-                      <Text style={styles.reviewItemName}>{rev.name}</Text>
-                      <Text style={styles.reviewItemDate}>{rev.date}</Text>
-                    </View>
-                    <View style={styles.reviewItemStarsRow}>
-                      {renderReviewStars(rev.rating)}
-                      {rev.verified && (
-                        <View style={styles.reviewVerifiedBadge}>
-                          <Ionicons name="checkmark-circle" size={11} color="#059669" />
-                          <Text style={styles.reviewVerifiedText}>Verified</Text>
-                        </View>
-                      )}
+            {displayedReviews.length > 0 ? (
+              displayedReviews.map((rev) => (
+                <View key={String(rev.id)} style={styles.reviewItemCard}>
+                  <View style={styles.reviewItemHeader}>
+                    {rev.avatar ? (
+                      <Image source={{ uri: rev.avatar }} style={styles.reviewItemAvatar} />
+                    ) : (
+                      <View style={styles.reviewItemAvatarFallback}>
+                        <Text style={styles.reviewItemAvatarText}>
+                          {rev.name ? rev.name.charAt(0) : 'U'}
+                        </Text>
+                      </View>
+                    )}
+                    <View style={styles.reviewItemMeta}>
+                      <View style={styles.reviewItemNameRow}>
+                        <Text style={styles.reviewItemName}>{rev.name}</Text>
+                        <Text style={styles.reviewItemDate}>{rev.date}</Text>
+                      </View>
+                      <View style={styles.reviewItemStarsRow}>
+                        {renderReviewStars(rev.rating)}
+                        {rev.verified && (
+                          <View style={styles.reviewVerifiedBadge}>
+                            <Ionicons name="checkmark-circle" size={11} color="#059669" />
+                            <Text style={styles.reviewVerifiedText}>Verified</Text>
+                          </View>
+                        )}
+                      </View>
                     </View>
                   </View>
+                  <Text style={styles.reviewItemComment}>{rev.comment}</Text>
                 </View>
-                <Text style={styles.reviewItemComment}>{rev.comment}</Text>
-              </View>
-            ))}
+              ))
+            ) : (
+              <Text style={{ color: '#64748B', fontSize: 13, paddingVertical: 8 }}>
+                No reviews for this provider yet.
+              </Text>
+            )}
           </View>
 
           {/* Read More Button under the last comment review */}
-          <TouchableOpacity
-            style={styles.readMoreReviewsButton}
-            activeOpacity={0.8}
-            onPress={navigateToAllReviews}
-          >
-            <Text style={styles.readMoreReviewsButtonText}>
-              Read More Reviews ({productReviewsCount})
-            </Text>
-            <Ionicons name="arrow-forward" size={16} color="#2563EB" />
-          </TouchableOpacity>
+          {productReviews.length > 0 && (
+            <TouchableOpacity
+              style={styles.readMoreReviewsButton}
+              activeOpacity={0.8}
+              onPress={navigateToAllReviews}
+            >
+              <Text style={styles.readMoreReviewsButtonText}>
+                Read More Reviews ({productReviewsCount})
+              </Text>
+              <Ionicons name="arrow-forward" size={16} color="#2563EB" />
+            </TouchableOpacity>
+          )}
+
+          {canReview && (
+            <TouchableOpacity
+              style={{
+                marginTop: 10,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: '#2563EB',
+                paddingVertical: 11,
+                borderRadius: 10,
+                gap: 6,
+              }}
+              activeOpacity={0.85}
+              onPress={() => setIsReviewModalVisible(true)}
+            >
+              <Ionicons name="star-outline" size={16} color="#FFFFFF" />
+              <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '700' }}>
+                Rate Provider Service
+              </Text>
+            </TouchableOpacity>
+          )}
+
+          {!canReview && hasReviewed && (
+            <View style={{ marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Ionicons name="checkmark-circle" size={15} color="#059669" />
+              <Text style={{ color: '#059669', fontSize: 13, fontWeight: '600' }}>
+                You reviewed this provider for this purchase
+              </Text>
+            </View>
+          )}
 
           <View style={styles.divider} />
 
@@ -463,7 +712,19 @@ export default function ProductDetailsScreen() {
 
               <TouchableOpacity 
                 activeOpacity={0.7}
-                onPress={() => Alert.alert('Provider Profile', `Viewing ${providerDetails.name || 'Provider'}'s profile`)}
+                onPress={() => {
+                  if (!providerDetails.id) {
+                    Alert.alert('Provider profile unavailable', 'This listing has no provider profile.');
+                    return;
+                  }
+                  router.push({
+                    pathname: '/providerProfile',
+                    params: {
+                      id: String(providerDetails.id),
+                      productId: String(product.numericId || product.id),
+                    },
+                  });
+                }}
               >
                 <Text style={styles.viewProfileText}>View Profile</Text>
               </TouchableOpacity>
@@ -476,18 +737,21 @@ export default function ProductDetailsScreen() {
           </View>
 
           {/* Similar Products Section */}
-          <Text style={styles.similarSectionTitle}>Similar Products</Text>
-          <ScrollView 
-            horizontal 
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.similarScrollContainer}
-            style={styles.similarScrollView}
-          >
+          {similarProducts.length > 0 && (
+            <>
+              <Text style={styles.similarSectionTitle}>Similar Products</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.similarScrollContainer}
+                style={styles.similarScrollView}
+              >
             {similarProducts.map((item) => {
               const isFav = similarFavorites[item.id] || false;
-              const cardImageUri = (item.id === '1' && item.images && item.images.length > 1)
-                ? item.images[1]
-                : (item.images && item.images.length > 0 ? item.images[0] : 'https://via.placeholder.com/150');
+              const cardImageUri =
+                item.images && item.images.length > 0
+                  ? item.images[0]
+                  : 'https://via.placeholder.com/150';
 
               return (
                 <TouchableOpacity 
@@ -555,23 +819,245 @@ export default function ProductDetailsScreen() {
                 </TouchableOpacity>
               );
             })}
-          </ScrollView>
+              </ScrollView>
 
-          <View style={[styles.divider, { marginTop: 16 }]} />
+              <View style={[styles.divider, { marginTop: 16 }]} />
+            </>
+          )}
         
         </View>
       </ScrollView>
 
       {/* 3. STICKY BOTTOM ACTION BAR */}
-      <View style={styles.bottomBar}>
-        <TouchableOpacity style={styles.chatBtn} onPress={handleChatWithSeller}>
-          <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
-          <Text style={styles.chatBtnText}>Chat with Seller</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.reportBtn} onPress={() => Alert.alert('Report', 'Report listing')}>
-          <Ionicons name="flag-outline" size={20} color="#2563EB" />
-        </TouchableOpacity>
-      </View>
+      {currentUser !== undefined && (
+        <View style={styles.bottomBar}>
+          {isOwner ? (
+            <>
+              <TouchableOpacity
+                style={[
+                  styles.ownerActionBtn,
+                  !['active', 'sold', 'deactivated'].includes(product.status) &&
+                    styles.ownerActionBtnDisabled,
+                ]}
+                onPress={() => {
+                  const productId = String(product.numericId || product.id);
+                  if (product.status === 'sold') {
+                    router.push({
+                      pathname: '/postProduct',
+                      params: { copyFromProductId: productId },
+                    });
+                  } else if (product.status === 'deactivated') {
+                    router.push({
+                      pathname: '/postProduct',
+                      params: { editSuspendedProductId: productId },
+                    });
+                  } else if (product.status === 'active') {
+                    openBuyerPicker();
+                  }
+                }}
+                disabled={!['active', 'sold', 'deactivated'].includes(product.status)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  product.status === 'sold'
+                    ? 'Publish this item again'
+                    : product.status === 'deactivated'
+                      ? 'Edit suspended product details'
+                      : 'Mark product as sold'
+                }
+              >
+                <Ionicons
+                  name={
+                    product.status === 'sold'
+                      ? 'refresh-outline'
+                      : product.status === 'deactivated'
+                        ? 'create-outline'
+                        : 'pricetag-outline'
+                  }
+                  size={20}
+                  color="#FFFFFF"
+                />
+                <Text style={[styles.chatBtnText, { flexShrink: 1 }]} numberOfLines={1} adjustsFontSizeToFit>
+                  {product.status === 'sold'
+                    ? 'Publish Again'
+                    : product.status === 'active'
+                      ? 'Mark as Sold'
+                      : product.status === 'deactivated'
+                        ? 'Edit Product Details'
+                        : product.status === 'pending_review' ? 'Pending admin review'
+                          : product.status === 'reported' ? 'Reported' : 'Unavailable'}
+                </Text>
+              </TouchableOpacity>
+              {product.status === 'active' && (
+                <TouchableOpacity
+                  style={styles.ownerActionBtn}
+                  accessibilityRole="button"
+                  onPress={() => router.push({
+                    pathname: '/postProduct',
+                    params: { editActiveProductId: product.id },
+                  })}
+                >
+                  <Ionicons name="create-outline" size={20} color="#FFFFFF" />
+                  <Text style={[styles.chatBtnText, { flexShrink: 1 }]} numberOfLines={1} adjustsFontSizeToFit>Edit Details</Text>
+                </TouchableOpacity>
+              )}
+            </>
+          ) : ['reported', 'pending_review', 'deactivated'].includes(product.status) ? (
+            <Text style={styles.soldModalTitle}>Listing unavailable</Text>
+          ) : (
+            <>
+              <TouchableOpacity
+                style={styles.chatBtn}
+                onPress={handleChatWithSeller}
+                disabled={isStartingChat}
+              >
+                <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
+                <Text style={styles.chatBtnText}>
+                  {isStartingChat ? 'Opening chat...' : 'Chat with Seller'}
+                </Text>
+              </TouchableOpacity>
+              {product.status === 'active' && <TouchableOpacity
+                accessibilityLabel="Report product"
+                style={styles.reportBtn}
+                onPress={() => setReportVisible(true)}
+              >
+                <Ionicons name="flag-outline" size={20} color="#2563EB" />
+              </TouchableOpacity>}
+            </>
+          )}
+        </View>
+      )}
+
+      <Modal visible={reportVisible} transparent animationType="fade"
+        onRequestClose={() => !reportBusy && setReportVisible(false)}>
+        <KeyboardAvoidingView style={styles.soldModalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+          <View style={styles.soldModalCard}>
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <Text style={styles.soldModalTitle}>Report product</Text>
+              <Text style={styles.soldModalSubtitle}>Choose a reason. The seller will see the category, but your name and note stay private.</Text>
+              {['FRAUD', 'MISLEADING', 'INAPPROPRIATE', 'OTHER'].map((value) => (
+                <TouchableOpacity key={value} accessibilityRole="radio"
+                  accessibilityState={{ checked: reason === value }}
+                  disabled={reportBusy} onPress={() => setReason(value)}
+                  style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10 }}>
+                  <Ionicons name={reason === value ? 'radio-button-on' : 'radio-button-off'} size={20} color="#2563EB" />
+                  <Text style={{ marginLeft: 10 }}>{value[0] + value.slice(1).toLowerCase()}</Text>
+                </TouchableOpacity>
+              ))}
+              <TextInput multiline maxLength={1000} value={note} onChangeText={setNote}
+                editable={!reportBusy} placeholder="Add a note for the admin (optional)"
+                style={{ minHeight: 88, borderColor: '#CBD5E1', borderWidth: 1, borderRadius: 10, padding: 12, textAlignVertical: 'top' }} />
+              <View style={[styles.soldModalHeader, { marginTop: 16 }]}>
+                <TouchableOpacity disabled={reportBusy} onPress={() => setReportVisible(false)}>
+                  <Text style={{ padding: 10 }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity disabled={!reason || reportBusy} onPress={submitReport}
+                  style={{ backgroundColor: '#2563EB', borderRadius: 10, padding: 12, opacity: reason ? 1 : 0.5 }}>
+                  <Text style={styles.chatBtnText}>{reportBusy ? 'Submitting...' : 'Submit Report'}</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      <WriteReviewModal
+        visible={isReviewModalVisible}
+        onClose={() => setIsReviewModalVisible(false)}
+        productId={product.numericId || product.id}
+        providerName={providerDetails.name}
+        onSuccess={() => {
+          setCanReview(false);
+          setHasReviewed(true);
+          loadProductAndEligibility();
+        }}
+      />
+      <Modal
+        visible={isBuyerPickerVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !isMarkingSold && setIsBuyerPickerVisible(false)}
+      >
+        <View style={styles.soldModalOverlay}>
+          <View style={styles.soldModalCard}>
+            <View style={styles.soldModalHeader}>
+              <Text style={styles.soldModalTitle}>Who bought this item?</Text>
+              <TouchableOpacity
+                onPress={() => !isMarkingSold && setIsBuyerPickerVisible(false)}
+                disabled={isMarkingSold}
+                accessibilityRole="button"
+                accessibilityLabel="Close buyer selection"
+              >
+                <Ionicons name="close" size={22} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.soldModalSubtitle}>
+              Search people who chatted about this listing, then select the actual buyer.
+            </Text>
+
+            {isLoadingBuyers ? (
+              <ActivityIndicator size="small" color="#2563EB" style={{ marginVertical: 20 }} />
+            ) : (
+              <>
+                {buyerCandidates.length > 0 && (
+                  <TextInput
+                    accessibilityLabel="Search listing chat participants"
+                    placeholder="Search by name or email"
+                    placeholderTextColor="#94A3B8"
+                    value={buyerSearchQuery}
+                    onChangeText={setBuyerSearchQuery}
+                    autoCapitalize="none"
+                    style={styles.soldBuyerSearch}
+                  />
+                )}
+                <FlatList
+                  data={filteredBuyerCandidates}
+                  keyExtractor={(item) => String(item.id)}
+                  style={styles.soldBuyerList}
+                  ListEmptyComponent={
+                    <Text style={styles.soldEmptyText}>
+                      {buyerCandidates.length
+                        ? 'No chat participants match your search.'
+                        : 'No one has chatted about this listing yet.'}
+                    </Text>
+                  }
+                  renderItem={({ item }) => (
+                    <TouchableOpacity
+                      style={styles.soldBuyerRow}
+                      onPress={() => handleMarkAsSold(item.id)}
+                      disabled={isMarkingSold}
+                    >
+                      <View style={styles.soldBuyerAvatar}>
+                        <Text style={styles.soldBuyerAvatarText}>
+                          {item.name?.charAt(0)?.toUpperCase() || 'B'}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.soldBuyerName}>{item.name || 'Buyer'}</Text>
+                        <Text style={styles.soldBuyerDetail} numberOfLines={1}>
+                          {item.email}
+                        </Text>
+                      </View>
+                      <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+                    </TouchableOpacity>
+                  )}
+                />
+              </>
+            )}
+
+            <TouchableOpacity
+              style={styles.soldSkipButton}
+              onPress={() => handleMarkAsSold()}
+              disabled={isMarkingSold}
+            >
+              <Text style={styles.soldSkipText}>
+                {isMarkingSold ? 'Updating...' : 'Mark Sold Without Selecting Buyer'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+      <BottomNav activeTab="marketplace" />
 
     </SafeAreaView>
   );
@@ -581,6 +1067,9 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: '#FFFFFF',
+  },
+  messageContainer: {
+    flex: 1,
   },
   
   // --- IMAGE CAROUSEL STYLES ---
@@ -671,11 +1160,24 @@ const styles = StyleSheet.create({
     padding: 20,
   },
 
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 12,
+    marginBottom: 8,
+  },
+
+  productId: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+
   title: {
+    flex: 1,
     fontSize: 20,
     fontWeight: 'bold',
     color: '#0F172A',
-    marginBottom: 8,
   },
 
   price: {
@@ -1256,15 +1758,11 @@ const styles = StyleSheet.create({
 
   // --- BOTTOM ACTION BAR STYLES ---
   bottomBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
     flexDirection: 'row',
     backgroundColor: '#FFFFFF',
     paddingHorizontal: 20,
     paddingTop: 15,
-    paddingBottom: 30,
+    paddingBottom: 15,
     borderTopWidth: 1,
     borderTopColor: '#E2E8F0',
     gap: 12,
@@ -1278,6 +1776,19 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     height: 50,
     borderRadius: 10,
+  },
+  ownerActionBtn: {
+    flex: 1,
+    backgroundColor: '#2563EB',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 50,
+    borderRadius: 10,
+    gap: 8,
+  },
+  ownerActionBtnDisabled: {
+    backgroundColor: '#64748B',
   },
 
   chatBtnText: {
@@ -1294,5 +1805,92 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  soldModalOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    padding: 22,
+  },
+  soldModalCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 18,
+  },
+  soldModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  soldModalTitle: {
+    color: '#0F172A',
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  soldModalSubtitle: {
+    color: '#64748B',
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 8,
+    marginBottom: 10,
+  },
+  soldBuyerList: {
+    maxHeight: 260,
+  },
+  soldBuyerSearch: {
+    height: 44,
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    color: '#0F172A',
+  },
+  soldEmptyText: {
+    color: '#64748B',
+    fontSize: 13,
+    textAlign: 'center',
+    paddingVertical: 22,
+  },
+  soldBuyerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    gap: 10,
+  },
+  soldBuyerAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#DBEAFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  soldBuyerAvatarText: {
+    color: '#1D4ED8',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  soldBuyerName: {
+    color: '#0F172A',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  soldBuyerDetail: {
+    color: '#64748B',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  soldSkipButton: {
+    alignItems: 'center',
+    paddingTop: 15,
+    marginTop: 5,
+  },
+  soldSkipText: {
+    color: '#2563EB',
+    fontSize: 13,
+    fontWeight: '600',
   },
 });

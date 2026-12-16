@@ -12,9 +12,9 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { products as fallbackProducts } from '../data/mockData';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import marketplaceService from '../../../services/marketplaceService';
+import WriteReviewModal from '../components/WriteReviewModal';
 
 
 
@@ -23,32 +23,42 @@ export default function ProductReviewsScreen() {
   const { id } = useLocalSearchParams();
   const [selectedFilter, setSelectedFilter] = useState('All');
   const [helpfulMap, setHelpfulMap] = useState({});
+  const [canReview, setCanReview] = useState(false);
+  const [isReviewModalVisible, setIsReviewModalVisible] = useState(false);
+  const [isLoadingProduct, setIsLoadingProduct] = useState(true);
+  const [productError, setProductError] = useState('');
+  const [product, setProduct] = useState(null);
 
-  // Locate the product by ID or fallback
-  const [product, setProduct] = useState(() => {
-    return id
-      ? fallbackProducts.find((p) => String(p.id) === String(id)) || fallbackProducts[0]
-      : fallbackProducts[0];
-  });
-
-  React.useEffect(() => {
-    let isMounted = true;
-    async function fetchReviews() {
-      if (!id) return;
-      try {
-        const live = await marketplaceService.getProductById(id);
-        if (live && isMounted) {
-          setProduct(live);
-        }
-      } catch (e) {
-        console.warn('Failed to load live product reviews:', e.message);
-      }
+  const fetchReviews = React.useCallback(async () => {
+    if (!id) {
+      setProductError('Product not found.');
+      setIsLoadingProduct(false);
+      return;
     }
-    fetchReviews();
-    return () => { isMounted = false; };
+    setIsLoadingProduct(true);
+    setProductError('');
+    try {
+      const [live, eligibility] = await Promise.all([
+        marketplaceService.getProductById(id),
+        marketplaceService.checkReviewEligibility(id),
+      ]);
+      if (live) setProduct(live);
+      else setProduct(null);
+      if (eligibility) setCanReview(Boolean(eligibility.canReview));
+    } catch (e) {
+      console.warn('Failed to load live product reviews:', e.message);
+      setProduct(null);
+      setProductError(e.message || 'Could not load product reviews.');
+    } finally {
+      setIsLoadingProduct(false);
+    }
   }, [id]);
 
-  if (!product) {
+  React.useEffect(() => {
+    Promise.resolve().then(fetchReviews);
+  }, [fetchReviews]);
+
+  if (isLoadingProduct || !product) {
     return (
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.header}>
@@ -57,14 +67,23 @@ export default function ProductReviewsScreen() {
           </TouchableOpacity>
           <Text style={styles.headerTitle}>Reviews</Text>
         </View>
-        <Text style={styles.emptyText}>Product not found</Text>
+        <Text style={styles.emptyText}>
+          {isLoadingProduct ? 'Loading reviews...' : productError || 'Product not found.'}
+        </Text>
       </SafeAreaView>
     );
   }
 
-  const allReviews = product.reviews || [];
-  const reviewsCountDisplay = product.reviewsCount || `${allReviews.length}`;
-  const averageRating = parseFloat(product.rating || '4.8');
+  const allReviews = product.provider?.reviews ?? product.reviews ?? [];
+  const reviewsCountDisplay = product.reviewsCount ?? `${allReviews.length}`;
+  const averageRating = parseFloat(product.provider?.rating || product.rating || '0.0');
+
+  const ratingBreakdown = [5, 4, 3, 2, 1].map((star) => {
+    if (allReviews.length === 0) return { star: String(star), pct: '0%' };
+    const count = allReviews.filter((r) => Math.round(Number(r.rating)) === star).length;
+    const pct = `${Math.round((count / allReviews.length) * 100)}%`;
+    return { star: String(star), pct };
+  });
 
   // Filter reviews
   const filteredReviews = allReviews.filter((item) => {
@@ -177,8 +196,10 @@ export default function ProductReviewsScreen() {
           <Ionicons name="arrow-back" size={22} color="#0F172A" />
         </TouchableOpacity>
         <View style={styles.headerTitleGroup}>
-          <Text style={styles.headerTitle}>Reviews & Ratings</Text>
-          <Text style={styles.headerSubtitle} numberOfLines={1}>{product.title}</Text>
+          <Text style={styles.headerTitle}>Provider Reviews</Text>
+          <Text style={styles.headerSubtitle} numberOfLines={1}>
+            {product.provider?.name ? `${product.provider.name} • Service Reviews` : product.title}
+          </Text>
         </View>
         <View style={{ width: 40 }} />
       </View>
@@ -186,7 +207,7 @@ export default function ProductReviewsScreen() {
       {/* Main Scrollable Reviews List */}
       <FlatList
         data={filteredReviews}
-        keyExtractor={(item) => item.id}
+        keyExtractor={(item) => String(item.id)}
         renderItem={renderReviewItem}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContentContainer}
@@ -203,13 +224,7 @@ export default function ProductReviewsScreen() {
               </View>
 
               <View style={styles.summaryBarsCol}>
-                {[
-                  { star: '5', pct: '82%' },
-                  { star: '4', pct: '12%' },
-                  { star: '3', pct: '4%' },
-                  { star: '2', pct: '1%' },
-                  { star: '1', pct: '1%' },
-                ].map((row) => (
+                {ratingBreakdown.map((row) => (
                   <View key={row.star} style={styles.barRow}>
                     <Text style={styles.barLabel}>{row.star}</Text>
                     <Ionicons name="star" size={10} color="#F59E0B" style={{ marginRight: 4 }} />
@@ -223,6 +238,28 @@ export default function ProductReviewsScreen() {
             </View>
 
             {/* Filter Chips */}
+            {canReview && (
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: '#2563EB',
+                  paddingVertical: 11,
+                  borderRadius: 10,
+                  marginBottom: 14,
+                  gap: 6,
+                }}
+                activeOpacity={0.85}
+                onPress={() => setIsReviewModalVisible(true)}
+              >
+                <Ionicons name="star-outline" size={16} color="#FFFFFF" />
+                <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '700' }}>
+                  Rate Provider Service
+                </Text>
+              </TouchableOpacity>
+            )}
+
             <View style={styles.filterSection}>
               <Text style={styles.filterTitle}>
                 All Reviews ({filteredReviews.length})
@@ -259,6 +296,17 @@ export default function ProductReviewsScreen() {
             <Text style={styles.emptyText}>No reviews found for this filter</Text>
           </View>
         }
+      />
+
+      <WriteReviewModal
+        visible={isReviewModalVisible}
+        onClose={() => setIsReviewModalVisible(false)}
+        productId={product.numericId || product.id}
+        providerName={product.provider?.name}
+        onSuccess={() => {
+          setCanReview(false);
+          fetchReviews();
+        }}
       />
     </SafeAreaView>
   );

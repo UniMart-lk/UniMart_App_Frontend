@@ -19,14 +19,16 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import { products } from '../data/mockData';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
+import BottomNav from '../../../components/BottomNav';
 import marketplaceService from '../../../services/marketplaceService';
+import marketplaceDraftService from '../../../services/marketplaceDraftService';
 
 
 
-// Available categories matching mockData and marketplace
-const CATEGORIES = [
+// Icons for familiar categories. Availability comes from the server.
+const CATEGORY_ICONS = [
   { name: 'Books', icon: 'book-open-page-variant', iconFamily: 'MaterialCommunityIcons' },
   { name: 'Electronics', icon: 'cellphone', iconFamily: 'MaterialCommunityIcons' },
   { name: 'Furniture', icon: 'table-chair', iconFamily: 'MaterialCommunityIcons' },
@@ -54,7 +56,7 @@ const CAMPUS_PRESETS = [
   'Colombo',
 ];
 
-// Suggested specifications by category to automatically provide fields for mockData `details`
+// Suggested specifications by category to help providers describe their products
 const CATEGORY_DEFAULT_SPECS = {
   Books: [
     { label: 'Subject', value: '' },
@@ -97,27 +99,35 @@ const CATEGORY_DEFAULT_SPECS = {
   ],
 };
 
-// Preset sample photos for easy preview / photo adding in student app
-const SAMPLE_PRESET_PHOTOS = [
-  { label: 'Textbook', uri: 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=800&q=80' },
-  { label: 'Notes/Study', uri: 'https://images.unsplash.com/photo-1589998059171-988d887df646?w=800&q=80' },
-  { label: 'iPhone', uri: 'https://images.unsplash.com/photo-1592750475338-74b7b21085ab?w=800&q=80' },
-  { label: 'Gadget Back', uri: 'https://images.unsplash.com/photo-1510557880182-3d4d3cba35a5?w=800&q=80' },
-  { label: 'Study Table', uri: 'https://images.unsplash.com/photo-1518455027359-f3f8164ba6bd?w=800&q=80' },
-  { label: 'Desk & Chair', uri: 'https://images.unsplash.com/photo-1505693314120-0d443867891c?w=800&q=80' },
-  { label: 'Mountain Bike', uri: 'https://images.unsplash.com/photo-1485965120184-e220f721d03e?w=800&q=80' },
-];
-
 export default function PostProductScreen() {
   const router = useRouter();
+  const {
+    draftId: rawDraftId,
+    copyFromProductId: rawCopyFromProductId,
+    editActiveProductId: rawActiveId,
+    editSuspendedProductId: rawEditSuspendedProductId,
+  } = useLocalSearchParams();
+  const routeDraftId = Array.isArray(rawDraftId) ? rawDraftId[0] : rawDraftId;
+  const routeCopyFromProductId = Array.isArray(rawCopyFromProductId)
+    ? rawCopyFromProductId[0]
+    : rawCopyFromProductId;
+  const routeEditSuspendedProductId = Array.isArray(rawEditSuspendedProductId)
+    ? rawEditSuspendedProductId[0]
+    : rawEditSuspendedProductId;
+  const routeActiveId = Array.isArray(rawActiveId) ? rawActiveId[0] : rawActiveId;
+  const routeProductId = routeEditSuspendedProductId || routeActiveId || routeCopyFromProductId;
+  const [draftActiveId, setDraftActiveId] = useState(null);
+  const activeId = routeDraftId ? draftActiveId : routeActiveId;
+  const [draftSuspendedId, setDraftSuspendedId] = useState(null);
+  const suspendedId = routeDraftId ? draftSuspendedId : routeEditSuspendedProductId;
+  const isEditingSuspendedProduct = Boolean(suspendedId);
+  const editId = suspendedId || activeId;
 
   // --- FORM STATE ---
-  // Default to two demo photos to match the design screenshot
-  const [photos, setPhotos] = useState([
-    'https://images.unsplash.com/photo-1592750475338-74b7b21085ab?w=800&q=80',
-    'https://images.unsplash.com/photo-1518455027359-f3f8164ba6bd?w=800&q=80',
-  ]);
+  const [photos, setPhotos] = useState([]);
   const [title, setTitle] = useState('');
+  const [categories, setCategories] = useState(null);
+  const [categoryError, setCategoryError] = useState('');
   const [category, setCategory] = useState('');
   const [description, setDescription] = useState('');
   const [condition, setCondition] = useState('');
@@ -127,7 +137,7 @@ export default function PostProductScreen() {
   const [providerType, setProviderType] = useState('student'); // 'student' or 'external'
   const [allowNegotiation, setAllowNegotiation] = useState(true);
 
-  // Details section (specifications key-value pairs from mockData)
+  // Details section (product specifications)
   const [details, setDetails] = useState([
     { label: 'Subject', value: '' },
     { label: 'Edition', value: '' },
@@ -140,13 +150,118 @@ export default function PostProductScreen() {
   const [isCategoryModalVisible, setIsCategoryModalVisible] = useState(false);
   const [isConditionModalVisible, setIsConditionModalVisible] = useState(false);
   const [isPhotoModalVisible, setIsPhotoModalVisible] = useState(false);
-  const [customPhotoUrl, setCustomPhotoUrl] = useState('');
+  const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
   const [isPublishSuccessVisible, setIsPublishSuccessVisible] = useState(false);
   const [publishedProductId, setPublishedProductId] = useState(null);
   const [savedDraftAlert, setSavedDraftAlert] = useState(false);
+  const [savedDraftId, setSavedDraftId] = useState(routeDraftId ? String(routeDraftId) : null);
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isLoadingProductCopy, setIsLoadingProductCopy] = useState(
+    Boolean(routeProductId && !routeDraftId)
+  );
+
+  React.useEffect(() => {
+    if (!routeDraftId) return undefined;
+    let isCurrent = true;
+    marketplaceDraftService
+      .getDraft(routeDraftId)
+      .then((draft) => {
+        if (!draft) throw new Error('This draft could not be found.');
+        if (!isCurrent) return;
+        setDraftActiveId(draft.activeId || null);
+        setDraftSuspendedId(draft.suspendedId || null);
+        setPhotos(Array.isArray(draft.photos) ? draft.photos : []);
+        setTitle(draft.title || '');
+        setCategory(draft.category || '');
+        setDescription(draft.description || '');
+        setCondition(draft.condition || '');
+        setPrice(draft.price || '');
+        setLocation(draft.location || '');
+        setDetailedAddress(draft.detailedAddress || '');
+        setProviderType(draft.providerType || 'student');
+        setAllowNegotiation(draft.allowNegotiation !== false);
+        setDetails(Array.isArray(draft.details) ? draft.details : []);
+        setSavedDraftId(draft.id);
+        setSavedDraftAlert(true);
+      })
+      .catch((error) => {
+        if (isCurrent) {
+          Alert.alert('Could not open draft', error.message || 'Please try again.');
+        }
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, [routeDraftId]);
+
+  React.useEffect(() => {
+    if (!routeProductId || routeDraftId) return undefined;
+    let isCurrent = true;
+    marketplaceService
+      .getProductById(routeProductId)
+      .then((product) => {
+        if (!isCurrent) return;
+        if (activeId && product.status !== 'active') {
+          throw new Error('Only active products can be edited here.');
+        }
+        if (!isEditingSuspendedProduct && ['deactivated', 'pending_review', 'reported'].includes(product.status)) {
+          throw new Error('Restricted listings cannot be copied.');
+        }
+        if (isEditingSuspendedProduct && product.status !== 'deactivated') {
+          throw new Error('This listing is no longer suspended and cannot be edited here.');
+        }
+        const address = product.locationDetails?.address || '';
+        const locationSuffix = product.location ? `, ${product.location}` : '';
+        const detailedAddress =
+          locationSuffix && address.endsWith(locationSuffix)
+            ? address.slice(0, -locationSuffix.length)
+            : '';
+
+        setPhotos(
+          (Array.isArray(product.images) ? product.images : [])
+            .filter((image) => image && !image.includes('via.placeholder.com'))
+            .slice(0, 5)
+        );
+        setTitle(product.title || '');
+        setCategory(product.category || '');
+        setDescription(product.description || '');
+        setCondition(product.condition || '');
+        setPrice(String(product.numericPrice ?? ''));
+        setLocation(product.location || '');
+        setDetailedAddress(detailedAddress);
+        setProviderType(product.providerType || 'student');
+        setAllowNegotiation(product.allowNegotiation !== false);
+        setDetails(Array.isArray(product.details) ? product.details : []);
+      })
+      .catch((error) => {
+        if (isCurrent) {
+          Alert.alert(
+            isEditingSuspendedProduct ? 'Could not open suspended listing' : activeId ? 'Could not edit listing' : 'Could not copy listing',
+            error.message || 'Please try again.'
+          );
+        }
+      })
+      .finally(() => {
+        if (isCurrent) setIsLoadingProductCopy(false);
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, [activeId, isEditingSuspendedProduct, routeProductId, routeDraftId]);
 
   // --- CATEGORY SELECTION ---
+  React.useEffect(() => {
+    if (!isCategoryModalVisible) return;
+    let active = true;
+    marketplaceService.getCategories().then(rows => {
+      if (active) setCategories(rows);
+    }).catch(() => {
+      if (active) setCategoryError('Could not load categories. Close and reopen to retry.');
+    });
+    return () => { active = false; };
+  }, [isCategoryModalVisible]);
+
   const handleSelectCategory = (selectedCat) => {
     setCategory(selectedCat);
     setIsCategoryModalVisible(false);
@@ -183,25 +298,90 @@ export default function PostProductScreen() {
     setPhotos(photos.filter((_, i) => i !== index));
   };
 
-  const handleAddPhotoUri = (uri) => {
-    if (!uri) return;
-    if (photos.length >= 5) {
+  const handleChoosePhotos = async (source) => {
+    const remainingSlots = 5 - photos.length;
+    if (remainingSlots <= 0) {
       Alert.alert('Limit Reached', 'You can upload up to 5 photos.');
       return;
     }
-    setPhotos([...photos, uri]);
-    setCustomPhotoUrl('');
-    setIsPhotoModalVisible(false);
+
+    setIsUploadingPhotos(true);
+    try {
+      if (source === 'camera') {
+        const permission = await ImagePicker.requestCameraPermissionsAsync();
+        if (!permission.granted) {
+          Alert.alert('Camera permission required', 'Allow camera access to take a product photo.');
+          return;
+        }
+      } else {
+        const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!permission.granted) {
+          Alert.alert('Gallery permission required', 'Allow photo access to choose product images.');
+          return;
+        }
+      }
+
+      const pickerOptions = {
+        mediaTypes: ['images'],
+        quality: 0.8,
+        preferredAssetRepresentationMode:
+          ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+      };
+      const result =
+        source === 'camera'
+          ? await ImagePicker.launchCameraAsync(pickerOptions)
+          : await ImagePicker.launchImageLibraryAsync({
+              ...pickerOptions,
+              allowsMultipleSelection: true,
+              selectionLimit: remainingSlots,
+            });
+
+      if (result.canceled || !result.assets?.length) return;
+
+      setIsPhotoModalVisible(false);
+      for (const asset of result.assets.slice(0, remainingSlots)) {
+        const imageUrl = await marketplaceService.uploadProductImage(asset);
+        setPhotos((currentPhotos) => [...currentPhotos, imageUrl]);
+      }
+    } catch (error) {
+      console.error('Product photo upload failed:', error.message);
+      Alert.alert('Photo upload failed', error.message || 'Could not upload the selected photo.');
+    } finally {
+      setIsUploadingPhotos(false);
+    }
   };
 
   // --- SAVE DRAFT ---
-  const handleSaveDraft = () => {
-    setSavedDraftAlert(true);
-    Alert.alert(
-      'Draft Saved',
-      'Your product listing details have been saved as a draft. You can continue editing or publish later.',
-      [{ text: 'OK' }]
-    );
+  const handleSaveDraft = async () => {
+    if (isSavingDraft) return;
+    setIsSavingDraft(true);
+    try {
+      const savedDraft = await marketplaceDraftService.saveDraft(
+        {
+          suspendedId,
+          activeId,
+          photos,
+          title: title.trim(),
+          category,
+          description: description.trim(),
+          condition,
+          price,
+          location: location.trim(),
+          detailedAddress: detailedAddress.trim(),
+          providerType,
+          allowNegotiation,
+          details,
+        },
+        savedDraftId
+      );
+      setSavedDraftId(savedDraft.id);
+      setSavedDraftAlert(true);
+      Alert.alert('Draft Saved', 'Your listing draft is saved on this device.');
+    } catch (error) {
+      Alert.alert('Draft not saved', error.message || 'Could not save your listing draft.');
+    } finally {
+      setIsSavingDraft(false);
+    }
   };
 
   // --- VALIDATE AND PUBLISH ---
@@ -233,6 +413,10 @@ export default function PostProductScreen() {
       Alert.alert('Required Field', 'Please specify the item location.');
       return;
     }
+    if (photos.length === 0) {
+      Alert.alert('Required Field', 'Add at least one product photo from your camera or gallery.');
+      return;
+    }
 
     // Filter valid key-value details
     const validDetails = details.filter(
@@ -242,8 +426,7 @@ export default function PostProductScreen() {
     setIsSubmitting(true);
 
     try {
-      // 1. Call backend marketplace service to store in database
-      const created = await marketplaceService.createProduct({
+      const productData = {
         title: title.trim(),
         price: numPrice,
         condition,
@@ -255,68 +438,39 @@ export default function PostProductScreen() {
         details: validDetails,
         allowNegotiation,
         providerType,
-      });
+      };
+      const savedProduct = editId
+        ? await marketplaceService.updateProductDetails(editId, {
+            ...productData,
+            expectedStatus: activeId ? 'AVAILABLE' : 'DEACTIVATED',
+          })
+        : await marketplaceService.createProduct(productData);
 
-      if (created) {
-        products.unshift(created);
-        setPublishedProductId(created.id);
-      } else {
-        const newId = (Date.now()).toString();
-        setPublishedProductId(newId);
+      if (!savedProduct?.id) {
+        throw new Error('The server did not confirm that the product was saved.');
       }
+      if (savedDraftId) {
+        try {
+          await marketplaceDraftService.deleteDraft(savedDraftId);
+        } catch (draftError) {
+          console.warn('Published draft could not be removed from local storage:', draftError.message);
+        }
+      }
+      setPublishedProductId(savedProduct.id);
       setIsPublishSuccessVisible(true);
     } catch (apiError) {
-      console.warn('API publish encountered error, fallback to local save:', apiError.message);
-
-      // Local fallback in case user is offline or not logged in
-      const newId = (Date.now()).toString();
-      const newProduct = {
-        id: newId,
-        title: title.trim(),
-        price: `LKR ${numPrice.toLocaleString()}`,
-        numericPrice: numPrice,
-        condition: condition,
-        location: location.trim(),
-        providerType: providerType, // 'student' or 'external'
-        category: category,
-        rating: '5.0',
-        description: description.trim(),
-        images: photos.length > 0
-          ? photos
-          : ['https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=800&q=80'],
-        details: validDetails.length > 0 ? validDetails : [
-          { label: 'Category', value: category },
-          { label: 'Condition', value: condition },
-        ],
-        locationDetails: {
-          address: detailedAddress.trim()
-            ? `${detailedAddress.trim()}, ${location.trim()}`
-            : `${location.trim()}, Campus Area`,
-          mapImage: 'https://images.unsplash.com/photo-1524661135-423995f22d0b?w=800&q=80',
-        },
-        provider: {
-          name: providerType === 'student' ? 'Dilshan Silva (Student)' : 'Campus Mart Vendor',
-          type: providerType === 'student' ? 'Student Provider' : 'External Provider',
-          isVerified: true,
-          rating: '5.0',
-          reviewsCount: 1,
-          memberSince: 'Oct 2026',
-          avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400&q=80',
-        },
-        allowNegotiation: allowNegotiation,
-        createdAt: new Date().toISOString(),
-      };
-
-      products.unshift(newProduct);
-      setPublishedProductId(newId);
-      setIsPublishSuccessVisible(true);
+      console.error('Product publish failed:', apiError.message);
+      Alert.alert(
+        editId ? 'Update failed' : 'Publish failed',
+        apiError.message || 'Could not save your product listing.'
+      );
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
 
       {/* --- 1. HEADER --- */}
@@ -329,11 +483,23 @@ export default function PostProductScreen() {
           <Ionicons name="arrow-back" size={24} color="#0F172A" />
         </TouchableOpacity>
 
-        <Text style={styles.headerTitle}>Sell Item</Text>
+        <Text style={styles.headerTitle}>
+          {isEditingSuspendedProduct ? 'Edit Suspended Listing' : activeId ? 'Edit Product Details' : 'Sell Item'}
+        </Text>
 
-        <TouchableOpacity onPress={handleSaveDraft} style={styles.draftHeaderBtn} activeOpacity={0.7}>
+        <TouchableOpacity
+          onPress={handleSaveDraft}
+          style={styles.draftHeaderBtn}
+          activeOpacity={0.7}
+          disabled={
+            isSavingDraft ||
+            isSubmitting ||
+            isUploadingPhotos ||
+            isLoadingProductCopy
+          }
+        >
           <Text style={styles.draftHeaderText}>
-            {savedDraftAlert ? 'Draft ✓' : 'Draft'}
+            {isSavingDraft ? 'Saving...' : savedDraftAlert ? 'Draft ✓' : 'Draft'}
           </Text>
         </TouchableOpacity>
       </View>
@@ -367,6 +533,7 @@ export default function PostProductScreen() {
                 <TouchableOpacity
                   style={styles.removePhotoButton}
                   onPress={() => handleRemovePhoto(index)}
+                  disabled={isUploadingPhotos}
                   activeOpacity={0.8}
                 >
                   <Ionicons name="close" size={14} color="#FFFFFF" />
@@ -374,11 +541,19 @@ export default function PostProductScreen() {
               </View>
             ))}
 
+            {isUploadingPhotos && (
+              <View style={styles.photoUploadStatus}>
+                <ActivityIndicator size="small" color="#2563EB" />
+                <Text style={styles.photoUploadStatusText}>Uploading...</Text>
+              </View>
+            )}
+
             {/* "Add Photo" Card */}
             {photos.length < 5 && (
               <TouchableOpacity
                 style={styles.addPhotoCard}
                 onPress={() => setIsPhotoModalVisible(true)}
+                disabled={isUploadingPhotos}
                 activeOpacity={0.8}
               >
                 <View style={styles.addPhotoIconCircle}>
@@ -418,7 +593,11 @@ export default function PostProductScreen() {
             </Text>
             <TouchableOpacity
               style={styles.selectorContainer}
-              onPress={() => setIsCategoryModalVisible(true)}
+              onPress={() => {
+                setCategories(null);
+                setCategoryError('');
+                setIsCategoryModalVisible(true);
+              }}
               activeOpacity={0.7}
             >
               <Text
@@ -575,7 +754,7 @@ export default function PostProductScreen() {
             </View>
           </View>
 
-          {/* --- 9. DETAILS & SPECIFICATIONS (Missing section from mockData.js) --- */}
+          {/* --- 9. DETAILS & SPECIFICATIONS --- */}
           <View style={styles.fieldGroup}>
             <View style={styles.detailsHeaderRow}>
               <View>
@@ -735,7 +914,7 @@ export default function PostProductScreen() {
                 style={{ marginRight: 10 }}
               />
               <Text style={styles.infoBannerText}>
-                Your listing will be visible to all UniMart users after publishing.
+                {isEditingSuspendedProduct ? 'Your listing will stay suspended until an admin approves your changes.' : activeId ? 'Your changes will appear on the same active listing.' : 'Your listing will be visible to all UniMart users after publishing.'}
               </Text>
               <TouchableOpacity
                 onPress={() => setShowNotice(false)}
@@ -755,24 +934,35 @@ export default function PostProductScreen() {
         <TouchableOpacity
           style={styles.draftBtn}
           onPress={handleSaveDraft}
+          disabled={isSavingDraft || isSubmitting || isUploadingPhotos || isLoadingProductCopy}
           activeOpacity={0.8}
         >
-          <Text style={styles.draftBtnText}>Save as Draft</Text>
+          <Text style={styles.draftBtnText}>
+            {isSavingDraft ? 'Saving...' : 'Save as Draft'}
+          </Text>
         </TouchableOpacity>
 
         <TouchableOpacity
           style={[styles.publishBtn, isSubmitting && { opacity: 0.7 }]}
           onPress={handlePublish}
-          disabled={isSubmitting}
+          disabled={isSubmitting || isUploadingPhotos || isLoadingProductCopy}
           activeOpacity={0.85}
         >
-          {isSubmitting ? (
+          {isSubmitting || isLoadingProductCopy ? (
             <ActivityIndicator color="#FFFFFF" size="small" />
           ) : (
-            <Text style={styles.publishBtnText}>Publish Listing</Text>
+            <Text style={styles.publishBtnText}>
+              {activeId ? 'Save Changes' : isEditingSuspendedProduct
+                ? 'Submit for Review'
+                : routeCopyFromProductId
+                  ? 'Publish Again'
+                  : 'Publish Listing'}
+            </Text>
           )}
         </TouchableOpacity>
       </View>
+
+      <BottomNav activeTab="marketplace" />
 
       {/* --- MODAL 1: CATEGORY SELECTION --- */}
       <Modal
@@ -792,11 +982,15 @@ export default function PostProductScreen() {
                   </TouchableOpacity>
                 </View>
 
-                {CATEGORIES.map((cat) => {
+                {categoryError ? <Text>{categoryError}</Text> : !categories ? (
+                  <ActivityIndicator color="#2563EB" />
+                ) : !categories.length ? <Text>No active categories available.</Text> : null}
+                <ScrollView style={{ maxHeight: 360 }}>
+                {categories?.map((cat) => {
                   const isSelected = category === cat.name;
                   return (
                     <TouchableOpacity
-                      key={cat.name}
+                      key={cat.id}
                       style={[
                         styles.modalListItem,
                         isSelected && styles.modalListItemActive,
@@ -805,7 +999,7 @@ export default function PostProductScreen() {
                     >
                       <View style={styles.modalItemLeft}>
                         <MaterialCommunityIcons
-                          name={cat.icon}
+                          name={CATEGORY_ICONS.find(item => item.name === cat.name)?.icon || 'tag-outline'}
                           size={20}
                           color={isSelected ? '#2563EB' : '#64748B'}
                           style={{ marginRight: 12 }}
@@ -825,6 +1019,7 @@ export default function PostProductScreen() {
                     </TouchableOpacity>
                   );
                 })}
+                </ScrollView>
               </View>
             </TouchableWithoutFeedback>
           </View>
@@ -899,55 +1094,36 @@ export default function PostProductScreen() {
               <View style={[styles.modalSheet, { maxHeight: '80%' }]}>
                 <View style={styles.modalHeaderRow}>
                   <Text style={styles.modalSheetTitle}>Add Product Photo</Text>
-                  <TouchableOpacity onPress={() => setIsPhotoModalVisible(false)}>
+                  <TouchableOpacity
+                    onPress={() => setIsPhotoModalVisible(false)}
+                    disabled={isUploadingPhotos}
+                  >
                     <Ionicons name="close" size={22} color="#0F172A" />
                   </TouchableOpacity>
                 </View>
 
-                {/* Option A: Enter Custom Image URL */}
-                <Text style={styles.photoModalSubhead}>Add via Image Web URL</Text>
-                <View style={styles.inputContainer}>
-                  <Ionicons name="link-outline" size={18} color="#64748B" style={{ marginRight: 6 }} />
-                  <TextInput
-                    style={styles.textInput}
-                    placeholder="https://images.unsplash.com/..."
-                    placeholderTextColor="#94A3B8"
-                    value={customPhotoUrl}
-                    onChangeText={setCustomPhotoUrl}
-                    autoCapitalize="none"
-                  />
-                </View>
+                <Text style={styles.photoModalSubhead}>
+                  Photos upload to Supabase Storage. Choose up to {5 - photos.length} more.
+                </Text>
                 <TouchableOpacity
-                  style={[
-                    styles.primarySmallBtn,
-                    { marginTop: 8, opacity: customPhotoUrl ? 1 : 0.6 },
-                  ]}
-                  onPress={() => handleAddPhotoUri(customPhotoUrl.trim())}
-                  disabled={!customPhotoUrl.trim()}
+                  style={styles.photoSourceButton}
+                  onPress={() => handleChoosePhotos('camera')}
+                  disabled={isUploadingPhotos}
                 >
-                  <Text style={styles.primarySmallBtnText}>Add Image URL</Text>
+                  <Ionicons name="camera-outline" size={22} color="#2563EB" />
+                  <Text style={styles.photoSourceButtonText}>Take a photo</Text>
                 </TouchableOpacity>
-
-                <View style={styles.divider} />
-
-                {/* Option B: Choose from Campus Item Presets */}
-                <Text style={styles.photoModalSubhead}>Or Choose From Sample Photos</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8 }}>
-                  <View style={{ flexDirection: 'row', gap: 10 }}>
-                    {SAMPLE_PRESET_PHOTOS.map((preset, idx) => (
-                      <TouchableOpacity
-                        key={idx}
-                        style={styles.presetPhotoCard}
-                        onPress={() => handleAddPhotoUri(preset.uri)}
-                      >
-                        <Image source={{ uri: preset.uri }} style={styles.presetPhotoImage} />
-                        <Text style={styles.presetPhotoLabel} numberOfLines={1}>
-                          {preset.label}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                </ScrollView>
+                <TouchableOpacity
+                  style={styles.photoSourceButton}
+                  onPress={() => handleChoosePhotos('gallery')}
+                  disabled={isUploadingPhotos}
+                >
+                  <Ionicons name="images-outline" size={22} color="#2563EB" />
+                  <Text style={styles.photoSourceButtonText}>Choose from gallery</Text>
+                </TouchableOpacity>
+                {isUploadingPhotos && (
+                  <ActivityIndicator size="small" color="#2563EB" style={{ marginTop: 12 }} />
+                )}
               </View>
             </TouchableWithoutFeedback>
           </View>
@@ -966,9 +1142,14 @@ export default function PostProductScreen() {
               <Ionicons name="checkmark-circle" size={54} color="#10B981" />
             </View>
 
-            <Text style={styles.successTitle}>Listing Published!</Text>
+            <Text style={styles.successTitle}>
+              {isEditingSuspendedProduct ? 'Submitted for Review' : activeId ? 'Listing Updated!' : 'Listing Published!'}
+            </Text>
             <Text style={styles.successMessage}>
-              {`"${title}" has been successfully added to the UniMart Marketplace and is visible to buyers.`}
+              {isEditingSuspendedProduct
+                ? `"${title}" will remain under Suspended with a Pending label until an admin approves your changes.`
+                : activeId ? `"${title}" has been updated.`
+                : `"${title}" has been successfully added to the UniMart Marketplace and is visible to buyers.`}
             </Text>
 
             <View style={styles.successActions}>
@@ -976,11 +1157,14 @@ export default function PostProductScreen() {
                 style={styles.successPrimaryBtn}
                 onPress={() => {
                   setIsPublishSuccessVisible(false);
-                  router.replace('/marketplace');
+                  router.replace({
+                    pathname: isEditingSuspendedProduct ? '/myListings' : '/marketplace',
+                    params: isEditingSuspendedProduct ? { tab: 'suspended' } : { newProductId: String(publishedProductId) },
+                  });
                 }}
               >
                 <Ionicons name="grid-outline" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
-                <Text style={styles.successPrimaryBtnText}>Go to Marketplace</Text>
+                <Text style={styles.successPrimaryBtnText}>{isEditingSuspendedProduct ? 'View Suspended Listings' : 'Go to Marketplace'}</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -1080,6 +1264,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 12,
     alignItems: 'center',
+  },
+
+  photoUploadStatus: {
+    height: 86,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: '#EFF6FF',
+  },
+
+  photoUploadStatusText: {
+    color: '#2563EB',
+    fontSize: 12,
+    fontWeight: '600',
   },
 
   photoThumbnailContainer: {
@@ -1584,46 +1784,23 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
 
-  primarySmallBtn: {
-    backgroundColor: '#2563EB',
-    paddingVertical: 10,
-    borderRadius: 8,
+  photoSourceButton: {
+    minHeight: 52,
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  primarySmallBtnText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '600',
-  },
-
-  divider: {
-    height: 1,
-    backgroundColor: '#E2E8F0',
-    marginVertical: 14,
-  },
-
-  presetPhotoCard: {
-    width: 90,
-    borderRadius: 8,
+    gap: 12,
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    overflow: 'hidden',
-    backgroundColor: '#F8FAFC',
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    marginTop: 10,
   },
 
-  presetPhotoImage: {
-    width: '100%',
-    height: 70,
-  },
-
-  presetPhotoLabel: {
-    fontSize: 11,
+  photoSourceButtonText: {
     color: '#0F172A',
-    fontWeight: '500',
-    textAlign: 'center',
-    paddingVertical: 4,
+    fontSize: 14,
+    fontWeight: '600',
   },
 
   // Success Modal

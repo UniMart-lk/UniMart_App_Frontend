@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+import { File } from 'expo-file-system';
 import { apiRequest, getBaseUrl } from './api';
 import { getToken } from './storage';
 
@@ -8,7 +10,6 @@ const DEFAULT_SELLER_AVATAR =
 
 /**
  * Derive WebSocket URL from the active REST base URL.
- * Example: http://192.168.1.111:5000/api -> ws://192.168.1.111:5000/ws/chat
  */
 export function getChatWebSocketUrl(token) {
   const baseUrl = getBaseUrl().replace(/\/api\/?$/, '');
@@ -44,10 +45,22 @@ export function normalizeMessage(raw, currentUserId = null) {
     sender = 'admin';
   }
 
+  let text = String(raw.text ?? raw.messageContent ?? raw.content ?? raw.body ?? '');
+  let imageUrl = raw.imageUrl || null;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed?.type === 'unimart-chat-image' && /^https?:\/\//i.test(parsed.url || '')) {
+      text = '';
+      imageUrl = parsed.url;
+    }
+  } catch {
+    // Regular text messages are not JSON-encoded.
+  }
+
   const attachmentUrl =
-    raw.attachmentUrl || raw.attachment?.uri || raw.attachment?.url || raw.fileUrl || null;
+    imageUrl || raw.attachmentUrl || raw.attachment?.uri || raw.attachment?.url || raw.fileUrl || null;
   const attachmentType =
-    raw.attachmentType || raw.attachment?.type || raw.fileType || null;
+    imageUrl ? 'image' : raw.attachmentType || raw.attachment?.type || raw.fileType || null;
   const attachmentName =
     raw.attachmentName || raw.attachment?.name || raw.fileName || null;
 
@@ -56,7 +69,8 @@ export function normalizeMessage(raw, currentUserId = null) {
     clientMessageId: raw.clientMessageId ? String(raw.clientMessageId) : null,
     sender,
     senderId: senderId !== null && senderId !== undefined ? String(senderId) : null,
-    text: String(raw.text ?? raw.content ?? raw.body ?? ''),
+    text,
+    imageUrl: attachmentType === 'image' ? attachmentUrl : null,
     attachment: attachmentUrl
       ? {
           uri: attachmentUrl,
@@ -76,10 +90,18 @@ export function normalizeMessage(raw, currentUserId = null) {
 export function normalizeConversation(raw, currentUserId = null) {
   if (!raw || typeof raw !== 'object') return null;
 
+  const participantFromPair =
+    raw.participantOne && raw.participantTwo
+      ? Number(raw.participantOneId) === Number(currentUserId)
+        ? raw.participantTwo
+        : raw.participantOne
+      : null;
+
   const partner =
     raw.partner ||
     raw.recipient ||
     raw.otherUser ||
+    participantFromPair ||
     (Array.isArray(raw.participants)
       ? raw.participants.find(
           (p) =>
@@ -107,14 +129,15 @@ export function normalizeConversation(raw, currentUserId = null) {
     partner.displayName ||
     partner.fullName ||
     partner.name ||
-    (role === 'admin' ? 'UniMart Support Desk' : 'Campus Seller');
+    partner.email?.split('@')[0] ||
+    (role === 'admin' ? 'UniMart Support Desk' : 'UniMart Member');
 
   const rawItem = raw.item || raw.listing || raw.rentalListing || raw.product || null;
   const itemId =
     rawItem?.id ?? raw.rentalListingId ?? raw.productId ?? raw.listingId ?? null;
   const listingType =
     rawItem?.listingType ||
-    (raw.rentalListingId || raw.rentalListing || String(rawItem?.category || '').toLowerCase().includes('rental')
+    (raw.rentalListingId || raw.rentalListing || String(rawItem?.category?.name || rawItem?.category || '').toLowerCase().includes('rental')
       ? 'rental'
       : 'marketplace');
 
@@ -123,7 +146,9 @@ export function normalizeConversation(raw, currentUserId = null) {
         id: itemId !== null && itemId !== undefined ? String(itemId) : null,
         title: rawItem?.title || raw.itemTitle || 'Listing Inquiry',
         category:
-          rawItem?.category || (listingType === 'rental' ? 'Rental' : 'Marketplace'),
+          rawItem?.category?.name ||
+          rawItem?.category ||
+          (listingType === 'rental' ? 'Rental' : 'Marketplace'),
         listingType,
         price:
           rawItem?.price !== undefined && rawItem?.price !== null
@@ -136,6 +161,7 @@ export function normalizeConversation(raw, currentUserId = null) {
         image:
           rawItem?.image ||
           rawItem?.primaryImageUrl ||
+          rawItem?.images?.[0]?.imageUrl ||
           rawItem?.images?.[0] ||
           null,
         location:
@@ -149,9 +175,9 @@ export function normalizeConversation(raw, currentUserId = null) {
   const rawMessages = Array.isArray(raw.messages) ? raw.messages : [];
   const messages = rawMessages
     .map((m) => normalizeMessage(m, currentUserId))
-    .filter(Boolean);
+    .filter(Boolean)
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
-  // If backend only returns lastMessage in conversation list, seed messages array with it
   if (messages.length === 0 && raw.lastMessage) {
     const lastNormalized = normalizeMessage(raw.lastMessage, currentUserId);
     if (lastNormalized) {
@@ -164,13 +190,15 @@ export function normalizeConversation(raw, currentUserId = null) {
     partnerId: partnerId !== null && partnerId !== undefined ? String(partnerId) : null,
     name,
     role,
+    roleLabel: raw.roleLabel || (role === 'admin' ? 'UniMart Admin' : partner?.providerProfile ? 'Seller' : 'Buyer'),
     badge:
       raw.badge ||
+      rawItem?.category?.name ||
       (role === 'admin'
         ? 'Official Support'
         : partner.providerProfile
           ? 'Verified Provider'
-          : 'Student Seller'),
+          : 'Marketplace'),
     isVerified: Boolean(
       raw.isVerified ??
         (role === 'admin' || partner.providerProfile?.verificationStatus === 'VERIFIED')
@@ -186,7 +214,7 @@ export function normalizeConversation(raw, currentUserId = null) {
       partner.contactNumber ||
       partnerProfile.contactNumber ||
       '',
-    onlineStatus: raw.onlineStatus || (partner.isOnline ? 'Online' : 'Active recently'),
+    onlineStatus: raw.onlineStatus || (partner.isOnline ? 'Online' : 'Offline'),
     item,
     unreadCount: Number(raw.unreadCount ?? 0),
     updatedAt:
@@ -195,119 +223,155 @@ export function normalizeConversation(raw, currentUserId = null) {
       raw.createdAt ||
       new Date().toISOString(),
     messages,
+    isPersistent: true,
   };
 }
 
-class ChatService {
-  /**
-   * Fetch all conversations for the logged-in user.
-   */
+const chatService = {
   async getConversations(currentUserId = null) {
-    const response = await apiRequest('/chat/conversations', { method: 'GET' });
-    const rawList = Array.isArray(response?.data?.conversations)
-      ? response.data.conversations
-      : Array.isArray(response?.data)
-        ? response.data
-        : Array.isArray(response?.conversations)
-          ? response.conversations
-          : [];
-
+    const response = await apiRequest('/chat', { method: 'GET' });
+    const rawList = Array.isArray(response?.data)
+      ? response.data
+      : Array.isArray(response?.data?.conversations)
+        ? response.data.conversations
+        : [];
     return rawList
       .map((conv) => normalizeConversation(conv, currentUserId))
       .filter(Boolean);
-  }
+  },
 
-  /**
-   * Create or retrieve a conversation with a recipient (and optional listing context).
-   */
+  async createMarketplaceConversation(productId) {
+    const response = await apiRequest(`/chat/marketplace/${productId}`, {
+      method: 'POST',
+    });
+    if (!response?.data?.id) {
+      throw new Error('The server did not create a conversation.');
+    }
+    return response.data;
+  },
+
   async createOrGetConversation(payload = {}, currentUserId = null) {
+    const productId = payload.productId ?? (payload.listingType === 'marketplace' ? payload.listingId : null);
+    if (productId && /^\d+$/.test(String(productId))) {
+      try {
+        const conv = await this.createMarketplaceConversation(productId);
+        return normalizeConversation(conv, currentUserId);
+      } catch {
+        // Fall through to generic endpoint if marketplace-specific route fails
+      }
+    }
+
     const response = await apiRequest('/chat/conversations', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-
-    const rawConv =
-      response?.data?.conversation ?? response?.data ?? response?.conversation ?? null;
+    const rawConv = response?.data?.conversation ?? response?.data ?? null;
     return normalizeConversation(rawConv, currentUserId);
-  }
+  },
 
-  /**
-   * Load message history for a specific conversation.
-   */
+  async getConversation(conversationId) {
+    const response = await apiRequest(`/chat/${conversationId}`, { method: 'GET' });
+    if (!response?.data?.id) {
+      throw new Error('Invalid conversation response from server.');
+    }
+    return response.data;
+  },
+
   async getMessages(conversationId, { limit = 50, before, after } = {}, currentUserId = null) {
     const params = [`limit=${encodeURIComponent(String(limit))}`];
     if (before) params.push(`before=${encodeURIComponent(String(before))}`);
     if (after) params.push(`after=${encodeURIComponent(String(after))}`);
 
-    const response = await apiRequest(
-      `/chat/conversations/${encodeURIComponent(String(conversationId))}/messages?${params.join('&')}`,
-      { method: 'GET' }
-    );
-
-    const rawList = Array.isArray(response?.data?.messages)
-      ? response.data.messages
-      : Array.isArray(response?.data)
-        ? response.data
-        : Array.isArray(response?.messages)
-          ? response.messages
+    try {
+      const response = await apiRequest(
+        `/chat/${encodeURIComponent(String(conversationId))}/messages?${params.join('&')}`,
+        { method: 'GET' }
+      );
+      const rawList = Array.isArray(response?.data?.messages)
+        ? response.data.messages
+        : Array.isArray(response?.data)
+          ? response.data
           : [];
+      return rawList.map((m) => normalizeMessage(m, currentUserId)).filter(Boolean);
+    } catch {
+      const conv = await this.getConversation(conversationId);
+      const rawList = Array.isArray(conv?.messages) ? conv.messages : [];
+      return rawList.map((m) => normalizeMessage(m, currentUserId)).filter(Boolean);
+    }
+  },
 
-    return rawList
-      .map((msg) => normalizeMessage(msg, currentUserId))
-      .filter(Boolean);
-  }
+  async sendMessage(conversationId, textOrPayload, currentUserId = null) {
+    const isString = typeof textOrPayload === 'string';
+    const text = isString ? textOrPayload : (textOrPayload?.text || '').trim();
+    const attachment = isString ? null : textOrPayload?.attachment;
+    const clientMessageId = isString ? undefined : textOrPayload?.clientMessageId;
 
-  /**
-   * Send a text and/or attachment message to a conversation.
-   */
-  async sendMessage(conversationId, { text = '', attachment = null, clientMessageId } = {}, currentUserId = null) {
-    const body = {
-      text: text.trim(),
-      clientMessageId,
-    };
-
+    const body = { text };
+    if (clientMessageId) body.clientMessageId = clientMessageId;
     if (attachment?.uri) {
       body.attachmentUrl = attachment.uri;
       body.attachmentType = attachment.type || 'file';
       body.attachmentName = attachment.name || 'Attachment';
     }
 
-    const response = await apiRequest(
-      `/chat/conversations/${encodeURIComponent(String(conversationId))}/messages`,
-      {
-        method: 'POST',
-        body: JSON.stringify(body),
-      }
-    );
-
-    const rawMsg = response?.data?.message ?? response?.data ?? response?.message ?? null;
+    const response = await apiRequest(`/chat/${encodeURIComponent(String(conversationId))}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    const rawMsg = response?.data?.message ?? response?.data ?? null;
+    if (!rawMsg?.id) {
+      throw new Error('The server did not confirm that the message was sent.');
+    }
     return normalizeMessage(rawMsg, currentUserId);
-  }
+  },
 
-  /**
-   * Mark all messages in a conversation as read on the backend.
-   */
+  async uploadImage(conversationId, asset) {
+    const formData = new FormData();
+    const fileName = asset.fileName || `chat-image-${Date.now()}.jpg`;
+
+    if (Platform.OS === 'web') {
+      let file = asset.file;
+      if (!file) {
+        const imageResponse = await fetch(asset.uri);
+        if (!imageResponse.ok) {
+          throw new Error('Could not read the selected photo.');
+        }
+        file = await imageResponse.blob();
+      }
+      formData.append('image', file, fileName);
+    } else {
+      const imageFile = new File(asset.uri);
+      formData.append('image', {
+        name: fileName,
+        type: asset.mimeType || 'image/jpeg',
+        bytes: () => imageFile.bytes(),
+      });
+    }
+
+    const response = await apiRequest(`/chat/${conversationId}/images`, {
+      method: 'POST',
+      body: formData,
+      timeoutMs: 60000,
+    });
+    if (!response?.data?.imageUrl) {
+      throw new Error('Invalid image upload response from server.');
+    }
+    return response.data.imageUrl;
+  },
+
   async markAsRead(conversationId) {
-    return await apiRequest(
-      `/chat/conversations/${encodeURIComponent(String(conversationId))}/read`,
-      { method: 'PATCH' }
-    );
-  }
+    const response = await apiRequest(`/chat/${encodeURIComponent(String(conversationId))}/read`, {
+      method: 'PATCH',
+    });
+    return response?.data?.updatedCount ?? 0;
+  },
 
-  /**
-   * Delete a conversation on the backend.
-   */
   async deleteConversation(conversationId) {
-    return await apiRequest(
-      `/chat/conversations/${encodeURIComponent(String(conversationId))}`,
-      { method: 'DELETE' }
-    );
-  }
+    return await apiRequest(`/chat/${encodeURIComponent(String(conversationId))}`, {
+      method: 'DELETE',
+    });
+  },
 
-  /**
-   * Open a WebSocket connection for live chat events, with automatic reconnect.
-   * Returns a cleanup function.
-   */
   connectLiveSocket({ onEvent, onStatusChange } = {}) {
     let socket = null;
     let closedByCaller = false;
@@ -316,7 +380,6 @@ class ChatService {
 
     const connect = async () => {
       if (closedByCaller) return;
-
       const token = await getToken();
       if (!token || closedByCaller) return;
 
@@ -328,20 +391,14 @@ class ChatService {
           attempt = 0;
           onStatusChange?.('connected');
         };
-
         socket.onmessage = (event) => {
           try {
-            const parsed = JSON.parse(event.data);
-            onEvent?.(parsed);
+            onEvent?.(JSON.parse(event.data));
           } catch {
-            // Ignore non-JSON frames (e.g. heartbeat pong)
+            // Ignore non-JSON frames
           }
         };
-
-        socket.onerror = () => {
-          onStatusChange?.('disconnected');
-        };
-
+        socket.onerror = () => onStatusChange?.('disconnected');
         socket.onclose = () => {
           onStatusChange?.('disconnected');
           if (closedByCaller) return;
@@ -367,7 +424,7 @@ class ChatService {
         }
       }
     };
-  }
-}
+  },
+};
 
-export default new ChatService();
+export default chatService;

@@ -21,7 +21,10 @@ import { StatusBar } from 'expo-status-bar';
 import { router, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { File } from 'expo-file-system';
+import * as ImagePicker from 'expo-image-picker';
 import { useChat } from './ChatContext';
+import chatService from '../../services/chatService';
+import BottomNav from '../../components/BottomNav';
 
 const COLORS = {
   primary: '#2563EB',
@@ -74,7 +77,9 @@ export function ConversationList() {
 
   useFocusEffect(
     useCallback(() => {
-      refreshConversations({ silent: conversations.length > 0 });
+      refreshConversations({ silent: conversations.length > 0 }).catch((error) => {
+        console.warn('Could not load persisted conversations:', error.message);
+      });
     }, [refreshConversations, conversations.length])
   );
 
@@ -133,7 +138,7 @@ export function ConversationList() {
   }
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+    <View style={[styles.screen, { paddingTop: insets.top }]}>
       <StatusBar style="dark" backgroundColor="#FFFFFF" />
 
       {/* 1. Header */}
@@ -349,9 +354,9 @@ export function ConversationList() {
                   >
                     {lastMessage ? (
                       lastMessage.sender === 'user' ? (
-                        `You: ${lastMessage.text}`
+                        `You: ${lastMessage.imageUrl ? 'Photo' : lastMessage.text}`
                       ) : (
-                        lastMessage.text
+                        lastMessage.imageUrl ? 'Photo' : lastMessage.text
                       )
                     ) : (
                       'Tap to send a message'
@@ -448,6 +453,8 @@ export function ConversationList() {
           </View>
         </View>
       </Modal>
+
+      <BottomNav activeTab="messages" />
     </View>
   );
 }
@@ -463,6 +470,7 @@ export function ChatScreen() {
     sendMessage,
     markAsRead,
     loadMessages,
+    refreshConversation,
     setActiveConversationId,
   } = useChat();
   const insets = useSafeAreaInsets();
@@ -471,6 +479,7 @@ export function ChatScreen() {
   const [inputText, setInputText] = useState('');
   const [pendingAttachment, setPendingAttachment] = useState(null);
   const [sending, setSending] = useState(false);
+  const [isSendingImage, setIsSendingImage] = useState(false);
   const flatListRef = useRef(null);
 
   const isAdmin = conversation?.role === 'admin';
@@ -481,11 +490,18 @@ export function ChatScreen() {
       if (!convId) return undefined;
       const key = String(convId);
       setActiveConversationId(key);
+      if (/^\d+$/.test(key)) {
+        refreshConversation(key).catch((error) => {
+          if (error?.status !== 404) {
+            console.warn('Could not load persisted conversation:', error?.message);
+          }
+        });
+      }
       loadMessages(key);
       return () => {
         setActiveConversationId((prev) => (prev === key ? null : prev));
       };
-    }, [convId, setActiveConversationId, loadMessages])
+    }, [convId, setActiveConversationId, refreshConversation, loadMessages])
   );
 
   // Mark unread messages as read upon entering
@@ -504,14 +520,73 @@ export function ChatScreen() {
     setSending(true);
     try {
       await sendMessage(conversation.id, textToSend, attachmentToSend);
+    } catch (error) {
+      Alert.alert('Message not sent', error?.message || 'Please try again.');
     } finally {
       setSending(false);
     }
   }
 
-  function handleQuickPrompt(text) {
+  async function handleQuickPrompt(text) {
     if (!conversation) return;
-    sendMessage(conversation.id, text);
+    try {
+      await sendMessage(conversation.id, text);
+    } catch (error) {
+      Alert.alert('Message not sent', error.message || 'Please try again.');
+    }
+  }
+
+  async function handlePickImage(source) {
+    if (!conversation || isSendingImage) return;
+    setIsSendingImage(true);
+    try {
+      const permission =
+        source === 'camera'
+          ? await ImagePicker.requestCameraPermissionsAsync()
+          : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert(
+          source === 'camera' ? 'Camera permission required' : 'Gallery permission required',
+          source === 'camera'
+            ? 'Allow camera access to take a photo.'
+            : 'Allow photo access to choose an image.'
+        );
+        return;
+      }
+
+      const options = {
+        mediaTypes: ['images'],
+        quality: 0.8,
+        preferredAssetRepresentationMode:
+          ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+      };
+      const result =
+        source === 'camera'
+          ? await ImagePicker.launchCameraAsync(options)
+          : await ImagePicker.launchImageLibraryAsync(options);
+      const asset = result.canceled ? null : result.assets?.[0];
+      if (!asset) return;
+
+      const imageUrl = conversation.isPersistent
+        ? await chatService.uploadImage(conversation.id, asset)
+        : asset.uri;
+      await sendMessage(
+        conversation.id,
+        JSON.stringify({ type: 'unimart-chat-image', url: imageUrl })
+      );
+    } catch (error) {
+      Alert.alert('Image not sent', error.message || 'Could not send the selected image.');
+    } finally {
+      setIsSendingImage(false);
+    }
+  }
+
+  function showImageOptions() {
+    Alert.alert('Send an image', 'Choose how to add a photo.', [
+      { text: 'Choose from gallery', onPress: () => handlePickImage('gallery') },
+      { text: 'Take a photo', onPress: () => handlePickImage('camera') },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
   }
 
   async function handleCallPartner() {
@@ -673,7 +748,7 @@ export function ChatScreen() {
                   isAdmin ? styles.roleBadgeTextAdmin : styles.roleBadgeTextSeller,
                 ]}
               >
-                {isAdmin ? 'UniMart Admin' : 'Seller'}
+                {conversation.roleLabel || (isAdmin ? 'UniMart Admin' : 'Seller')}
               </Text>
             </View>
             <Text style={styles.chatHeaderStatus}>{conversation.onlineStatus || 'Online'}</Text>
@@ -783,7 +858,14 @@ export function ChatScreen() {
                 )}
 
                 {/* Attachment preview if present */}
-                {item.attachment?.uri && (
+                {item.imageUrl ? (
+                  <Image
+                    source={{ uri: item.imageUrl }}
+                    style={styles.messageAttachmentImage}
+                    resizeMode="cover"
+                    accessibilityLabel="Image attachment"
+                  />
+                ) : item.attachment?.uri ? (
                   item.attachment.type === 'image' ? (
                     <Image
                       source={{ uri: item.attachment.uri }}
@@ -808,7 +890,7 @@ export function ChatScreen() {
                       </Text>
                     </View>
                   )
-                )}
+                ) : null}
 
                 {item.text ? (
                   <Text
@@ -906,11 +988,16 @@ export function ChatScreen() {
       <View style={styles.composerContainer}>
         <TouchableOpacity
           style={styles.composerAttachBtn}
-          onPress={handlePickAttachment}
+          onPress={conversation?.isPersistent ? showImageOptions : handlePickAttachment}
+          disabled={isSendingImage}
           accessibilityRole="button"
-          accessibilityLabel="Attach photo or document"
+          accessibilityLabel={isSendingImage ? 'Sending image' : 'Attach photo or document'}
         >
-          <Ionicons name="camera-outline" size={22} color={COLORS.textSecondary} />
+          <Ionicons
+            name={isSendingImage ? 'time-outline' : 'image-outline'}
+            size={22}
+            color={COLORS.textSecondary}
+          />
         </TouchableOpacity>
 
         <TextInput style={styles.composerInput} placeholder={isAdmin ? 'Message UniMart Support...' : 'Message seller...'} placeholderTextColor={COLORS.textMuted} value={inputText} onChangeText={setInputText} multiline maxLength={1000}/>
@@ -1398,15 +1485,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: COLORS.textSecondary,
   },
-  headerActionBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: COLORS.primaryLight,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
   // Item Banner in Chat
   itemBanner: {
     flexDirection: 'row',
@@ -1524,6 +1602,12 @@ const styles = StyleSheet.create({
   messageText: {
     fontSize: 14,
     lineHeight: 20,
+  },
+  messageImage: {
+    width: 160,
+    height: 160,
+    borderRadius: 10,
+    backgroundColor: '#E2E8F0',
   },
   messageTextMe: {
     color: '#FFFFFF',

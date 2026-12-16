@@ -179,3 +179,49 @@ export function getTotalAssetCount(assets) {
 export function getAvailableAssetCount(assets) {
   return countAssetsByStatus(assets).AVAILABLE;
 }
+
+/**
+ * First problem with a list of assets being entered, numbered like the asset cards (e.g. "Asset 2: ...")
+ * Used before sending new assets to the backend (creating a listing, or adding assets to one).
+ * @param {{ key: string, assetIdentifier: string, notes: string }[]} assets - assets as typed
+ * @param {string[]} [reservedIdentifiers] - identifiers the listing already uses (for adding to an existing listing)
+ * @returns {string|null} null when there is at least one asset and every asset is valid
+ */
+export function findAssetListProblem(assets, reservedIdentifiers = []) {
+  if (!Array.isArray(assets) || assets.length === 0) {
+    return 'Please add at least one physical asset.';
+  }
+
+  for (let index = 0; index < assets.length; index++) {
+    const asset = assets[index];
+    const identifier = validateAssetIdentifier(asset.assetIdentifier);
+    if (!identifier.isValid) {
+      return `Asset ${index + 1}: ${identifier.error}`;
+    }
+    const otherIdentifiers = assets.filter((other) => other.key !== asset.key).map((other) => other.assetIdentifier);
+    if (isDuplicateAssetIdentifier(asset.assetIdentifier, otherIdentifiers)) {
+      return `Asset ${index + 1}: Another asset already uses this identifier.`;
+    }
+    if (isDuplicateAssetIdentifier(asset.assetIdentifier, reservedIdentifiers)) {
+      return `Asset ${index + 1}: This listing already has an asset called "${identifier.value}".`;
+    }
+    const notes = validateAssetNotes(asset.notes);
+    if (!notes.isValid) {
+      return `Asset ${index + 1}: ${notes.error}`;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Assets as the backend expects them: trimmed identifier and notes (blank notes as null), without temporary keys
+ * @param {{ assetIdentifier: string, notes: string }[]} assets - assets as typed (already checked with findAssetListProblem)
+ * @returns {{ assetIdentifier: string, notes: string|null }[]}
+ */
+export function toAssetRequestList(assets) {
+  return assets.map((asset) => ({
+    assetIdentifier: validateAssetIdentifier(asset.assetIdentifier).value,
+    notes: validateAssetNotes(asset.notes).value,
+  }));
+}
