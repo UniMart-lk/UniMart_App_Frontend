@@ -11,8 +11,9 @@ import { AppState } from 'react-native';
 import { io } from 'socket.io-client';
 import { getBaseUrl } from '@/services/api';
 import chatService, { normalizeConversation, normalizeMessage } from '@/services/chatService';
+import marketplaceService from '../../services/marketplaceService';
 import { homeService } from '@/services/homeService';
-import { getToken, getUser } from '@/services/storage';
+import { getToken, getUser, getChatCutoffs, saveChatCutoffs } from '@/services/storage';
 
 const ChatContext = createContext(null);
 
@@ -60,8 +61,23 @@ function mergeConversation(items, incoming) {
   ];
 }
 
+// Keep the conversation addressable from product links, even when its inbox card is hidden.
+function applyChatCutoffs(items, cutoffs) {
+  return items.map(chat => {
+    const cutoff = cutoffs[chat.id];
+    if (cutoff === undefined) return chat;
+    const messages = chat.messages.filter(message =>
+      Number(message.id) > cutoff || message.id.startsWith('client-')
+    );
+    return { ...chat, messages, hidden: messages.length === 0,
+      unreadCount: messages.length ? chat.unreadCount : 0 };
+  });
+}
+
 export function ChatProvider({ children }) {
-  const [conversations, setConversations] = useState([]);
+  const [allChats, setConversations] = useState([]);
+  const [cutoffs, setCutoffs] = useState({});
+  const conversations = useMemo(() => applyChatCutoffs(allChats, cutoffs), [allChats, cutoffs]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [socketStatus, setSocketStatus] = useState('disconnected');
@@ -81,7 +97,13 @@ export function ChatProvider({ children }) {
   const resolveCurrentUserId = useCallback(async () => {
     const user = await getUser();
     const id = user?.id ?? user?.userId ?? null;
-    currentUserIdRef.current = id !== null && id !== undefined ? String(id) : null;
+    const key = id == null ? null : String(id);
+    if (key !== currentUserIdRef.current) {
+      const saved = key ? await getChatCutoffs(key) : {};
+      currentUserIdRef.current = key;
+      setConversations([]);
+      setCutoffs(saved);
+    }
     return currentUserIdRef.current;
   }, []);
 
@@ -102,6 +124,21 @@ export function ChatProvider({ children }) {
     }
     return null;
   }, []);
+
+  const syncProductStatus = useCallback(({ id, status }) => {
+    setConversations(items => items.map(conversation => {
+      const item = conversation.item;
+      if (!item?.isOwner || item.id !== String(id)) return conversation;
+      return { ...conversation, item: { ...item, status: status === 'active' ? 'available' : status } };
+    }));
+  }, []);
+
+  const markProductSold = useCallback(async (id, buyerId) => {
+    const updated = await marketplaceService.updateProductStatus(id, 'sold', buyerId);
+    if (updated?.status !== 'sold') throw new Error('The product status was not updated.');
+    syncProductStatus(updated);
+    return updated;
+  }, [syncProductStatus]);
 
   const connectRealtime = useCallback((token, userId) => {
     if (!token) return;
@@ -150,14 +187,17 @@ export function ChatProvider({ children }) {
       }
     });
 
-    socket.on('notifications:changed', () => {
+    socket.on('marketplace:status', syncProductStatus);
+    const onNotification = () => {
       setNotificationRevision((value) => value + 1);
       refreshUnreadCount();
-    });
+    };
+    socket.on('notification:new', onNotification);
+    socket.on('notifications:changed', onNotification);
 
     socketRef.current = socket;
     socketTokenRef.current = token;
-  }, [refreshUnreadCount]);
+  }, [refreshUnreadCount, syncProductStatus]);
 
   useEffect(
     () => () => {
@@ -170,6 +210,7 @@ export function ChatProvider({ children }) {
     async ({ silent = false } = {}) => {
       const token = await getToken();
       if (!token) {
+        currentUserIdRef.current = null;
         setConversations([]);
         setBackendUnreadCount(0);
         return [];
@@ -232,11 +273,11 @@ export function ChatProvider({ children }) {
 
   const loadMessages = useCallback(
     async (conversationId, { silent = false } = {}) => {
-      if (!conversationId || String(conversationId).startsWith('local-')) return [];
+      if (!/^[1-9]\d*$/.test(String(conversationId))) return [];
 
       try {
         const userId = currentUserIdRef.current ?? (await resolveCurrentUserId());
-        const fetched = await chatService.getMessages(conversationId, { limit: 50 }, userId);
+        const fetched = await chatService.getMessages(conversationId, userId);
 
         setConversations((prev) =>
           prev.map((c) =>
@@ -339,11 +380,11 @@ export function ChatProvider({ children }) {
       const userId = currentUserIdRef.current ?? (await resolveCurrentUserId());
       const rawConv = await chatService.createMarketplaceConversation(productId);
       const formatted = normalizeConversation(rawConv, userId);
-      if (formatted) {
-        setConversations((items) => mergeConversation(items, formatted));
-        return formatted;
+      if (!formatted || !/^[1-9]\d*$/.test(formatted.id)) {
+        throw new Error('The server did not return a valid conversation ID.');
       }
-      return rawConv;
+      setConversations((items) => mergeConversation(items, formatted));
+      return formatted.id;
     },
     [resolveCurrentUserId]
   );
@@ -538,22 +579,27 @@ export function ChatProvider({ children }) {
     [resolveCurrentUserId]
   );
 
-  const deleteConversation = useCallback(async (conversationId) => {
-    const convKey = String(conversationId);
-    setConversations((items) => items.filter((c) => c.id !== convKey));
-    if (!convKey.startsWith('local-')) {
-      try {
-        await chatService.deleteConversation(convKey);
-      } catch {
-        // Already removed from UI
-      }
+  const clearConversations = useCallback(async (conversationId = null) => {
+    const userId = currentUserIdRef.current;
+    if (!userId) throw new Error('Please sign in again.');
+    const targets = conversations.filter(chat => !chat.hidden &&
+      (conversationId === null || chat.id === conversationId));
+    const next = { ...cutoffs };
+    for (const chat of targets) {
+      if (chat.id.startsWith('local-')) continue;
+      next[chat.id] = chat.messages.reduce((max, message) =>
+        Math.max(max, Number(message.id) || 0), next[chat.id] ?? 0);
     }
-  }, []);
-
-  const clearConversations = useCallback(() => {
-    setConversations([]);
-    setBackendUnreadCount(0);
-  }, []);
+    if (!await saveChatCutoffs(userId, next)) throw new Error('Could not save changes on this device.');
+    if (currentUserIdRef.current !== userId) return;
+    setCutoffs(next);
+    const removed = new Set(targets.map(chat => chat.id));
+    setConversations(items => items.filter(chat => !chat.id.startsWith('local-') || !removed.has(chat.id))
+      .map(chat => removed.has(chat.id)
+        ? { ...chat, messages: chat.messages.filter(message => !message.id.startsWith('client-')) }
+        : chat));
+    await Promise.all(targets.filter(chat => chat.unreadCount > 0).map(chat => markAsRead(chat.id)));
+  }, [conversations, cutoffs, markAsRead]);
 
   const value = useMemo(
     () => ({
@@ -566,13 +612,13 @@ export function ChatProvider({ children }) {
       setActiveConversationId,
       refreshConversations,
       refreshConversation,
+      markProductSold,
       refreshUnreadCount,
       loadMessages,
       createOrGetConversation,
       createMarketplaceConversation,
       sendMessage,
       markAsRead,
-      deleteConversation,
       clearConversations,
     }),
     [
@@ -584,13 +630,13 @@ export function ChatProvider({ children }) {
       notificationRevision,
       refreshConversations,
       refreshConversation,
+      markProductSold,
       refreshUnreadCount,
       loadMessages,
       createOrGetConversation,
       createMarketplaceConversation,
       sendMessage,
       markAsRead,
-      deleteConversation,
       clearConversations,
     ]
   );

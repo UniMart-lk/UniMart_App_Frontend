@@ -1,3 +1,6 @@
+import { getCachedUser } from '../../../../services/storage';
+import VerificationDocument, { verificationReference } from '../../../../components/VerificationDocument';
+import { avatarUri } from '../../../../services/photoCache';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
@@ -276,7 +279,8 @@ export default function StudentDetailsScreen() {
   const [email, setEmail] = useState('amaya@student.demo.example');
   const [contactNumber, setContactNumber] = useState('+94 77 234 5678');
   const [profileType, setProfileType] = useState('Student provider');
-  const [profilePhotoUrl, setProfilePhotoUrl] = useState(null);
+  const [profilePhotoUrl, setProfilePhotoUrl] = useState(() => avatarUri(getCachedUser()));
+  const [savedDocument, setSavedDocument] = useState(() => verificationReference(getCachedUser()));
 
   // Student Buyer / Student Provider university fields
   const [selectedUniversity, setSelectedUniversity] = useState('');
@@ -408,6 +412,7 @@ export default function StudentDetailsScreen() {
         setFullName(isExt || isProv || !parsed.isMatched ? (rawName || '') : regNumber);
       }
 
+      setSavedDocument(verificationReference(stored));
       const existingId = stored?.providerProfile?.verificationDocUrl || stored?.userProfile?.studentEvidenceUrl;
       // Earlier versions saved a generated filename without uploading a document.
       setStudentEvidenceFile(existingId?.startsWith('user-verification-documents/') || /^https?:\/\//i.test(existingId)
@@ -760,6 +765,7 @@ export default function StudentDetailsScreen() {
         setStudentEvidenceFile('Verification document');
       }
       const savedUser = result?.user || result;
+      setSavedDocument(verificationReference(savedUser));
       if (savedUser?.providerProfile?.verificationStatus) {
         setProviderVerificationStatus(savedUser.providerProfile.verificationStatus);
       }
@@ -1214,6 +1220,7 @@ export default function StudentDetailsScreen() {
                     )}
                   </View>
                 </TouchableOpacity>
+                {!selectedEvidence && <VerificationDocument reference={savedDocument} color="#2563EB" />}
               </View>
             )}
 

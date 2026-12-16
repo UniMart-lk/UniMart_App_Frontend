@@ -150,6 +150,8 @@ export function normalizeConversation(raw, currentUserId = null) {
           rawItem?.category ||
           (listingType === 'rental' ? 'Rental' : 'Marketplace'),
         listingType,
+        isOwner: raw.itemType === 'MARKETPLACE' && rawItem?.isOwner === true,
+        status: rawItem?.status?.toLowerCase(),
         price:
           rawItem?.price !== undefined && rawItem?.price !== null
             ? typeof rawItem.price === 'number'
@@ -277,27 +279,10 @@ const chatService = {
     return response.data;
   },
 
-  async getMessages(conversationId, { limit = 50, before, after } = {}, currentUserId = null) {
-    const params = [`limit=${encodeURIComponent(String(limit))}`];
-    if (before) params.push(`before=${encodeURIComponent(String(before))}`);
-    if (after) params.push(`after=${encodeURIComponent(String(after))}`);
-
-    try {
-      const response = await apiRequest(
-        `/chat/${encodeURIComponent(String(conversationId))}/messages?${params.join('&')}`,
-        { method: 'GET' }
-      );
-      const rawList = Array.isArray(response?.data?.messages)
-        ? response.data.messages
-        : Array.isArray(response?.data)
-          ? response.data
-          : [];
-      return rawList.map((m) => normalizeMessage(m, currentUserId)).filter(Boolean);
-    } catch {
-      const conv = await this.getConversation(conversationId);
-      const rawList = Array.isArray(conv?.messages) ? conv.messages : [];
-      return rawList.map((m) => normalizeMessage(m, currentUserId)).filter(Boolean);
-    }
+  async getMessages(conversationId, currentUserId = null) {
+    const conversation = await this.getConversation(conversationId);
+    const messages = Array.isArray(conversation.messages) ? conversation.messages : [];
+    return messages.map(message => normalizeMessage(message, currentUserId)).filter(Boolean);
   },
 
   async sendMessage(conversationId, textOrPayload, currentUserId = null) {
@@ -364,12 +349,6 @@ const chatService = {
       method: 'PATCH',
     });
     return response?.data?.updatedCount ?? 0;
-  },
-
-  async deleteConversation(conversationId) {
-    return await apiRequest(`/chat/${encodeURIComponent(String(conversationId))}`, {
-      method: 'DELETE',
-    });
   },
 
   connectLiveSocket({ onEvent, onStatusChange } = {}) {

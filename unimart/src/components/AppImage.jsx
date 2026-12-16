@@ -18,9 +18,8 @@ export default function AppImage({
   const original = uriOf(source?.uri ?? source);
   const preview = uriOf(thumbnail) || photoPreview(original, rental);
   const urls = [...new Set([
-    original,
+    ...(fullSize ? [original, preview] : [preview, original]),
     ...alternatives.map(uriOf),
-    preview,
   ].filter(Boolean))];
   const key = urls.join('|');
   const [failure, setFailure] = useState(null);
@@ -41,10 +40,10 @@ export default function AppImage({
       source={{ uri }}
       style={style}
       contentFit={contentFit}
-      placeholder={preview && preview !== uri ? { uri: preview } : undefined}
+      placeholder={fullSize && preview && preview !== uri ? { uri: preview } : undefined}
       placeholderContentFit={contentFit}
       priority={props.priority ?? (fullSize ? 'high' : 'normal')}
-      transition={props.transition ?? 150}
+      transition={props.transition ?? 0}
       recyclingKey={uri}
       onError={event => {
         setFailure({ key, index: index + 1 });

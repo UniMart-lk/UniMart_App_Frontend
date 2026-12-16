@@ -1,3 +1,4 @@
+import { useChat } from '../../chat/ChatContext';
 import Image from '../../../components/AppImage';
 import React, { useState, useCallback } from 'react';
 import {
@@ -34,6 +35,7 @@ function formatListingDate(value) {
 }
 
 export default function MyListingsScreen() {
+  const { markProductSold } = useChat();
   const router = useRouter();
 
   const { tab } = useLocalSearchParams();
@@ -151,7 +153,7 @@ export default function MyListingsScreen() {
 
     setMarkingSold(true);
     try {
-      await marketplaceService.updateProductStatus(id, 'sold', buyerId);
+      await markProductSold(id, buyerId);
       await loadListings();
     } catch (err) {
       console.error('Backend mark as sold update failed:', err.message);

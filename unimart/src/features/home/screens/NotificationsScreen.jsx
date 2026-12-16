@@ -11,7 +11,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import notificationService from '../../../services/notificationService';
+import notificationService, { notificationRoute } from '../../../services/notificationService';
 import { useChat } from '../../chat/ChatContext';
 
 function formatCreatedAt(value) {
@@ -57,30 +57,17 @@ export default function NotificationsScreen() {
     }, [loadNotifications, notificationRevision])
   );
 
-  const openNotification = async (notification) => {
-    try {
-      if (!notification.isRead) {
-        await notificationService.markAsRead(notification.id);
-        setNotifications((items) =>
-          items.map((item) =>
-            item.id === notification.id ? { ...item, isRead: true } : item
-          )
-        );
-      }
+  const openNotification = (notification) => {
+    const route = notificationRoute(notification);
+    if (route) router.push(route);
+    else Alert.alert(notification.title, notification.content);
 
-      if (notification.referenceType === 'CHAT' && notification.referenceId) {
-        router.push({
-          pathname: '/chat/[id]',
-          params: { id: String(notification.referenceId) },
-        });
-      } else if (notification.referenceType === 'MARKETPLACE' && notification.referenceId) {
-        router.push({
-          pathname: '/productDetails',
-          params: { id: String(notification.referenceId) },
-        });
-      }
-    } catch (openError) {
-      Alert.alert('Could not open notification', openError.message);
+    if (!notification.isRead) {
+      notificationService.markAsRead(notification.id).then(() => {
+        setNotifications(items => items.map(item =>
+          item.id === notification.id ? { ...item, isRead: true } : item
+        ));
+      }).catch(error => console.warn('Could not update notification read status:', error.message));
     }
   };
 

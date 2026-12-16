@@ -67,7 +67,34 @@ function formatTime(isoString) {
 // -------------------------------------------------------------
 export function ConversationList() {
   const insets = useSafeAreaInsets();
-  const { conversations, loading, refreshConversations, createOrGetConversation } = useChat();
+  const { conversations: chats, loading, refreshConversations, createOrGetConversation, clearConversations } = useChat();
+  const conversations = useMemo(() => chats.filter(chat => !chat.hidden), [chats]);
+  const [clearing, setClearing] = useState(false);
+
+  function confirmClear(chat) {
+    const title = chat ? 'Delete chat?' : 'Clear all chats?';
+    const description = chat
+      ? `Remove your chat with ${chat.name} from this device? The other person keeps their messages.`
+      : 'Remove all chats from this device, including chats outside the current filter? Other people keep their messages.';
+    const clear = async () => {
+      setClearing(true);
+      try {
+        await clearConversations(chat?.id ?? null);
+      } catch (error) {
+        Alert.alert('Could not clear messages', error.message);
+      } finally {
+        setClearing(false);
+      }
+    };
+    if (Platform.OS === 'web') {
+      if (window.confirm(description)) clear();
+      return;
+    }
+    Alert.alert(title, description, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: chat ? 'Delete' : 'Clear All', style: 'destructive', onPress: clear },
+    ]);
+  }
 
   const [activeTab, setActiveTab] = useState('All'); // 'All' | 'Sellers' | 'Admins'
   const [searchQuery, setSearchQuery] = useState('');
@@ -160,18 +187,16 @@ export function ConversationList() {
 
         <View style={styles.flex}>
           <Text style={styles.title}>Messages</Text>
-          <Text style={styles.subtitle}>
-            Chat with Campus Sellers & UniMart Admins
-          </Text>
         </View>
 
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel="Start new conversation"
-          style={styles.newChatIconButton}
-          onPress={() => setIsNewChatModalOpen(true)}
+          accessibilityLabel="Clear all chats"
+          style={[styles.clearAllButton, (!conversations.length || clearing) && { opacity: 0.45 }]}
+          disabled={!conversations.length || clearing}
+          onPress={() => confirmClear()}
         >
-          <Ionicons name="create-outline" size={22} color={COLORS.primary} />
+          <Text style={styles.clearAllText}>Clear All</Text>
         </TouchableOpacity>
       </View>
 
@@ -368,6 +393,19 @@ export function ConversationList() {
                       <Text style={styles.unreadBadgeText}>{item.unreadCount}</Text>
                     </View>
                   )}
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete chat with ${item.name}`}
+                    disabled={clearing}
+                    style={styles.deleteChatButton}
+                    hitSlop={6}
+                    onPress={event => {
+                      event.stopPropagation();
+                      confirmClear(item);
+                    }}
+                  >
+                    <Ionicons name="trash-outline" size={18} color="#DC2626" />
+                  </TouchableOpacity>
                 </View>
               </View>
             </TouchableOpacity>
@@ -469,8 +507,8 @@ export function ChatScreen() {
     conversations,
     sendMessage,
     markAsRead,
-    loadMessages,
     refreshConversation,
+    markProductSold,
     setActiveConversationId,
   } = useChat();
   const insets = useSafeAreaInsets();
@@ -482,6 +520,28 @@ export function ChatScreen() {
   const [isSendingImage, setIsSendingImage] = useState(false);
   const flatListRef = useRef(null);
 
+  const [markingSold, setMarkingSold] = useState(false);
+  const salePending = useRef(false);
+  const product = conversation?.item;
+  const isSold = product?.status === 'sold';
+  const showSaleAction = product?.isOwner && product.listingType === 'marketplace' &&
+    (isSold || product.status === 'available') && /^[1-9]\d*$/.test(conversation?.partnerId);
+
+  async function handleMarkSold() {
+    if (!showSaleAction || isSold || salePending.current) return;
+    salePending.current = true;
+    setMarkingSold(true);
+    try {
+      await markProductSold(product.id, Number(conversation.partnerId));
+    } catch (error) {
+      Alert.alert('Update failed', error.message || 'Could not mark this product as sold.');
+      await refreshConversation(convId).catch(() => {});
+    } finally {
+      salePending.current = false;
+      setMarkingSold(false);
+    }
+  }
+
   const isAdmin = conversation?.role === 'admin';
 
   // Track active conversation for real-time updates & load message history
@@ -489,7 +549,9 @@ export function ChatScreen() {
     useCallback(() => {
       if (!convId) return undefined;
       const key = String(convId);
+      if (!/^[1-9]\d*$/.test(key) && !key.startsWith('local-')) return undefined;
       setActiveConversationId(key);
+      // The conversation response includes its message history.
       if (/^\d+$/.test(key)) {
         refreshConversation(key).catch((error) => {
           if (error?.status !== 404) {
@@ -497,11 +559,10 @@ export function ChatScreen() {
           }
         });
       }
-      loadMessages(key);
       return () => {
         setActiveConversationId((prev) => (prev === key ? null : prev));
       };
-    }, [convId, setActiveConversationId, refreshConversation, loadMessages])
+    }, [convId, setActiveConversationId, refreshConversation])
   );
 
   // Mark unread messages as read upon entering
@@ -781,9 +842,9 @@ export function ChatScreen() {
             </View>
           )}
           <View style={styles.flex}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
               <View style={styles.categoryMiniPill}>
-                <Text style={styles.categoryMiniPillText}>{conversation.item.category}</Text>
+                <Text numberOfLines={1} style={styles.categoryMiniPillText}>{conversation.item.category}</Text>
               </View>
               {conversation.item.price ? (
                 <Text style={styles.itemBannerPrice}>{conversation.item.price}</Text>
@@ -802,14 +863,33 @@ export function ChatScreen() {
             )}
           </View>
 
-          <TouchableOpacity
-            style={styles.itemBannerAction}
-            onPress={handleViewItem}
-            accessibilityRole="button"
-            accessibilityLabel={`View ${conversation.item.title}`}
-          >
-            <Text style={styles.itemBannerActionText}>View</Text>
-          </TouchableOpacity>
+          <View style={styles.itemActions}>
+            <TouchableOpacity
+              style={styles.itemBannerAction}
+              onPress={handleViewItem}
+              accessibilityRole="button"
+              accessibilityLabel={`View ${conversation.item.title}`}
+            >
+              <Text style={styles.itemBannerActionText}>View</Text>
+            </TouchableOpacity>
+            {showSaleAction && (
+              <TouchableOpacity
+                style={[styles.saleAction, isSold && styles.saleDisabled]}
+                accessibilityRole="button"
+                disabled={isSold || markingSold}
+                accessibilityState={{ disabled: isSold || markingSold, busy: markingSold }}
+                onPress={handleMarkSold}
+                activeOpacity={0.7}
+              >
+                {markingSold && !isSold ? (
+                  <ActivityIndicator size="small" color="#059669" />
+                ) : (
+                  <Ionicons name="checkmark-done" size={14} color={isSold ? styles.soldText.color : styles.saleText.color} />
+                )}
+                <Text style={[styles.saleText, isSold && styles.soldText]}>{isSold ? 'Sold' : 'Mark as Sold'}</Text>
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
       )}
 
@@ -1057,21 +1137,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.text,
   },
-  subtitle: {
-    fontSize: 12,
-    color: COLORS.textSecondary,
-    marginTop: 1,
-  },
-  newChatIconButton: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: COLORS.primaryLight,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.primaryBorder,
-  },
+  clearAllButton: { paddingHorizontal: 10, paddingVertical: 8 },
+  clearAllText: { color: COLORS.primary, fontSize: 13, fontWeight: '600' },
+  deleteChatButton: { padding: 5, marginLeft: 6 },
 
   // Search Bar
   searchBarContainer: {
@@ -1529,7 +1597,24 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: COLORS.textSecondary,
   },
+  itemActions: { flexDirection: 'row', gap: 5, alignItems: 'center' },
+  saleAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 5,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  saleText: { fontSize: 11, fontWeight: '600', color: '#059669' },
+  saleDisabled: { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1' },
+  soldText: { color: '#94A3B8' },
   itemBannerAction: {
+    alignItems: 'center',
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 6,

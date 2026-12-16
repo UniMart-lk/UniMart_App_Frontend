@@ -34,7 +34,7 @@ const { width } = Dimensions.get('window');
 export default function ProductDetailsScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams();
-  const { createMarketplaceConversation } = useChat();
+  const { createMarketplaceConversation, markProductSold } = useChat();
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [isExpanded, setIsExpanded] = useState(false);
   const [isFavorite, setIsFavorite] = useState(false);
@@ -65,6 +65,9 @@ export default function ProductDetailsScreen() {
   const isOwner =
     Number(currentUser?.providerProfile?.id) > 0 &&
     Number(currentUser.providerProfile.id) === Number(product?.provider?.id);
+  const canReport = product?.status === 'active' ||
+    (product?.status === 'sold' && Number(product.buyerId) > 0 &&
+      Number(product.buyerId) === Number(currentUser?.id));
   const normalizedBuyerSearch = buyerSearchQuery.trim().toLocaleLowerCase();
   const filteredBuyerCandidates = buyerCandidates.filter((candidate) =>
     [candidate.name, candidate.email].some((value) =>
@@ -113,12 +116,7 @@ export default function ProductDetailsScreen() {
     if (isMarkingSold) return;
     setIsMarkingSold(true);
     try {
-      const updatedProduct = await marketplaceService.updateProductStatus(
-        product.numericId || product.id,
-        'sold',
-        buyerId
-      );
-      if (!updatedProduct) throw new Error('The product status was not updated.');
+      const updatedProduct = await markProductSold(product.numericId || product.id, buyerId);
       setProduct((currentProduct) => ({ ...currentProduct, ...updatedProduct }));
       setIsBuyerPickerVisible(false);
       Alert.alert('Product marked as sold', 'The listing has been updated.');
@@ -893,7 +891,7 @@ export default function ProductDetailsScreen() {
                   {isStartingChat ? 'Opening chat...' : 'Chat with Seller'}
                 </Text>
               </TouchableOpacity>
-              {product.status === 'active' && <TouchableOpacity
+              {canReport && <TouchableOpacity
                 accessibilityLabel="Report product"
                 style={styles.reportBtn}
                 onPress={() => setReportVisible(true)}
