@@ -30,12 +30,28 @@ function toNextCursor(value) {
 // Keyed by String(id), like the feed's list keys, so 5 and '5' are the same rental.
 // Capped so a long scrolling session does not keep every rental in memory; the oldest are dropped first.
 const loadedRentals = new Map();
+let listingRevision = 0;
+export const getListingRevision = () => listingRevision;
+
+export async function setListingAvailability(id, available) {
+  const response = await apiRequest(`${rentalPath(id)}/availability`, {
+    method: 'PATCH',
+    body: JSON.stringify({ available }),
+  });
+  const status = response?.data?.status;
+  if (status !== (available ? 'ACTIVE' : 'BOOKED')) throw new Error('Unexpected listing status.');
+  loadedRentals.delete(String(id));
+  listingRevision++;
+  return status;
+}
 const LOADED_RENTALS_LIMIT = 500;
 
 function rememberRental(rental) {
   const key = String(rental.id).trim();
   // Re-inserting moves a refreshed rental to the newest end, so it is dropped last
   loadedRentals.delete(key);
+  // The shared preview cache must never expose an owner's paused listing to another account.
+  if (rental.status === 'INACTIVE') return;
   loadedRentals.set(key, rental);
 
   if (loadedRentals.size > LOADED_RENTALS_LIMIT) {
@@ -301,6 +317,7 @@ export async function uploadRentalPhoto(asset) {
  */
 export async function updateRental(rentalId, changes) {
   const response = await apiRequest(rentalPath(rentalId), { method: 'PATCH', body: JSON.stringify(changes) });
+  listingRevision++;
   return toLoadedRental(response?.data, 'update rental');
 }
 
@@ -421,7 +438,8 @@ export function buildRentalSearchQuery(filters = {}, { sortBy, order, page = 1, 
  *   dateRange: { startDate, endDate, startClampedToNow }|null, q: string|null, sortBy: string, order?: string }>}
  */
 export async function searchRentals(filters, options) {
-  const response = await apiRequest(`/rentals/search?${buildRentalSearchQuery(filters, options)}`, { method: 'GET' });
+  const path = filters.favoritesOnly ? '/rentals/favorites/search' : '/rentals/search';
+  const response = await apiRequest(`${path}?${buildRentalSearchQuery(filters, options)}`, { method: 'GET' });
   const data = response?.data;
   if (!data || !Array.isArray(data.rentals) || !data.pagination || typeof data.pagination !== 'object') {
     throw new Error('Invalid rental search response from server.');
@@ -756,4 +774,21 @@ export async function setRentalChatMuted(conversationId, muted) {
     body: JSON.stringify({ muted: Boolean(muted) }),
   });
   return response?.data?.safety ?? null;
+}
+
+export async function reportRentalListing(id, reason, note) {
+  return apiRequest(`/rentals/${encodeURIComponent(id)}/report`, {
+    method: 'POST',
+    body: JSON.stringify({ reason, note }),
+  });
+}
+
+export async function getRentalFavoriteIds() {
+  const response = await apiRequest('/rentals/favorites', { method: 'GET' });
+  return response.data.ids;
+}
+
+export async function setRentalFavorite(id, saved) {
+  const response = await apiRequest(`/rentals/favorites/${id}`, { method: saved ? 'POST' : 'DELETE' });
+  return response.data.isFavorite;
 }

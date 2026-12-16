@@ -1,5 +1,6 @@
+import Image from '../../../components/AppImage';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, Image, StyleSheet, Platform } from 'react-native';
+import { View, Text, StyleSheet, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 import Supercluster from 'supercluster';
@@ -447,7 +448,7 @@ const RentalMarker = React.memo(function RentalMarker({ location, coordinate, se
       <View style={styles.pin}>
         <View style={[styles.pinCircle, selected && styles.pinCircleSelected]}>
           {showPhoto ? (
-            <Image
+            <Image rental
               source={{ uri: location.imageUrl }}
               style={styles.pinPhoto}
               onLoad={() => setImageSettled(true)}

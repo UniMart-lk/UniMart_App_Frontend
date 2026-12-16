@@ -1,8 +1,8 @@
+import Image from '../../../components/AppImage';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { Image } from 'expo-image';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import BottomNav from '@/components/BottomNav';
@@ -35,12 +35,12 @@ const RequestCard = React.memo(function RequestCard({ request, onPress }) {
       </View>
       <View style={styles.cardBody}>
         {showImage ? (
-          <Image
+          <Image rental
             source={{ uri: imageUrl }}
             style={styles.thumb}
             contentFit="cover"
             cachePolicy="memory-disk"
-            transition={150}
+
             onError={() => setFailedUrl(imageUrl)}
           />
         ) : (

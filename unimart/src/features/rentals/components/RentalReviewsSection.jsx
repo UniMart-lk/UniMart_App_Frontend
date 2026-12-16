@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { getRentalErrorMessage, getRentalReviews } from '../services/rentalService';
+import ReviewActions, { useEditableReviews } from '../../marketplace/components/ReviewActions';
 import { getStarIcons } from './RentalCard';
 import { formatRelativeTime, getInitials } from '../utils/rentalDetails';
 
@@ -42,6 +43,7 @@ export default function RentalReviewsSection({ rentalId }) {
   const current = result && result.rentalId === rentalId && result.attempt === attempt ? result : null;
   const total = current?.status === 'ready' ? current.total : null;
   const reviews = current?.status === 'ready' ? current.reviews : [];
+  const editable = useEditableReviews(current?.reviews);
   const shown = expanded ? reviews : reviews.slice(0, PREVIEW_COUNT);
 
   return (
@@ -82,7 +84,7 @@ export default function RentalReviewsSection({ rentalId }) {
       ) : null}
 
       {shown.map((review) => (
-        <ReviewCard key={review.id} review={review} />
+        <ReviewCard key={review.id} review={review} onChanged={editable[review.id] ? retry : null} />
       ))}
 
       {expanded && total !== null && total > reviews.length ? (
@@ -92,7 +94,7 @@ export default function RentalReviewsSection({ rentalId }) {
   );
 }
 
-function ReviewCard({ review }) {
+function ReviewCard({ review, onChanged }) {
   const name = review?.reviewer?.name || 'UniMart user';
   const isStudent = review?.reviewer?.userType === 'STUDENT';
   const rating = Number(review?.rating);
@@ -129,6 +131,7 @@ function ReviewCard({ review }) {
         ))}
       </View>
       {comment ? <Text style={styles.comment}>{comment}</Text> : null}
+      {onChanged && <ReviewActions review={review} onChanged={onChanged} />}
     </View>
   );
 }

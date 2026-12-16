@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import { getToken } from './storage';
+import { warmResponseImages } from './photoCache';
 
 /**
  * Backend Port
@@ -145,6 +146,7 @@ export async function apiRequest(endpoint, options = {}) {
       throw error;
     }
 
+    warmResponseImages(data);
     return data;
   } catch (error) {
     if (

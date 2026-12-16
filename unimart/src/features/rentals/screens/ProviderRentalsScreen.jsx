@@ -1,3 +1,4 @@
+import Image from '../../../components/AppImage';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -11,7 +12,6 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import BottomNav from '../../../components/BottomNav';
@@ -39,7 +39,7 @@ const ListingThumb = React.memo(function ListingThumb({ url, itemType }) {
       </View>
     );
   }
-  return <Image source={{ uri: imageUrl }} style={styles.thumb} contentFit="cover" onError={() => setFailed(true)} />;
+  return <Image rental source={{ uri: imageUrl }} style={styles.thumb} contentFit="cover" onError={() => setFailed(true)} />;
 });
 
 /**

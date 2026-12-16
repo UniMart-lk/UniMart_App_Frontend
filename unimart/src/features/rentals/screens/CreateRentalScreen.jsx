@@ -206,7 +206,6 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
       active = false;
     };
   }, [isEdit]);
-
   // Seed default form values on fresh Add Rental (one default asset so 1-tap publish works cleanly)
   useEffect(() => {
     if (isEdit) return;

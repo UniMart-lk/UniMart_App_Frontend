@@ -1,6 +1,7 @@
 import React from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import ReviewAvatar from './ReviewAvatar';
 
 function formatReviewDate(value) {
   if (!value) return 'Recently';
@@ -25,13 +26,11 @@ export default function ProviderReviewCard({ review }) {
   return (
     <View style={styles.card}>
       <View style={styles.reviewerRow}>
-        {review.avatar ? (
-          <Image source={{ uri: review.avatar }} style={styles.avatar} />
-        ) : (
-          <View style={styles.avatarFallback}>
-            <Text style={styles.avatarInitial}>{review.name?.charAt(0) || 'U'}</Text>
-          </View>
-        )}
+        <ReviewAvatar
+          review={review}
+          style={styles.avatar}
+          initialStyle={styles.avatarInitial}
+        />
         <View style={styles.reviewerDetails}>
           <View style={styles.nameAndDate}>
             <Text style={styles.name} numberOfLines={1}>{review.name || 'Verified Buyer'}</Text>
@@ -85,19 +84,7 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     backgroundColor: '#E2E8F0',
   },
-  avatarFallback: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#EEF2FF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarInitial: {
-    color: '#2563EB',
-    fontSize: 17,
-    fontWeight: '700',
-  },
+  avatarInitial: { fontSize: 17 },
   reviewerDetails: {
     flex: 1,
     marginLeft: 12,

@@ -1,3 +1,4 @@
+import Image from '../../../components/AppImage';
 import React, { useState, useCallback } from 'react';
 import {
   View,
@@ -6,7 +7,6 @@ import {
   TouchableOpacity,
   ScrollView,
   FlatList,
-  Image,
   Alert,
   Modal,
   ActivityIndicator,
@@ -247,12 +247,8 @@ export default function MyListingsScreen() {
         {/* Left: Thumbnail with status badge */}
         <View style={styles.thumbnailContainer}>
           <Image
-            source={{
-              uri:
-                item.images && item.images.length > 0
-                  ? item.images[0]
-                  : 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=800&q=80',
-            }}
+            source={{ uri: item.primaryImageUrl || item.images?.[0] }}
+            alternatives={item.images}
             style={styles.thumbnail}
             resizeMode="cover"
           />

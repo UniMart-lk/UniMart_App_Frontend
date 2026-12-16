@@ -1,8 +1,8 @@
+import Image from '../../../components/AppImage';
 import React, { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Image,
   RefreshControl,
   StyleSheet,
   Text,
@@ -50,7 +50,7 @@ export default function MyRentalsScreen() {
       onPress={() => router.push({ pathname: '/rentalDetails', params: { id: String(item.id) } })}
     >
       {item.primaryImageUrl ? (
-        <Image source={{ uri: item.primaryImageUrl }} style={styles.image} />
+        <Image rental source={{ uri: item.primaryImageUrl }} style={styles.image} />
       ) : (
         <View style={[styles.image, styles.imageFallback]}>
           <Ionicons name="car-outline" size={28} color="#64748B" />

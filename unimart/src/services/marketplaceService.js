@@ -7,6 +7,22 @@ import { apiRequest } from './api';
  * Handles communication with the backend marketplace endpoints
  */
 const marketplaceService = {
+  async getEditableReviews() {
+    const response = await apiRequest('/reviews/mine/editable', { method: 'GET' });
+    return response.data;
+  },
+
+  async editReview(id, rating, comment) {
+    return apiRequest(`/reviews/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ rating, comment }),
+    });
+  },
+
+  async removeReview(id) {
+    return apiRequest(`/reviews/${id}`, { method: 'DELETE' });
+  },
+
   async reportProduct(id, reasonType, note) {
     return apiRequest(`/marketplace/${id}/reports`, {
       method: 'POST',

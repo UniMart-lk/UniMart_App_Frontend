@@ -5,7 +5,6 @@ import {
   StyleSheet,
   TouchableOpacity,
   ScrollView,
-  Image,
   Switch,
   ActivityIndicator,
   Modal,
@@ -17,6 +16,8 @@ import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import AppImage from '../../../../components/AppImage';
+import VerificationDocument, { verificationReference } from '../../../../components/VerificationDocument';
 import authService from '@/services/authService';
 import bookingService from '@/services/bookingService';
 import { homeService } from '@/services/homeService';
@@ -399,7 +400,7 @@ export default function ProfileScreen() {
         {/* 2. USER AVATAR & IDENTITY SECTION */}
         <View style={styles.profileSection}>
           <View style={styles.avatarWrapper}>
-            <Image
+            <AppImage
               source={showRemoteAvatar ? { uri: trimmedAvatarUri } : DEFAULT_AVATAR_IMAGE}
               style={[styles.avatarImage, { backgroundColor: colors.border }]}
               resizeMode="cover"
@@ -666,6 +667,13 @@ export default function ProfileScreen() {
                 </Text>
                 <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
               </TouchableOpacity>
+              <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
+            </>
+          )}
+
+          {verificationReference(user) && (
+            <>
+              <VerificationDocument reference={verificationReference(user)} color={colors.primary} />
               <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
             </>
           )}

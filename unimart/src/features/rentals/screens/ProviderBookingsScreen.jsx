@@ -1,10 +1,10 @@
+import Image from '../../../components/AppImage';
 import React, { useState, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   FlatList,
-  Image,
   TouchableOpacity,
   TextInput,
   Modal,
@@ -521,7 +521,7 @@ export default function ProviderBookingsScreen() {
 
         {/* Body */}
         <View style={styles.cardBody}>
-          <Image source={{ uri: item.image }} style={styles.itemImage} />
+          <Image rental source={{ uri: item.image }} style={styles.itemImage} />
 
           <View style={styles.itemInfo}>
             <Text style={styles.itemTitle} numberOfLines={2}>
@@ -883,7 +883,7 @@ export default function ProviderBookingsScreen() {
 
                 {/* Listing Snapshot */}
                 <View style={styles.modalItemCard}>
-                  <Image source={{ uri: selectedBooking.image }} style={styles.modalItemImage} />
+                  <Image rental source={{ uri: selectedBooking.image }} style={styles.modalItemImage} />
                   <View style={styles.modalItemDetails}>
                     <Text style={styles.modalItemTitle}>{selectedBooking.title}</Text>
                     <Text style={styles.modalCategoryText}>
@@ -899,7 +899,7 @@ export default function ProviderBookingsScreen() {
                 <View style={styles.sectionBox}>
                   <Text style={styles.sectionBoxTitle}>Student Renter</Text>
                   <View style={styles.providerRow}>
-                    <Image
+                    <Image avatar
                       source={{ uri: selectedBooking.renter.avatar }}
                       style={styles.providerAvatar}
                     />

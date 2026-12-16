@@ -11,6 +11,8 @@ import {
   Share,
   Modal,
 } from 'react-native';
+import ListingReportModal, { listingStyles } from '../../../components/ListingReportModal';
+import BottomNav from '../../../components/BottomNav';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -18,6 +20,8 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import { Ionicons } from '@expo/vector-icons';
 import {
+  reportRentalListing,
+  setListingAvailability,
   getCurrentProviderId,
   getLoadedRental,
   getRentalById,
@@ -33,7 +37,7 @@ import RentalAvailabilityCalendar from '../components/RentalAvailabilityCalendar
 import RentalProviderCard from '../components/RentalProviderCard';
 import RentalReviewsSection from '../components/RentalReviewsSection';
 import { getRentalDirectionsUrl } from '../utils/rentalDirections';
-import { useChat } from '@/features/chat/ChatContext';
+import { useChat } from '../../chat/ChatContext';
 import { getAvailableAssetCount, getTotalAssetCount } from '../utils/rentalAssets';
 import { EMPTY_RANGE, countRangeDays } from '../utils/availabilityCalendar';
 import {
@@ -71,7 +75,7 @@ function buildDateTimeFromKey(dateKey, timeOption) {
 
 function RentalUnavailable({ title, message, onGoBack, onBrowseRentals, onRetry }) {
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
       <View style={styles.centered}>
         <Ionicons name="alert-circle-outline" size={48} color="#94A3B8" />
@@ -93,6 +97,7 @@ function RentalUnavailable({ title, message, onGoBack, onBrowseRentals, onRetry 
           <Text style={styles.browseButtonText}>Browse Rentals</Text>
         </TouchableOpacity>
       </View>
+      <BottomNav activeTab="rentals" />
     </SafeAreaView>
   );
 }
@@ -115,14 +120,15 @@ export default function RentalDetailsScreen() {
   const [rental, setRental] = useState(() => (rentalId === null ? null : getLoadedRental(rentalId)));
   const [loading, setLoading] = useState(rentalId !== null);
   const [loadError, setLoadError] = useState(null);
-  const [isOwner, setIsOwner] = useState(false);
+  const [reportVisible, setReportVisible] = useState(false);
+  const [isStartingChat, setIsStartingChat] = useState(false);
+  const [isOwner, setIsOwner] = useState(null);
+  const [savingStatus, setSavingStatus] = useState(false);
   const [descriptionExpanded, setDescriptionExpanded] = useState(false);
-
   const [range, setRange] = useState(EMPTY_RANGE);
-  const [pickupTimeIdx, setPickupTimeIdx] = useState(1); // 09:00 AM
-  const [returnTimeIdx, setReturnTimeIdx] = useState(1); // 09:00 AM
+  const [pickupTimeIdx, setPickupTimeIdx] = useState(1);
+  const [returnTimeIdx, setReturnTimeIdx] = useState(1);
   const [addonQuantities, setAddonQuantities] = useState({});
-
   const [confirmModalVisible, setConfirmModalVisible] = useState(false);
   const [hourlyModalVisible, setHourlyModalVisible] = useState(false);
   const [agreePolicy, setAgreePolicy] = useState(false);
@@ -131,66 +137,72 @@ export default function RentalDetailsScreen() {
 
   const scrollRef = useRef(null);
   const availabilityOffset = useRef(0);
-  const loadedFromApiRef = useRef(false);
+  const requestIdRef = useRef(0);
+  const statusRevision = useRef(0);
+  const previousRentalId = useRef(rentalId);
+
+  useEffect(() => {
+    if (previousRentalId.current === rentalId) return;
+    previousRentalId.current = rentalId;
+    requestIdRef.current += 1;
+    statusRevision.current += 1;
+    setRental(rentalId === null ? null : getLoadedRental(rentalId));
+    setIsOwner(null);
+    setReportVisible(false);
+    setConfirmModalVisible(false);
+    setHourlyModalVisible(false);
+    setLoadError(null);
+    setLoading(rentalId !== null);
+    setRange(EMPTY_RANGE);
+    setAddonQuantities({});
+  }, [rentalId]);
 
   const loadRental = useCallback(async () => {
     if (rentalId === null) return;
+    const requestId = ++requestIdRef.current;
+    const revision = statusRevision.current;
+    setLoading(true);
     try {
-      const [fresh, currentProviderId] = await Promise.all([
-        getRentalById(rentalId),
-        getCurrentProviderId().catch(() => null),
-      ]);
-      loadedFromApiRef.current = true;
-      setRental(fresh);
-      setLoadError(null);
-      setIsOwner(
-        Boolean(currentProviderId && fresh?.provider?.id && fresh.provider.id === currentProviderId)
+      const preview = getLoadedRental(rentalId);
+      const viewer = getCurrentProviderId().catch(() => null).then((providerId) => {
+        if (requestId === requestIdRef.current && preview?.provider?.id != null) {
+          setIsOwner((current) =>
+            current ?? (providerId !== null && preview.provider.id === providerId)
+          );
+        }
+        return providerId;
+      });
+      const [fresh, providerId] = await Promise.all([getRentalById(rentalId), viewer]);
+      if (requestId !== requestIdRef.current) return;
+      setIsOwner(Boolean(fresh?.isOwner || (providerId !== null && fresh.provider?.id === providerId)));
+      setRental((current) =>
+        revision === statusRevision.current || !current
+          ? fresh
+          : { ...fresh, status: current.status }
       );
+      setLoadError(null);
     } catch (error) {
+      if (requestId !== requestIdRef.current) return;
+      if (error?.status === 404) setRental(null);
       setLoadError({
         status: error?.status ?? null,
         message: getRentalErrorMessage(error, 'Could not load rental details.'),
       });
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) setLoading(false);
     }
-  }, [rentalId]);
-
-  useEffect(() => {
-    if (rentalId === null) return;
-    let active = true;
-    loadedFromApiRef.current = false;
-    Promise.all([getRentalById(rentalId), getCurrentProviderId().catch(() => null)])
-      .then(([fresh, currentProviderId]) => {
-        if (!active) return;
-        loadedFromApiRef.current = true;
-        setRental(fresh);
-        setLoadError(null);
-        setIsOwner(
-          Boolean(currentProviderId && fresh?.provider?.id && fresh.provider.id === currentProviderId)
-        );
-      })
-      .catch((error) => {
-        if (!active) return;
-        setLoadError({
-          status: error?.status ?? null,
-          message: getRentalErrorMessage(error, 'Could not load rental details.'),
-        });
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
   }, [rentalId]);
 
   useFocusEffect(
     useCallback(() => {
-      if (loadedFromApiRef.current) loadRental();
+      loadRental();
+      return () => {
+        requestIdRef.current += 1;
+      };
     }, [loadRental])
   );
 
+  const isOpeningDirections = useRef(false);
   const isEquipment = rental?.itemType === 'EQUIPMENT';
   const rawSpecs = isEquipment ? rental?.equipment?.specifications : rental?.vehicle?.specifications;
   const meta = useMemo(() => parseRentalMeta(rawSpecs, rental), [rawSpecs, rental]);
@@ -246,61 +258,88 @@ export default function RentalDetailsScreen() {
   };
 
   const handleShare = async () => {
+    const { amount, period } = getRentalPriceParts(rental?.rentalPrice, rental?.rentalPeriod);
+    const link = Linking.createURL('/rentalDetails', { queryParams: { id: String(rental?.id) } });
     try {
-      const { amount, period } = getRentalPriceParts(rental?.rentalPrice, rental?.rentalPeriod);
       await Share.share({
-        message: `${toText(rental?.title) || 'Rental'} — ${amount}${period} on UniMart`,
+        message: `${toText(rental?.title) || 'Rental'} — ${amount}${period} on UniMart\n${link}`,
       });
-    } catch {
-      // Cancelled
+    } catch (error) {
+      console.warn('Could not share rental:', error?.message);
+      Alert.alert('Could Not Share', 'Please try again.');
     }
   };
 
   const handleGetDirections = async () => {
-    const directionsUrl = getRentalDirectionsUrl(rental?.vehicle);
-    if (!directionsUrl) return;
+    const directionsUrl = getRentalDirectionsUrl(rental);
+    if (!directionsUrl || isOpeningDirections.current) return;
+    isOpeningDirections.current = true;
     try {
       const supported = await Linking.canOpenURL(directionsUrl);
       if (!supported) {
-        Alert.alert('Cannot Open Map', 'No map app is available on this device.');
+        Alert.alert('Directions Unavailable', 'No map app is available on this device.');
         return;
       }
       await Linking.openURL(directionsUrl);
-    } catch {
-      Alert.alert('Cannot Open Map', 'Could not open Google Maps.');
+    } catch (error) {
+      console.warn('Could not open directions:', error?.message);
+      Alert.alert('Directions Unavailable', "We couldn't open Google Maps. Please try again later.");
+    } finally {
+      isOpeningDirections.current = false;
     }
   };
 
   const handleChatWithProvider = async () => {
-    const provider = rental?.provider || {};
-    const providerName = toText(provider.displayName) || 'Rental Provider';
-    const { amount, period } = getRentalPriceParts(rental?.rentalPrice, rental?.rentalPeriod);
-    const pickupLocation = isEquipment
-      ? toText(rental?.equipment?.pickupLocationName)
-      : toText(rental?.vehicle?.pickupLocationName);
+    if (!canContact || isStartingChat) return;
+    setIsStartingChat(true);
+    try {
+      const provider = rental?.provider || rental?.owner || rental?.user || {};
+      const providerProfile = provider?.userProfile || {};
+      const providerName =
+        provider?.displayName ||
+        providerProfile?.fullName ||
+        provider?.fullName ||
+        provider?.name ||
+        rental?.providerName ||
+        'Rental Provider';
+      const price = `${priceAmount}${pricePeriod ? ` / ${pricePeriod}` : ''}`;
 
-    const convId = await createOrGetConversation({
-      partnerId: provider?.id ?? provider?.userId ?? null,
-      name: providerName,
-      role: 'seller',
-      badge: 'Rental Provider',
-      isVerified: provider?.verificationStatus === 'VERIFIED',
-      avatar: null,
-      phone: '',
-      item: {
-        id: rental?.id,
-        title: toText(rental?.title),
-        category: 'Rental',
-        listingType: 'rental',
-        price: `${amount}${period}`,
-        image: getRentalImageUrls(rental, getValidImageUrl)[0] || null,
-        location: pickupLocation,
-      },
-    });
-    router.push({ pathname: '/chat/[id]', params: { id: convId } });
+      const convId = await createOrGetConversation({
+        partnerId: provider?.id ?? provider?.userId ?? rental?.providerId ?? rental?.userId ?? null,
+        name: String(providerName),
+        role: 'seller',
+        badge: 'Rental Provider',
+        isVerified: Boolean(
+          provider?.isVerified ??
+            provider?.providerProfile?.verificationStatus === 'VERIFIED'
+        ),
+        avatar: provider?.avatar || providerProfile?.avatarUrl || null,
+        phone: provider?.contactNumber || providerProfile?.contactNumber || '',
+        item: {
+          id: rental?.id,
+          title: toText(rental?.title) || 'Rental Item',
+          category: 'Rental',
+          listingType: 'rental',
+          price,
+          image: getRentalImageUrls(rental, getValidImageUrl)[0] || null,
+          location: pickupLocation || '',
+        },
+      });
+      router.push({ pathname: '/chat/[id]', params: { id: convId } });
+    } catch (error) {
+      Alert.alert(
+        error?.status === 401 || error?.message?.toLowerCase().includes('sign in')
+          ? 'Sign in required'
+          : 'Chat unavailable',
+        error?.message || 'Could not start a conversation with this provider.'
+      );
+    } finally {
+      setIsStartingChat(false);
+    }
   };
 
   const handleOpenRequestModal = () => {
+    if (!canRent) return;
     if (isHourly) {
       setHourlyModalVisible(true);
       return;
@@ -396,19 +435,29 @@ export default function RentalDetailsScreen() {
     );
   }
 
-  if (loading && !rental) {
-    return (
-      <SafeAreaView style={styles.safeArea}>
-        <StatusBar style="dark" />
-        <View style={styles.centered}>
-          <ActivityIndicator size="large" color="#2563EB" />
-          <Text style={styles.loadingText}>Loading rental details...</Text>
-        </View>
-      </SafeAreaView>
-    );
-  }
-
-  if (!rental) {
+  if (!rental || isOwner === null) {
+    if (loading || !loadError) {
+      return (
+        <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+          <StatusBar style="dark" />
+          <View style={styles.centered}>
+            <ActivityIndicator size="large" color="#2563EB" />
+            <Text style={styles.loadingText}>Loading rental details...</Text>
+          </View>
+          <BottomNav activeTab="rentals" />
+        </SafeAreaView>
+      );
+    }
+    if (loadError.status === 404) {
+      return (
+        <RentalUnavailable
+          title="Rental not found"
+          message="This rental may have been removed or is no longer available."
+          onGoBack={handleGoBack}
+          onBrowseRentals={handleBrowseRentals}
+        />
+      );
+    }
     return (
       <RentalUnavailable
         title="Rental Unavailable"
@@ -439,7 +488,7 @@ export default function RentalDetailsScreen() {
   const availableUnits = getAvailableAssetCount(rental.assets);
   const highlights = getRentalHighlights(rental, { typeLabel, totalUnits });
   const specRows = getSpecificationRows(rental, { typeLabel, categoryName, totalUnits });
-  const directionsUrl = getRentalDirectionsUrl(rental.vehicle);
+  const directionsUrl = getRentalDirectionsUrl(rental);
 
   const ratingNum = Number(rental.provider?.overallRating || 0);
   const reviewCount = Number(rental.provider?.totalReviews || 0);
@@ -458,27 +507,40 @@ export default function RentalDetailsScreen() {
   const isLongDescription =
     description.length > DESCRIPTION_PREVIEW_CHARACTERS ||
     description.split(/\r?\n/).length > DESCRIPTION_PREVIEW_LINES;
+  const paused = rental.status === 'INACTIVE';
+  const booked = rental.status === 'BOOKED';
+  const canContact = isOwner === false && !paused;
+  const canRent = canContact && !booked;
+  const markAvailable = booked || paused;
+
+  const toggleAvailability = async () => {
+    if (!isOwner || savingStatus) return;
+    const requestId = requestIdRef.current;
+    setSavingStatus(true);
+    try {
+      const status = await setListingAvailability(rental.id, markAvailable);
+      if (requestId === requestIdRef.current) {
+        statusRevision.current++;
+        setRental(current => current && { ...current, status });
+      }
+    } catch (error) {
+      Alert.alert('Could not update availability', getRentalErrorMessage(error, 'Please try again.'));
+      loadRental();
+    } finally {
+      setSavingStatus(false);
+    }
+  };
 
   const openOwnerRoute = (pathname) => router.push({ pathname, params: { id: String(rental.id) } });
-  const isAvailableNow = totalUnits === 0 || availableUnits > 0;
+  const isAvailableNow = !paused && !booked && (totalUnits === 0 || availableUnits > 0);
 
   const totalIncludedKm =
     !isEquipment && meta.mileageLimitEnabled && meta.includedKmPerDay && rentalDays > 0
       ? meta.includedKmPerDay * rentalDays
       : null;
 
-  const stickySubParts = [];
-  if (totalIncludedKm) stickySubParts.push(`Includes ${totalIncludedKm} km`);
-  if (meta.freeItems?.length > 0) stickySubParts.push(meta.freeItems[0]);
-  const stickySubText =
-    stickySubParts.length > 0
-      ? stickySubParts.join(' · ')
-      : rentalDays > 0
-      ? `${rentalDays} ${rentalDays === 1 ? 'day' : 'days'} selected`
-      : 'Select dates below';
-
   return (
-    <SafeAreaView style={styles.safeArea} edges={['bottom', 'left', 'right']}>
+    <SafeAreaView style={styles.safeArea} edges={['left', 'right']}>
       <StatusBar style="light" />
 
       <ScrollView
@@ -530,10 +592,23 @@ export default function RentalDetailsScreen() {
             <View style={[styles.availPill, !isAvailableNow && styles.unavailPill]}>
               <View style={[styles.availDot, !isAvailableNow && styles.unavailDot]} />
               <Text style={[styles.availPillText, !isAvailableNow && styles.unavailPillText]}>
-                {isAvailableNow ? 'Available' : 'Unavailable'}
+                {booked ? 'Booked' : paused ? 'Paused' : isAvailableNow ? 'Available' : 'Unavailable'}
               </Text>
             </View>
           </View>
+
+          {canRent && isAvailableNow ? (
+            <TouchableOpacity
+              style={styles.rentalRequestInlineBtn}
+              onPress={handleOpenRequestModal}
+              accessibilityRole="button"
+              accessibilityLabel="Send a rent request"
+              activeOpacity={0.85}
+            >
+              <Ionicons name="paper-plane-outline" size={18} color="#FFFFFF" />
+              <Text style={styles.rentalRequestInlineText}>Send a rent request</Text>
+            </TouchableOpacity>
+          ) : null}
 
           {/* 3. Clear Pricing & Mileage Strip */}
           <View style={styles.pricingStrip}>
@@ -595,9 +670,15 @@ export default function RentalDetailsScreen() {
           {isOwner ? (
             <View style={styles.manageCard}>
               <Text style={styles.manageTitle}>Manage Listing</Text>
-              <Text style={styles.manageSubtitle}>You own this listing. Updates are live immediately.</Text>
+              <Text style={styles.manageSubtitle}>
+                {booked
+                  ? 'Renters can see this listing but cannot request it until you mark it available.'
+                  : paused
+                  ? 'This listing is hidden from renters until you mark it available.'
+                  : 'You own this listing. Updates are live immediately.'}
+              </Text>
               <View style={styles.manageButtons}>
-                <ManageButton icon="create-outline" label="Edit Listing" onPress={() => openOwnerRoute('/editRental')} />
+
                 <ManageButton icon="cube-outline" label="Manage Assets" onPress={() => openOwnerRoute('/rentalAssets')} />
                 <ManageButton icon="calendar-outline" label="Availability" onPress={() => openOwnerRoute('/providerCalendar')} />
                 {rental.itemType === 'VEHICLE' ? (
@@ -877,46 +958,74 @@ export default function RentalDetailsScreen() {
                     : undefined
                 }
               />
-              {!isOwner ? (
-                <TouchableOpacity style={styles.messageProviderBtn} onPress={handleChatWithProvider}>
-                  <Ionicons name="chatbubble-ellipses-outline" size={16} color="#1E293B" />
-                  <Text style={styles.messageProviderText}>Message Provider</Text>
-                </TouchableOpacity>
-              ) : null}
             </View>
           ) : null}
 
           {/* 11. Reviews */}
-          <View style={styles.sectionBlock}>
+          {!paused ? <View style={styles.sectionBlock}>
             <RentalReviewsSection rentalId={rental.id} />
-          </View>
+          </View> : null}
         </View>
       </ScrollView>
 
-      {/* 12. Single Sticky Bottom CTA Bar */}
-      {!isOwner ? (
-        <View style={styles.bottomBar}>
-          <View style={styles.bottomPriceCol}>
-            <View style={styles.bottomTotalRow}>
-              <Text style={styles.bottomTotalAmount}>
-                {estimatedTotal !== null ? formatLkr(estimatedTotal) : priceAmount}
-              </Text>
-              <Text style={styles.bottomTotalDays}>
-                {rentalDays > 0 ? `/ ${rentalDays} ${rentalDays === 1 ? 'day' : 'days'}` : pricePeriod}
-              </Text>
-            </View>
-            <Text style={styles.bottomSubText} numberOfLines={1}>
-              {stickySubText}
-            </Text>
-          </View>
+      {/* Sticky actions for the owner and rental visitors */}
+      {isOwner ? (
+        <View style={listingStyles.bottomBar}>
           <TouchableOpacity
-            style={styles.requestRentBtn}
-            onPress={handleOpenRequestModal}
-            activeOpacity={0.85}
+            style={[listingStyles.ownerActionBtn, savingStatus && listingStyles.ownerActionBtnDisabled]}
+            accessibilityRole="button"
+            disabled={savingStatus}
+            onPress={toggleAvailability}
           >
-            <Text style={styles.requestRentBtnText}>Request to Rent</Text>
+            <Ionicons name={markAvailable ? 'checkmark-circle-outline' : 'calendar-outline'} size={20} color="#FFFFFF" />
+            <Text style={styles.ownerActionLabel} numberOfLines={1} adjustsFontSizeToFit>
+              {savingStatus ? 'Saving...' : markAvailable ? 'Mark as Available' : 'Mark as Booked'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={listingStyles.ownerActionBtn}
+            accessibilityRole="button"
+            disabled={savingStatus}
+            onPress={() => openOwnerRoute('/editRental')}
+          >
+            <Ionicons name="create-outline" size={20} color="#FFFFFF" />
+            <Text style={styles.ownerActionLabel} numberOfLines={1} adjustsFontSizeToFit>Edit Details</Text>
           </TouchableOpacity>
         </View>
+      ) : canContact ? (
+        <View style={listingStyles.bottomBar}>
+          <TouchableOpacity
+            style={[listingStyles.chatBtn, isStartingChat && styles.chatButtonDisabled]}
+            onPress={handleChatWithProvider}
+            disabled={isStartingChat}
+            accessibilityRole="button"
+            accessibilityLabel="Chat with seller"
+            activeOpacity={0.85}
+          >
+            <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" style={styles.chatButtonIcon} />
+            <Text style={listingStyles.chatBtnText}>
+              {isStartingChat ? 'Opening chat...' : 'Chat with Seller'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={listingStyles.reportBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Report rental"
+            onPress={() => setReportVisible(true)}
+          >
+            <Ionicons name="flag-outline" size={20} color="#2563EB" />
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
+      {canContact && reportVisible ? (
+        <ListingReportModal
+          key={rental.id}
+          title="Report rental"
+          subtitle="Choose a reason and add an optional note for the admin."
+          onClose={() => setReportVisible(false)}
+          onSubmit={(reason, note) => reportRentalListing(rental.id, reason, note)}
+        />
       ) : null}
 
       {/* Confirm Rental Request Bottom Sheet Modal */}
@@ -1013,6 +1122,7 @@ export default function RentalDetailsScreen() {
           }}
         />
       ) : null}
+      <BottomNav activeTab="rentals" />
     </SafeAreaView>
   );
 }
@@ -1029,7 +1139,7 @@ const styles = StyleSheet.create({
   browseButton: { paddingHorizontal: 18, paddingVertical: 9 },
   browseButtonText: { color: '#2563EB', fontWeight: '600', fontSize: 13 },
 
-  scrollContent: { paddingBottom: 100 },
+  scrollContent: { paddingBottom: 20 },
   imageSection: { position: 'relative' },
   topGradient: { position: 'absolute', top: 0, left: 0, right: 0, height: 100 },
   topActions: {
@@ -1339,8 +1449,6 @@ const styles = StyleSheet.create({
   specLabel: { fontSize: 12, color: '#64748B', fontWeight: '500' },
   specValue: { fontSize: 12, color: '#0F172A', fontWeight: '700', flex: 1, textAlign: 'right' },
   emptyMuted: { fontSize: 12, color: '#94A3B8', marginTop: 4 },
-  assetSummary: { marginTop: 12 },
-
   descWrap: { marginTop: 16 },
   descriptionText: { fontSize: 13, color: '#475569', lineHeight: 20, marginTop: 6 },
   readMoreText: { fontSize: 12, fontWeight: '700', color: '#2563EB', marginTop: 6 },
@@ -1359,48 +1467,20 @@ const styles = StyleSheet.create({
   },
   locationNoteText: { flex: 1, fontSize: 11, color: '#1E3A8A', lineHeight: 16 },
 
-  messageProviderBtn: {
+  ownerActionLabel: { ...listingStyles.chatBtnText, flexShrink: 1, textAlign: 'center' },
+  rentalRequestInlineBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    marginTop: 10,
-    paddingVertical: 10,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
-  },
-  messageProviderText: { fontSize: 13, fontWeight: '600', color: '#0F172A' },
-
-  bottomBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    backgroundColor: 'rgba(255,255,255,0.97)',
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-  },
-  bottomPriceCol: { flex: 1 },
-  bottomTotalRow: { flexDirection: 'row', alignItems: 'baseline', gap: 4 },
-  bottomTotalAmount: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
-  bottomTotalDays: { fontSize: 12, fontWeight: '500', color: '#64748B' },
-  bottomSubText: { fontSize: 11, fontWeight: '600', color: '#047857', marginTop: 1 },
-  requestRentBtn: {
-    backgroundColor: '#2563EB',
-    paddingHorizontal: 20,
+    gap: 8,
+    marginTop: 14,
     paddingVertical: 13,
     borderRadius: 12,
+    backgroundColor: '#2563EB',
   },
-  requestRentBtnText: { fontSize: 14, fontWeight: '700', color: '#FFFFFF' },
-
+  rentalRequestInlineText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  chatButtonDisabled: { opacity: 0.7 },
+  chatButtonIcon: { marginRight: 8 },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.5)',
