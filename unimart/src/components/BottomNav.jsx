@@ -3,10 +3,14 @@ import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAppTheme } from '@/context/ThemeContext';
+import { useChat } from '@/features/chat/ChatContext';
 
 export default function BottomNav({ activeTab = 'marketplace', setActiveTab }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { colors } = useAppTheme();
+  const { unreadTotal } = useChat();
 
   const handleTabPress = (tabName, route) => {
     if (setActiveTab) {
@@ -18,45 +22,148 @@ export default function BottomNav({ activeTab = 'marketplace', setActiveTab }) {
   };
 
   return (
-    <View style={[styles.bottomNavContainer, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+    <View
+      style={[
+        styles.bottomNavContainer,
+        {
+          backgroundColor: colors.surface,
+          borderTopColor: colors.border,
+          paddingBottom: Math.max(insets.bottom, 10),
+        },
+      ]}
+    >
       <TouchableOpacity style={styles.navItem} onPress={() => handleTabPress('home', '/home')}>
-        <View style={activeTab === 'home' ? styles.activeIconBg : styles.inactiveIconBg}>
-          <Ionicons name="home-sharp" size={22} color={activeTab === 'home' ? '#2563EB' : '#64748B'} />
+        <View
+          style={
+            activeTab === 'home'
+              ? [styles.activeIconBg, { backgroundColor: colors.navActiveBg }]
+              : styles.inactiveIconBg
+          }
+        >
+          <Ionicons
+            name="home-sharp"
+            size={22}
+            color={activeTab === 'home' ? colors.primary : colors.textSecondary}
+          />
         </View>
-        <Text style={[styles.navText, activeTab === 'home' && styles.navTextActive]}>Home</Text>
+        <Text
+          style={[
+            styles.navText,
+            { color: colors.text },
+            activeTab === 'home' && [styles.navTextActive, { color: colors.primary }],
+          ]}
+        >
+          Home
+        </Text>
       </TouchableOpacity>
       
       <TouchableOpacity style={styles.navItem} onPress={() => handleTabPress('marketplace', '/marketplace')}>
-         <View style={activeTab === 'marketplace' ? styles.activeIconBg : styles.inactiveIconBg}>
-           <Ionicons name="storefront" size={22} color={activeTab === 'marketplace' ? '#2563EB' : '#64748B'} />
+        <View
+          style={
+            activeTab === 'marketplace'
+              ? [styles.activeIconBg, { backgroundColor: colors.navActiveBg }]
+              : styles.inactiveIconBg
+          }
+        >
+          <Ionicons
+            name="storefront"
+            size={22}
+            color={activeTab === 'marketplace' ? colors.primary : colors.textSecondary}
+          />
         </View>
-        <Text style={[styles.navText, activeTab === 'marketplace' && styles.navTextActive]}>Marketplace</Text>
+        <Text
+          style={[
+            styles.navText,
+            { color: colors.text },
+            activeTab === 'marketplace' && [styles.navTextActive, { color: colors.primary }],
+          ]}
+        >
+          Marketplace
+        </Text>
       </TouchableOpacity>
 
       <TouchableOpacity style={styles.navItem} onPress={() => handleTabPress('rentals', '/rentals')}>
-        <View style={activeTab === 'rentals' ? styles.activeIconBg : styles.inactiveIconBg}>
-          <Ionicons name="car" size={22} color={activeTab === 'rentals' ? '#2563EB' : '#64748B'} />
+        <View
+          style={
+            activeTab === 'rentals'
+              ? [styles.activeIconBg, { backgroundColor: colors.navActiveBg }]
+              : styles.inactiveIconBg
+          }
+        >
+          <Ionicons
+            name="car"
+            size={22}
+            color={activeTab === 'rentals' ? colors.primary : colors.textSecondary}
+          />
         </View>
-        <Text style={[styles.navText, activeTab === 'rentals' && styles.navTextActive]}>Rentals</Text>
+        <Text
+          style={[
+            styles.navText,
+            { color: colors.text },
+            activeTab === 'rentals' && [styles.navTextActive, { color: colors.primary }],
+          ]}
+        >
+          Rentals
+        </Text>
       </TouchableOpacity>
 
       <TouchableOpacity style={styles.navItem} onPress={() => handleTabPress('messages', '/chat')}>
-        <View style={activeTab === 'messages' ? styles.activeIconBg : styles.inactiveIconBg}>
+        <View
+          style={
+            activeTab === 'messages'
+              ? [styles.activeIconBg, { backgroundColor: colors.navActiveBg }]
+              : styles.inactiveIconBg
+          }
+        >
           <View style={{ position: 'relative' }}>
-            <Ionicons name="chatbox" size={22} color={activeTab === 'messages' ? '#2563EB' : '#64748B'} />
-            <View style={styles.navBadge}>
-              <Text style={styles.navBadgeText}>3</Text>
-            </View>
+            <Ionicons
+              name="chatbox"
+              size={22}
+              color={activeTab === 'messages' ? colors.primary : colors.textSecondary}
+            />
+            {unreadTotal > 0 && (
+              <View style={[styles.navBadge, { borderColor: colors.surface }]}>
+                <Text style={styles.navBadgeText}>
+                  {unreadTotal > 9 ? '9+' : unreadTotal}
+                </Text>
+              </View>
+            )}
           </View>
         </View>
-        <Text style={[styles.navText, activeTab === 'messages' && styles.navTextActive]}>Messages</Text>
+        <Text
+          style={[
+            styles.navText,
+            { color: colors.text },
+            activeTab === 'messages' && [styles.navTextActive, { color: colors.primary }],
+          ]}
+        >
+          Messages
+        </Text>
       </TouchableOpacity>
 
       <TouchableOpacity style={styles.navItem} onPress={() => handleTabPress('profile', '/profile')}>
-         <View style={activeTab === 'profile' ? styles.activeIconBg : styles.inactiveIconBg}>
-              <Ionicons name="person" size={22} color={activeTab === 'profile' ? '#2563EB' : '#64748B'} />
-         </View>
-        <Text style={[styles.navText, activeTab === 'profile' && styles.navTextActive]}>Profile</Text>
+        <View
+          style={
+            activeTab === 'profile'
+              ? [styles.activeIconBg, { backgroundColor: colors.navActiveBg }]
+              : styles.inactiveIconBg
+          }
+        >
+          <Ionicons
+            name="person"
+            size={22}
+            color={activeTab === 'profile' ? colors.primary : colors.textSecondary}
+          />
+        </View>
+        <Text
+          style={[
+            styles.navText,
+            { color: colors.text },
+            activeTab === 'profile' && [styles.navTextActive, { color: colors.primary }],
+          ]}
+        >
+          Profile
+        </Text>
       </TouchableOpacity>
     </View>
   );

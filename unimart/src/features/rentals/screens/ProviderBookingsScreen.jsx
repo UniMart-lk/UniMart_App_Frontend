@@ -125,6 +125,7 @@ function normalizeProviderBooking(raw) {
     cancellationReason: raw.cancellationReason || null,
     userDetailsPdfUrl: raw.userDetailsPdfUrl || null,
     renter: {
+      id: renterObj.id ?? renterObj.userId ?? raw.renterId ?? raw.userId ?? null,
       name: renterName,
       email: renterObj.email || '',
       phone: renterObj.contactNumber || renterProfile.contactNumber || '',
@@ -437,21 +438,24 @@ export default function ProviderBookingsScreen() {
     );
   };
 
-  const handleChatWithRenter = (booking) => {
+  const handleChatWithRenter = async (booking) => {
     if (!booking) return;
     if (selectedBooking) setSelectedBooking(null);
 
-    const convId = createOrGetConversation({
+    const convId = await createOrGetConversation({
+      partnerId: booking.renter.id ?? null,
       name: booking.renter.name,
       role: 'seller',
       badge: 'Student Renter',
       isVerified: true,
       avatar: booking.renter.avatar,
+      phone: booking.renter.phone || '',
       item: {
         id: booking.rentalListingId || booking.id,
         title: booking.title,
         price: `LKR ${booking.totalPrice.toLocaleString()}`,
         category: 'Rental',
+        listingType: 'rental',
         image: booking.image,
         location: booking.pickupLocation,
       },

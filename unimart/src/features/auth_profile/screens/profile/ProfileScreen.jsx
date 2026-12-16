@@ -11,29 +11,96 @@ import {
   Modal,
   Alert,
   BackHandler,
+  RefreshControl,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import authService from '@/services/authService';
+import bookingService from '@/services/bookingService';
+import { homeService } from '@/services/homeService';
+import { fetchNotifications } from '@/services/profileSettingsService';
 import providerService from '@/services/providerService';
+import { useAppTheme } from '@/context/ThemeContext';
+import { useChat } from '@/features/chat/ChatContext';
 import BottomNav from '@/components/BottomNav';
 import { isUniversityEmail, parseUniversityEmail } from './StudentDetailsScreen';
+
+const DEFAULT_AVATAR_IMAGE = require('../../../../../assets/images/student_avatar.jpg');
+
+function isValidAvatarUri(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('file://') ||
+    trimmed.startsWith('content://') ||
+    trimmed.startsWith('data:')
+  );
+}
 
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const { isDarkMode, setDarkMode, colors } = useAppTheme();
+  const { unreadTotal: chatUnreadTotal, refreshUnreadCount } = useChat();
 
   const [user, setUser] = useState(null);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [profileCompletedLocal, setProfileCompletedLocal] = useState(false);
   const [storedBadge, setStoredBadge] = useState(null);
-  const [isDarkMode, setIsDarkMode] = useState(false);
+  const [liveRentalsCount, setLiveRentalsCount] = useState(0);
+  const [backendMessagesCount, setBackendMessagesCount] = useState(0);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+  const [failedAvatarUri, setFailedAvatarUri] = useState(null);
   const [providerStats, setProviderStats] = useState(null);
 
-  const loadUserData = useCallback(async () => {
+  const unreadMessagesCount =
+    chatUnreadTotal > 0 ? chatUnreadTotal : backendMessagesCount;
+
+  const loadLiveStats = useCallback(async (activeUser) => {
+    const providerFlag =
+      activeUser?.role === 'PROVIDER' || Boolean(activeUser?.providerProfile);
+
+    const [countsResult, notifResult, providerBookingsResult] = await Promise.allSettled([
+      homeService.getNotificationCount(),
+      fetchNotifications({ isProvider: providerFlag }),
+      providerFlag ? bookingService.getProviderBookings({ limit: 50 }) : Promise.resolve(null),
+    ]);
+
+    if (countsResult.status === 'fulfilled' && countsResult.value) {
+      const msgCount = Number(countsResult.value.unreadMessages ?? 0);
+      setBackendMessagesCount(Number.isFinite(msgCount) && msgCount > 0 ? msgCount : 0);
+      refreshUnreadCount?.();
+
+      const backendNotifCount = Number(countsResult.value.unreadNotifications ?? 0);
+      if (Number.isFinite(backendNotifCount) && backendNotifCount > 0) {
+        setUnreadNotificationsCount(backendNotifCount);
+      } else if (notifResult.status === 'fulfilled') {
+        setUnreadNotificationsCount(Number(notifResult.value?.unreadCount ?? 0));
+      }
+    } else if (notifResult.status === 'fulfilled') {
+      setUnreadNotificationsCount(Number(notifResult.value?.unreadCount ?? 0));
+    }
+
+    if (providerFlag && providerBookingsResult.status === 'fulfilled' && providerBookingsResult.value) {
+      const payload = providerBookingsResult.value?.data;
+      const list = Array.isArray(payload?.bookings)
+        ? payload.bookings
+        : Array.isArray(payload)
+          ? payload
+          : [];
+      const totalFromApi = payload?.totalCount ?? payload?.total ?? list.length;
+      setLiveRentalsCount(Number.isFinite(Number(totalFromApi)) ? Number(totalFromApi) : 0);
+    }
+  }, [refreshUnreadCount]);
+
+  const loadUserData = useCallback(async ({ isRefresh = false } = {}) => {
+    if (isRefresh) setRefreshing(true);
     try {
       // 1. Check local device completion flag & stored badge
       const comp = await authService.isProfileCompleted();
@@ -41,9 +108,12 @@ export default function ProfileScreen() {
       if (comp) setProfileCompletedLocal(true);
       if (badge) setStoredBadge(badge);
 
+      let resolvedUser = null;
+
       // 2. Try locally cached user
       const stored = await authService.getStoredUser();
       if (stored) {
+        resolvedUser = stored;
         setUser(stored);
         if (stored?.userProfile?.isCompleted) {
           setProfileCompletedLocal(true);
@@ -53,6 +123,7 @@ export default function ProfileScreen() {
       // 3. Fetch fresh user profile from backend API
       const fresh = await authService.getCurrentUser();
       if (fresh) {
+        resolvedUser = fresh;
         setUser(fresh);
         if (fresh?.userProfile?.isCompleted) {
           setProfileCompletedLocal(true);
@@ -66,8 +137,10 @@ export default function ProfileScreen() {
         setStoredBadge(resolvedBadge);
       }
 
-      const currentUser = fresh || stored;
-      if (currentUser?.role === 'PROVIDER' || currentUser?.providerProfile) {
+      // 4. Load live stats, unread messages, and notification counts
+      await loadLiveStats(resolvedUser);
+
+      if (resolvedUser?.role === 'PROVIDER' || resolvedUser?.providerProfile) {
         try {
           setProviderStats(await providerService.getDashboard());
         } catch (error) {
@@ -79,8 +152,10 @@ export default function ProfileScreen() {
       }
     } catch (err) {
       console.log('Error loading profile info:', err.message);
+    } finally {
+      if (isRefresh) setRefreshing(false);
     }
-  }, []);
+  }, [loadLiveStats]);
 
   // Refresh profile data when screen comes into focus
   useFocusEffect(
@@ -219,10 +294,23 @@ export default function ProfileScreen() {
         user?.userProfile?.dateOfBirth &&
         isCompletedFlag
     );
-  } else if (!isExternal && hasUniEmail) {
-    isProfileCompleted = Boolean(hasRealFullName && hasUploadedStudentId && isCompletedFlag);
+  } else if (!isExternal) {
+    isProfileCompleted = Boolean(
+      hasRealFullName &&
+        hasContact &&
+        user?.userProfile?.university?.trim() &&
+        user?.userProfile?.faculty?.trim() &&
+        user?.userProfile?.universityIdNumber?.trim() &&
+        hasUploadedStudentId &&
+        isCompletedFlag
+    );
   } else {
-    isProfileCompleted = Boolean(hasRealFullName && isCompletedFlag);
+    isProfileCompleted = Boolean(
+      hasRealFullName &&
+        hasContact &&
+        hasUploadedStudentId &&
+        isCompletedFlag
+    );
   }
 
   // Providers require Admin approval (verificationStatus === 'VERIFIED') before badges unlock
@@ -233,20 +321,57 @@ export default function ProfileScreen() {
     ? Boolean(isProfileCompleted && isProviderAdminVerified)
     : isProfileCompleted;
 
-  const soldItemsCount = providerStats?.soldItemsCount ?? '—';
-  const rentalsCount = providerStats?.rentalsCount ?? '—';
+  const rawAvatarUri =
+    user?.userProfile?.profilePictureUrl ||
+    user?.userProfile?.avatarUrl ||
+    user?.providerProfile?.avatarUrl ||
+    user?.avatarUrl ||
+    user?.avatar ||
+    null;
+
+  const trimmedAvatarUri = typeof rawAvatarUri === 'string' ? rawAvatarUri.trim() : '';
+  const showRemoteAvatar = isValidAvatarUri(trimmedAvatarUri) && failedAvatarUri !== trimmedAvatarUri;
+
+  const listingsCount = Number(
+    providerStats?.soldItemsCount ??
+      user?.providerProfile?.totalListings ??
+      user?.providerProfile?.listingsCount ??
+      0
+  );
+  const backendRentalsCount =
+    providerStats?.rentalsCount ??
+    user?.providerProfile?.totalRentals ??
+    user?.providerProfile?.rentalsCount ??
+    user?.providerProfile?.completedRentals;
+  const rentalsCount =
+    backendRentalsCount !== undefined && backendRentalsCount !== null
+      ? Number(backendRentalsCount)
+      : liveRentalsCount;
+
+  const rawRating =
+    providerStats?.rating ??
+    user?.providerProfile?.averageRating ??
+    user?.providerProfile?.rating ??
+    user?.providerProfile?.ratingScore ??
+    user?.rating;
+  const numericRating = Number(rawRating);
   const ratingScore =
-    providerStats?.rating === undefined
-      ? '—'
-      : Number(providerStats.rating).toFixed(1);
+    Number.isFinite(numericRating) && numericRating > 0
+      ? numericRating.toFixed(1)
+      : '0.0';
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
-      <StatusBar style="dark" translucent backgroundColor="transparent" />
+    <View style={[styles.container, { backgroundColor: colors.background, paddingTop: insets.top }]}>
+      <StatusBar style={colors.statusBarStyle} translucent backgroundColor="transparent" />
 
       {/* 1. TOP HEADER */}
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>My Profile</Text>
+      <View
+        style={[
+          styles.header,
+          { backgroundColor: colors.surface, borderBottomColor: colors.divider },
+        ]}
+      >
+        <Text style={[styles.headerTitle, { color: colors.text }]}>My Profile</Text>
 
         <TouchableOpacity
           style={styles.editHeaderBtn}
@@ -254,7 +379,7 @@ export default function ProfileScreen() {
           activeOpacity={0.7}
           accessibilityLabel="Edit Profile"
         >
-          <Ionicons name="pencil" size={20} color="#0F172A" />
+          <Ionicons name="pencil" size={20} color={colors.text} />
         </TouchableOpacity>
       </View>
 
@@ -262,24 +387,30 @@ export default function ProfileScreen() {
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadUserData({ isRefresh: true })}
+            colors={[colors.primary]}
+            tintColor={colors.primary}
+          />
+        }
       >
         {/* 2. USER AVATAR & IDENTITY SECTION */}
         <View style={styles.profileSection}>
           <View style={styles.avatarWrapper}>
             <Image
-              source={
-                user?.userProfile?.profilePictureUrl
-                  ? { uri: user.userProfile.profilePictureUrl }
-                  : require('../../../../../assets/images/student_avatar.jpg')
-              }
-              style={styles.avatarImage}
+              source={showRemoteAvatar ? { uri: trimmedAvatarUri } : DEFAULT_AVATAR_IMAGE}
+              style={[styles.avatarImage, { backgroundColor: colors.border }]}
               resizeMode="cover"
+              onError={() => setFailedAvatarUri(trimmedAvatarUri)}
             />
             {/* Circular badge on avatar: shown for providers once profile is completed & admin verified */}
             {isProvider && isAccountVerified && (
               <View
                 style={[
                   styles.avatarBadgeCircle,
+                  { borderColor: colors.surface },
                   isExternal && { backgroundColor: '#00A8C6' },
                   !isExternal && userType === 'STUDENT_PROVIDER' && { backgroundColor: '#8B5CF6' },
                 ]}
@@ -294,11 +425,11 @@ export default function ProfileScreen() {
           </View>
 
           {/* User Name */}
-          <Text style={styles.userNameText}>{displayName}</Text>
+          <Text style={[styles.userNameText, { color: colors.text }]}>{displayName}</Text>
 
           {/* User Email & Phone */}
-          <Text style={styles.userEmailText}>{displayEmail}</Text>
-          <Text style={styles.userPhoneText}>{displayPhone}</Text>
+          <Text style={[styles.userEmailText, { color: colors.textSecondary }]}>{displayEmail}</Text>
+          <Text style={[styles.userPhoneText, { color: colors.textSecondary }]}>{displayPhone}</Text>
 
           {/* Verification & Account Type Badges */}
           {isAccountVerified ? (
@@ -322,9 +453,14 @@ export default function ProfileScreen() {
               </View>
             </View>
           ) : (
-            <View style={styles.notVerifiedPill}>
-              <Ionicons name="shield" size={13} color="#475569" style={{ marginRight: 6 }} />
-              <Text style={styles.notVerifiedText}>Not verified</Text>
+            <View
+              style={[
+                styles.notVerifiedPill,
+                { backgroundColor: colors.surface, borderColor: colors.textMuted },
+              ]}
+            >
+              <Ionicons name="shield" size={13} color={colors.textSecondary} style={{ marginRight: 6 }} />
+              <Text style={[styles.notVerifiedText, { color: colors.textSecondary }]}>Not verified</Text>
             </View>
           )}
         </View>
@@ -332,46 +468,56 @@ export default function ProfileScreen() {
         {/* 3. STATS SUMMARY CARD: Rendered for Providers (Items Sold, Rentals, Rating) */}
         {isProvider && (
           <TouchableOpacity
-            style={styles.statsCard}
+            style={[
+              styles.statsCard,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
             activeOpacity={0.8}
             onPress={() => router.push('/providerDashboard')}
             accessibilityRole="button"
             accessibilityLabel="Open my dashboard"
           >
             <View style={styles.statCol}>
-              <Text style={styles.statNumber}>{soldItemsCount}</Text>
-              <Text style={styles.statLabel}>Items Sold</Text>
+              <Text style={[styles.statNumber, { color: colors.text }]}>{listingsCount}</Text>
+              <Text style={[styles.statLabel, { color: colors.textSecondary }]}>Listings</Text>
             </View>
 
-            <View style={styles.statDivider} />
+            <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
 
             <View style={styles.statCol}>
-              <Text style={styles.statNumber}>{rentalsCount}</Text>
-              <Text style={styles.statLabel}>Rentals</Text>
+              <Text style={[styles.statNumber, { color: colors.text }]}>{rentalsCount}</Text>
+              <Text style={[styles.statLabel, { color: colors.textSecondary }]}>Rentals</Text>
             </View>
 
-            <View style={styles.statDivider} />
+            <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
 
             <View style={styles.statCol}>
               <View style={styles.ratingNumberRow}>
-                <Text style={styles.statNumber}>{ratingScore}</Text>
+                <Text style={[styles.statNumber, { color: colors.text }]}>{ratingScore}</Text>
                 <Ionicons name="star" size={14} color="#F59E0B" style={{ marginLeft: 3, marginTop: 2 }} />
               </View>
-              <Text style={styles.statLabel}>Rating</Text>
+              <Text style={[styles.statLabel, { color: colors.textSecondary }]}>Rating</Text>
             </View>
           </TouchableOpacity>
         )}
 
         {/* 4. INCOMPLETE PROFILE OR PENDING ADMIN VERIFICATION BANNER */}
         {!isProfileCompleted ? (
-          <View style={styles.incompleteBannerCard}>
+          <View
+            style={[
+              styles.incompleteBannerCard,
+              { backgroundColor: colors.warningBg, borderColor: colors.warningBorder },
+            ]}
+          >
             <View style={styles.incompleteBannerTop}>
-              <View style={styles.incompleteIconBox}>
-                <Ionicons name="alert-circle" size={20} color="#D97706" />
+              <View style={[styles.incompleteIconBox, { backgroundColor: colors.warningIconBg }]}>
+                <Ionicons name="alert-circle" size={20} color={colors.warning} />
               </View>
               <View style={styles.incompleteTextContainer}>
-                <Text style={styles.incompleteBannerTitle}>Complete Your Profile</Text>
-                <Text style={styles.incompleteBannerMessage}>
+                <Text style={[styles.incompleteBannerTitle, { color: colors.warningTitle }]}>
+                  Complete Your Profile
+                </Text>
+                <Text style={[styles.incompleteBannerMessage, { color: colors.warningText }]}>
                   {isProvider
                     ? 'Complete your profile first without completing the detail you can not able to sell or rent vehicales/product.'
                     : 'Complete your profile first without completing the detail you can not able to buy or rent.'}
@@ -392,22 +538,27 @@ export default function ProfileScreen() {
         ) : (
           isProvider &&
           !isProviderAdminVerified && (
-            <View style={styles.incompleteBannerCard}>
+            <View
+              style={[
+                styles.incompleteBannerCard,
+                { backgroundColor: colors.warningBg, borderColor: colors.warningBorder },
+              ]}
+            >
               <View style={styles.incompleteBannerTop}>
-                <View style={styles.incompleteIconBox}>
+                <View style={[styles.incompleteIconBox, { backgroundColor: colors.warningIconBg }]}>
                   <Ionicons
                     name={providerVerificationStatus === 'REJECTED' ? 'close-circle' : 'time'}
                     size={20}
-                    color={providerVerificationStatus === 'REJECTED' ? '#DC2626' : '#D97706'}
+                    color={providerVerificationStatus === 'REJECTED' ? colors.danger : colors.warning}
                   />
                 </View>
                 <View style={styles.incompleteTextContainer}>
-                  <Text style={styles.incompleteBannerTitle}>
+                  <Text style={[styles.incompleteBannerTitle, { color: colors.warningTitle }]}>
                     {providerVerificationStatus === 'REJECTED'
                       ? 'Verification Rejected'
                       : 'Pending Admin Approval'}
                   </Text>
-                  <Text style={styles.incompleteBannerMessage}>
+                  <Text style={[styles.incompleteBannerMessage, { color: colors.warningText }]}>
                     {providerVerificationStatus === 'REJECTED'
                       ? user?.providerProfile?.rejectionReason ||
                         'Your verification request was not approved. Please update your details and resubmit.'
@@ -432,7 +583,12 @@ export default function ProfileScreen() {
         )}
 
         {/* 5. CONSOLIDATED MENU CARD */}
-        <View style={styles.menuCard}>
+        <View
+          style={[
+            styles.menuCard,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}
+        >
           {/* Row 1: Edit Profile */}
           <TouchableOpacity
             style={styles.menuRow}
@@ -440,13 +596,13 @@ export default function ProfileScreen() {
             activeOpacity={0.7}
           >
             <View style={styles.menuIconBox}>
-              <Ionicons name="person" size={20} color="#475569" />
+              <Ionicons name="person" size={20} color={colors.icon} />
             </View>
-            <Text style={styles.menuRowTitle}>Edit Profile</Text>
-            <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+            <Text style={[styles.menuRowTitle, { color: colors.text }]}>Edit Profile</Text>
+            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
           </TouchableOpacity>
 
-          <View style={styles.menuDivider} />
+          <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
 
           {/* Row 2: My Bookings (Provider) or My Requests (Buyer) */}
           <TouchableOpacity
@@ -455,15 +611,15 @@ export default function ProfileScreen() {
             activeOpacity={0.7}
           >
             <View style={styles.menuIconBox}>
-              <Ionicons name="calendar" size={20} color="#475569" />
+              <Ionicons name="calendar" size={20} color={colors.icon} />
             </View>
-            <Text style={styles.menuRowTitle}>
+            <Text style={[styles.menuRowTitle, { color: colors.text }]}>
               {isProvider ? 'My Bookings' : 'My Requests'}
             </Text>
-            <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
           </TouchableOpacity>
 
-          <View style={styles.menuDivider} />
+          <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
 
           {/* Provider Row: Incoming Rental Requests */}
           {isProvider && (
@@ -474,12 +630,14 @@ export default function ProfileScreen() {
                 activeOpacity={0.7}
               >
                 <View style={styles.menuIconBox}>
-                  <Ionicons name="clipboard" size={20} color="#2563EB" />
+                  <Ionicons name="clipboard" size={20} color={colors.primary} />
                 </View>
-                <Text style={styles.menuRowTitle}>Incoming Rental Requests</Text>
-                <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+                <Text style={[styles.menuRowTitle, { color: colors.text }]}>
+                  Incoming Rental Requests
+                </Text>
+                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
               </TouchableOpacity>
-              <View style={styles.menuDivider} />
+              <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
             </>
           )}
 
@@ -498,15 +656,17 @@ export default function ProfileScreen() {
                 activeOpacity={0.7}
               >
                 <View style={styles.menuIconBox}>
-                  <Ionicons name="shield-checkmark" size={20} color="#475569" />
+                  <Ionicons name="shield-checkmark" size={20} color={colors.icon} />
                 </View>
-                <Text style={styles.menuRowTitle}>Verification Status</Text>
-                <Text style={styles.verificationStatusValue}>
+                <Text style={[styles.menuRowTitle, { color: colors.text }]}>
+                  Verification Status
+                </Text>
+                <Text style={[styles.verificationStatusValue, { color: colors.textSecondary }]}>
                   {isProfileCompleted ? 'Verified' : 'Not verified'}
                 </Text>
-                <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
               </TouchableOpacity>
-              <View style={styles.menuDivider} />
+              <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
             </>
           )}
 
@@ -517,16 +677,20 @@ export default function ProfileScreen() {
             activeOpacity={0.7}
           >
             <View style={styles.menuIconBox}>
-              <Ionicons name="chatbubble" size={20} color="#475569" />
+              <Ionicons name="chatbubble" size={20} color={colors.icon} />
             </View>
-            <Text style={styles.menuRowTitle}>Messages</Text>
-            <View style={styles.messagesBadge}>
-              <Text style={styles.messagesBadgeText}>2</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+            <Text style={[styles.menuRowTitle, { color: colors.text }]}>Messages</Text>
+            {unreadMessagesCount > 0 && (
+              <View style={styles.messagesBadge}>
+                <Text style={styles.messagesBadgeText}>
+                  {unreadMessagesCount > 99 ? '99+' : unreadMessagesCount}
+                </Text>
+              </View>
+            )}
+            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
           </TouchableOpacity>
 
-          <View style={styles.menuDivider} />
+          <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
 
           {/* Row 5: Notifications */}
           <TouchableOpacity
@@ -535,28 +699,35 @@ export default function ProfileScreen() {
             activeOpacity={0.7}
           >
             <View style={styles.menuIconBox}>
-              <Ionicons name="notifications" size={20} color="#475569" />
+              <Ionicons name="notifications" size={20} color={colors.icon} />
             </View>
-            <Text style={styles.menuRowTitle}>Notifications</Text>
-            <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+            <Text style={[styles.menuRowTitle, { color: colors.text }]}>Notifications</Text>
+            {unreadNotificationsCount > 0 && (
+              <View style={styles.messagesBadge}>
+                <Text style={styles.messagesBadgeText}>
+                  {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                </Text>
+              </View>
+            )}
+            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
           </TouchableOpacity>
 
-          <View style={styles.menuDivider} />
+          <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
 
           {/* Row 6: Privacy Settings */}
           <TouchableOpacity
             style={styles.menuRow}
-            onPress={() => Alert.alert('Privacy Settings', 'Manage your privacy and data sharing preferences.')}
+            onPress={() => router.push('/privacy-settings')}
             activeOpacity={0.7}
           >
             <View style={styles.menuIconBox}>
-              <Ionicons name="lock-closed" size={20} color="#475569" />
+              <Ionicons name="lock-closed" size={20} color={colors.icon} />
             </View>
-            <Text style={styles.menuRowTitle}>Privacy Settings</Text>
-            <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+            <Text style={[styles.menuRowTitle, { color: colors.text }]}>Privacy Settings</Text>
+            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
           </TouchableOpacity>
 
-          <View style={styles.menuDivider} />
+          <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
 
           {/* Row 7: Help & Support */}
           <TouchableOpacity
@@ -570,31 +741,31 @@ export default function ProfileScreen() {
             activeOpacity={0.7}
           >
             <View style={styles.menuIconBox}>
-              <Ionicons name="help-circle" size={20} color="#475569" />
+              <Ionicons name="help-circle" size={20} color={colors.icon} />
             </View>
-            <Text style={styles.menuRowTitle}>Help & Support</Text>
-            <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+            <Text style={[styles.menuRowTitle, { color: colors.text }]}>Help & Support</Text>
+            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
           </TouchableOpacity>
 
-          <View style={styles.menuDivider} />
+          <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
 
           {/* Row 8: Dark Mode */}
           <View style={styles.menuRow}>
             <View style={styles.menuIconBox}>
-              <Ionicons name="moon" size={20} color="#475569" />
+              <Ionicons name="moon" size={20} color={colors.icon} />
             </View>
-            <Text style={styles.menuRowTitle}>Dark Mode</Text>
+            <Text style={[styles.menuRowTitle, { color: colors.text }]}>Dark Mode</Text>
             <Switch
               value={isDarkMode}
-              onValueChange={setIsDarkMode}
-              trackColor={{ false: '#E2E8F0', true: '#2563EB' }}
-              thumbColor={isDarkMode ? '#FFFFFF' : '#475569'}
-              ios_backgroundColor="#E2E8F0"
+              onValueChange={setDarkMode}
+              trackColor={{ false: colors.switchTrackOff, true: colors.primary }}
+              thumbColor={isDarkMode ? '#FFFFFF' : colors.switchThumbOff}
+              ios_backgroundColor={colors.switchTrackOff}
               style={{ transform: [{ scaleX: 0.9 }, { scaleY: 0.9 }] }}
             />
           </View>
 
-          <View style={styles.menuDivider} />
+          <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
 
           {/* Row 9: Log Out */}
           <TouchableOpacity
@@ -603,9 +774,9 @@ export default function ProfileScreen() {
             activeOpacity={0.7}
           >
             <View style={styles.menuIconBox}>
-              <Ionicons name="log-out-outline" size={22} color="#EF4444" />
+              <Ionicons name="log-out-outline" size={22} color={colors.danger} />
             </View>
-            <Text style={[styles.menuRowTitle, styles.logoutTitle]}>Log Out</Text>
+            <Text style={[styles.menuRowTitle, { color: colors.danger }]}>Log Out</Text>
           </TouchableOpacity>
         </View>
       </ScrollView>
@@ -618,28 +789,33 @@ export default function ProfileScreen() {
         onRequestClose={() => setShowLogoutModal(false)}
       >
         <TouchableOpacity
-          style={styles.modalBackdrop}
+          style={[styles.modalBackdrop, { backgroundColor: colors.modalBackdrop }]}
           activeOpacity={1}
           onPress={() => setShowLogoutModal(false)}
         >
-          <View style={styles.logoutModalCard}>
-            <View style={styles.logoutModalIconBox}>
-              <Ionicons name="log-out-outline" size={30} color="#EF4444" />
+          <View style={[styles.logoutModalCard, { backgroundColor: colors.surface }]}>
+            <View style={[styles.logoutModalIconBox, { backgroundColor: colors.dangerBg }]}>
+              <Ionicons name="log-out-outline" size={30} color={colors.danger} />
             </View>
 
-            <Text style={styles.logoutModalTitle}>Log Out</Text>
-            <Text style={styles.logoutModalMessage}>
+            <Text style={[styles.logoutModalTitle, { color: colors.text }]}>Log Out</Text>
+            <Text style={[styles.logoutModalMessage, { color: colors.textSecondary }]}>
               Are you sure you want to log out of UniMart?
             </Text>
 
             <View style={styles.logoutModalButtonsRow}>
               <TouchableOpacity
-                style={styles.cancelModalBtn}
+                style={[
+                  styles.cancelModalBtn,
+                  { backgroundColor: colors.background, borderColor: colors.border },
+                ]}
                 onPress={() => setShowLogoutModal(false)}
                 activeOpacity={0.7}
                 disabled={loggingOut}
               >
-                <Text style={styles.cancelModalBtnText}>Cancel</Text>
+                <Text style={[styles.cancelModalBtnText, { color: colors.textSecondary }]}>
+                  Cancel
+                </Text>
               </TouchableOpacity>
 
               <TouchableOpacity

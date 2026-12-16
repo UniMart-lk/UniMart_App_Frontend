@@ -22,6 +22,7 @@ import RentalAvailabilityCalendar from '../components/RentalAvailabilityCalendar
 import RentalProviderCard from '../components/RentalProviderCard';
 import RentalReviewsSection from '../components/RentalReviewsSection';
 import { getRentalDirectionsUrl } from '../utils/rentalDirections';
+import { useChat } from '@/features/chat/ChatContext';
 import { getAvailableAssetCount, getTotalAssetCount } from '../utils/rentalAssets';
 import { EMPTY_RANGE, countRangeDays } from '../utils/availabilityCalendar';
 import {
@@ -109,6 +110,7 @@ function ManageButton({ icon, label, onPress }) {
 export default function RentalDetailsScreen() {
   const router = useRouter();
   const { id: idParam } = useLocalSearchParams();
+  const { createOrGetConversation } = useChat();
 
   const rentalId = parseRentalId(idParam);
   const [rental, setRental] = useState(() => (rentalId === null ? null : getLoadedRental(rentalId)));
@@ -303,6 +305,41 @@ export default function RentalDetailsScreen() {
       console.warn('Could not share rental:', error?.message);
       Alert.alert('Could Not Share', 'Please try again.');
     }
+  };
+
+  const handleChatWithProvider = async () => {
+    const provider = rental?.provider || rental?.owner || rental?.user || {};
+    const providerProfile = provider?.userProfile || {};
+    const providerName =
+      provider?.displayName ||
+      providerProfile?.fullName ||
+      provider?.fullName ||
+      provider?.name ||
+      rental?.providerName ||
+      'Rental Provider';
+
+    const convId = await createOrGetConversation({
+      partnerId: provider?.id ?? provider?.userId ?? rental?.providerId ?? rental?.userId ?? null,
+      name: providerName,
+      role: 'seller',
+      badge: 'Rental Provider',
+      isVerified: Boolean(
+        provider?.isVerified ??
+          provider?.providerProfile?.verificationStatus === 'VERIFIED'
+      ),
+      avatar: provider?.avatar || providerProfile?.avatarUrl || null,
+      phone: provider?.contactNumber || providerProfile?.contactNumber || '',
+      item: {
+        id: rental?.id,
+        title,
+        category: 'Rental',
+        listingType: 'rental',
+        price: price || '',
+        image: imageUrls?.[0] || null,
+        location: pickupLocation || '',
+      },
+    });
+    router.push({ pathname: '/chat/[id]', params: { id: convId } });
   };
 
   const scrollToAvailability = () => {
@@ -577,6 +614,15 @@ export default function RentalDetailsScreen() {
 
       {/* 3. FIXED BOTTOM BAR */}
       <View style={styles.bottomBar}>
+        <TouchableOpacity
+          style={styles.chatProviderButton}
+          onPress={handleChatWithProvider}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="Message rental provider"
+        >
+          <Ionicons name="chatbubble-ellipses-outline" size={20} color="#2563EB" />
+        </TouchableOpacity>
         <TouchableOpacity
           style={[styles.bottomButton, styles.checkButton]}
           onPress={scrollToAvailability}
@@ -1080,6 +1126,17 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.08,
     shadowRadius: 12,
     elevation: 8,
+  },
+  chatProviderButton: {
+    width: 48,
+    height: 52,
+    borderRadius: 8,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1.5,
+    borderColor: '#BFDBFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
   },
   bottomButton: {
     flex: 1,

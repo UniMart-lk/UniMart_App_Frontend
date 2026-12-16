@@ -1,9 +1,26 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import {View,Text,StyleSheet,FlatList,TouchableOpacity,TextInput,Image,KeyboardAvoidingView,Platform,Modal,Alert, ScrollView,} from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  FlatList,
+  TouchableOpacity,
+  TextInput,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  Modal,
+  Alert,
+  ScrollView,
+  Linking,
+  RefreshControl,
+  ActivityIndicator,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { router, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { File } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useChat } from './ChatContext';
 import chatService from '../../services/chatService';
@@ -50,20 +67,27 @@ function formatTime(isoString) {
 // -------------------------------------------------------------
 export function ConversationList() {
   const insets = useSafeAreaInsets();
-  const { conversations, createOrGetConversation, refreshConversations } = useChat();
+  const { conversations, loading, refreshConversations, createOrGetConversation } = useChat();
 
   const [activeTab, setActiveTab] = useState('All'); // 'All' | 'Sellers' | 'Admins'
   const [searchQuery, setSearchQuery] = useState('');
   const [isNewChatModalOpen, setIsNewChatModalOpen] = useState(false);
   const [newSellerName, setNewSellerName] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
-      refreshConversations().catch((error) => {
+      refreshConversations({ silent: conversations.length > 0 }).catch((error) => {
         console.warn('Could not load persisted conversations:', error.message);
       });
-    }, [refreshConversations])
+    }, [refreshConversations, conversations.length])
   );
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await refreshConversations({ silent: true });
+    setRefreshing(false);
+  };
 
   // Filter conversations
   const filteredConversations = useMemo(() => {
@@ -76,7 +100,7 @@ export function ConversationList() {
       if (searchQuery.trim()) {
         const query = searchQuery.toLowerCase().trim();
         const matchName = item.name.toLowerCase().includes(query);
-        const matchItem = item.item?.title.toLowerCase().includes(query);
+        const matchItem = item.item?.title?.toLowerCase().includes(query);
         const matchLastMsg = item.messages[item.messages.length - 1]?.text.toLowerCase().includes(query);
         return matchName || matchItem || matchLastMsg;
       }
@@ -88,20 +112,21 @@ export function ConversationList() {
     router.push({ pathname: '/chat/[id]', params: { id } });
   }
 
-  function handleStartAdminChat(topic) {
-    const id = createOrGetConversation({
+  async function handleStartAdminChat(topic) {
+    const id = await createOrGetConversation({
       name: `UniMart Support (${topic})`,
       role: 'admin',
       badge: 'Official Support',
       isVerified: true,
+      topic,
     });
     setIsNewChatModalOpen(false);
     handleOpenChat(id);
   }
 
-  function handleStartSellerChat() {
+  async function handleStartSellerChat() {
     if (!newSellerName.trim()) return;
-    const id = createOrGetConversation({
+    const id = await createOrGetConversation({
       name: newSellerName.trim(),
       role: 'seller',
       badge: 'Student Seller',
@@ -201,11 +226,27 @@ export function ConversationList() {
       </View>
 
       {/* 4. Conversations List */}
+      {loading && conversations.length === 0 ? (
+        <View style={[styles.flex, styles.centerEmpty]}>
+          <ActivityIndicator size="large" color={COLORS.primary} />
+          <Text style={[styles.emptySubtitle, { marginTop: 12, marginBottom: 0 }]}>
+            Loading your conversations...
+          </Text>
+        </View>
+      ) : (
       <FlatList
         data={filteredConversations}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            colors={[COLORS.primary]}
+            tintColor={COLORS.primary}
+          />
+        }
         ListEmptyComponent={
           <View style={styles.emptyContainer}>
             <View style={styles.emptyIconCircle}>
@@ -333,6 +374,7 @@ export function ConversationList() {
           );
         }}
       />
+      )}
 
       {/* 5. Start New Chat Modal */}
       <Modal
@@ -422,24 +464,45 @@ export function ConversationList() {
 // -------------------------------------------------------------
 export function ChatScreen() {
   const { id } = useLocalSearchParams();
-  const { conversations, sendMessage, markAsRead, refreshConversation } = useChat();
+  const convId = Array.isArray(id) ? id[0] : id;
+  const {
+    conversations,
+    sendMessage,
+    markAsRead,
+    loadMessages,
+    refreshConversation,
+    setActiveConversationId,
+  } = useChat();
   const insets = useSafeAreaInsets();
 
-  const conversation = conversations.find((c) => c.id === id);
+  const conversation = conversations.find((c) => c.id === String(convId));
   const [inputText, setInputText] = useState('');
+  const [pendingAttachment, setPendingAttachment] = useState(null);
+  const [sending, setSending] = useState(false);
   const [isSendingImage, setIsSendingImage] = useState(false);
   const flatListRef = useRef(null);
 
   const isAdmin = conversation?.role === 'admin';
 
-  useEffect(() => {
-    if (!/^\d+$/.test(String(id || ''))) return;
-    refreshConversation(id).catch((error) => {
-      if (error.status !== 404) {
-        console.warn('Could not load persisted conversation:', error.message);
+  // Track active conversation for real-time updates & load message history
+  useFocusEffect(
+    useCallback(() => {
+      if (!convId) return undefined;
+      const key = String(convId);
+      setActiveConversationId(key);
+      if (/^\d+$/.test(key)) {
+        refreshConversation(key).catch((error) => {
+          if (error?.status !== 404) {
+            console.warn('Could not load persisted conversation:', error?.message);
+          }
+        });
       }
-    });
-  }, [id, refreshConversation]);
+      loadMessages(key);
+      return () => {
+        setActiveConversationId((prev) => (prev === key ? null : prev));
+      };
+    }, [convId, setActiveConversationId, refreshConversation, loadMessages])
+  );
 
   // Mark unread messages as read upon entering
   useEffect(() => {
@@ -449,12 +512,18 @@ export function ChatScreen() {
   }, [conversation, markAsRead]);
 
   async function handleSend() {
-    if (!inputText.trim() || !conversation) return;
+    if ((!inputText.trim() && !pendingAttachment) || !conversation || sending) return;
+    const textToSend = inputText;
+    const attachmentToSend = pendingAttachment;
+    setInputText('');
+    setPendingAttachment(null);
+    setSending(true);
     try {
-      await sendMessage(conversation.id, inputText);
-      setInputText('');
+      await sendMessage(conversation.id, textToSend, attachmentToSend);
     } catch (error) {
-      Alert.alert('Message not sent', error.message || 'Please try again.');
+      Alert.alert('Message not sent', error?.message || 'Please try again.');
+    } finally {
+      setSending(false);
     }
   }
 
@@ -518,6 +587,88 @@ export function ChatScreen() {
       { text: 'Take a photo', onPress: () => handlePickImage('camera') },
       { text: 'Cancel', style: 'cancel' },
     ]);
+  }
+
+  async function handleCallPartner() {
+    if (!conversation) return;
+    if (isAdmin) {
+      Alert.alert(
+        'UniMart Helpdesk',
+        'Support inquiries are handled directly in this chat or via support@unimart.lk.'
+      );
+      return;
+    }
+    const phone = conversation.phone?.trim();
+    if (!phone) {
+      Alert.alert(
+        'Phone Unavailable',
+        `${conversation.name} has not shared a phone number. Please message them here.`
+      );
+      return;
+    }
+    const telUrl = `tel:${phone.replace(/\s+/g, '')}`;
+    try {
+      await Linking.openURL(telUrl);
+    } catch {
+      Alert.alert('Call Unavailable', `Could not open dialer for ${phone}.`);
+    }
+  }
+
+  function handleViewItem() {
+    const item = conversation?.item;
+    if (!item?.id) {
+      Alert.alert('Listing Unavailable', 'No linked listing found for this conversation.');
+      return;
+    }
+    const isRental =
+      item.listingType === 'rental' ||
+      String(item.category || '').toLowerCase().includes('rental');
+    router.push({
+      pathname: isRental ? '/rentalDetails' : '/productDetails',
+      params: { id: item.id },
+    });
+  }
+
+  async function handlePickAttachment() {
+    try {
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/*,application/pdf';
+        input.onchange = () => {
+          const picked = input.files?.[0];
+          if (!picked) return;
+          const isImage = picked.type.startsWith('image/');
+          const objectUrl = URL.createObjectURL(picked);
+          setPendingAttachment({
+            uri: objectUrl,
+            type: isImage ? 'image' : 'file',
+            name: picked.name || 'Attachment',
+          });
+        };
+        input.click();
+        return;
+      }
+
+      const result = await File.pickFileAsync({
+        multipleFiles: false,
+        mimeTypes: ['image/*', 'application/pdf'],
+      });
+      if (result && !result.canceled && result.result) {
+        const pickedFile = result.result;
+        const mime = String(pickedFile.type || '').toLowerCase();
+        const name = pickedFile.name || 'Attachment';
+        const isImage =
+          mime.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(name);
+        setPendingAttachment({
+          uri: pickedFile.uri,
+          type: isImage ? 'image' : 'file',
+          name,
+        });
+      }
+    } catch (err) {
+      console.warn('Attachment pick cancelled or failed:', err?.message);
+    }
   }
 
   // Quick inquiry chips based on role
@@ -604,18 +755,39 @@ export function ChatScreen() {
           </View>
         </View>
 
+        {/* Call / Action Icon */}
+        <TouchableOpacity
+          style={styles.headerActionBtn}
+          onPress={handleCallPartner}
+          accessibilityRole="button"
+          accessibilityLabel={isAdmin ? 'Support info' : `Call ${conversation.name}`}
+        >
+          <Ionicons
+            name={isAdmin ? 'shield-outline' : 'call-outline'}
+            size={20}
+            color={COLORS.primary}
+          />
+        </TouchableOpacity>
       </View>
 
       {/* 2. Item Banner (if chatting with a seller about a product or rental) */}
       {conversation.item && (
         <View style={styles.itemBanner}>
-          <Image source={{ uri: conversation.item.image }} style={styles.itemBannerImg} />
+          {conversation.item.image ? (
+            <Image source={{ uri: conversation.item.image }} style={styles.itemBannerImg} />
+          ) : (
+            <View style={[styles.itemBannerImg, { alignItems: 'center', justifyContent: 'center' }]}>
+              <Ionicons name="pricetag-outline" size={20} color={COLORS.textMuted} />
+            </View>
+          )}
           <View style={styles.flex}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <View style={styles.categoryMiniPill}>
                 <Text style={styles.categoryMiniPillText}>{conversation.item.category}</Text>
               </View>
-              <Text style={styles.itemBannerPrice}>{conversation.item.price}</Text>
+              {conversation.item.price ? (
+                <Text style={styles.itemBannerPrice}>{conversation.item.price}</Text>
+              ) : null}
             </View>
             <Text style={styles.itemBannerTitle} numberOfLines={1}>
               {conversation.item.title}
@@ -632,14 +804,9 @@ export function ChatScreen() {
 
           <TouchableOpacity
             style={styles.itemBannerAction}
-            onPress={() =>
-              router.push({
-                pathname: '/productDetails',
-                params: { id: conversation.item.id },
-              })
-            }
+            onPress={handleViewItem}
             accessibilityRole="button"
-            accessibilityLabel={`View ${conversation.item.title} details`}
+            accessibilityLabel={`View ${conversation.item.title}`}
           >
             <Text style={styles.itemBannerActionText}>View</Text>
           </TouchableOpacity>
@@ -690,14 +857,42 @@ export function ChatScreen() {
                   </View>
                 )}
 
+                {/* Attachment preview if present */}
                 {item.imageUrl ? (
                   <Image
                     source={{ uri: item.imageUrl }}
-                    style={styles.messageImage}
+                    style={styles.messageAttachmentImage}
                     resizeMode="cover"
                     accessibilityLabel="Image attachment"
                   />
-                ) : (
+                ) : item.attachment?.uri ? (
+                  item.attachment.type === 'image' ? (
+                    <Image
+                      source={{ uri: item.attachment.uri }}
+                      style={styles.messageAttachmentImage}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <View style={[styles.messageAttachmentFile, isMe && styles.messageAttachmentFileMe]}>
+                      <Ionicons
+                        name="document-text-outline"
+                        size={16}
+                        color={isMe ? '#FFFFFF' : COLORS.primary}
+                      />
+                      <Text
+                        style={[
+                          styles.messageAttachmentName,
+                          isMe && { color: '#FFFFFF' },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {item.attachment.name || 'Attachment'}
+                      </Text>
+                    </View>
+                  )
+                ) : null}
+
+                {item.text ? (
                   <Text
                     style={[
                       styles.messageText,
@@ -711,7 +906,7 @@ export function ChatScreen() {
                   >
                     {item.text}
                   </Text>
-                )}
+                ) : null}
 
                 <View style={styles.messageFooter}>
                   <Text
@@ -724,9 +919,17 @@ export function ChatScreen() {
                   </Text>
                   {isMe && (
                     <Ionicons
-                      name={item.isRead ? 'checkmark-done' : 'checkmark'}
+                      name={
+                        item.status === 'failed'
+                          ? 'alert-circle-outline'
+                          : item.status === 'sending'
+                            ? 'time-outline'
+                            : item.isRead
+                              ? 'checkmark-done'
+                              : 'checkmark'
+                      }
                       size={13}
-                      color="#BFDBFE"
+                      color={item.status === 'failed' ? '#FCA5A5' : '#BFDBFE'}
                       style={{ marginLeft: 3 }}
                     />
                   )}
@@ -756,14 +959,39 @@ export function ChatScreen() {
         </ScrollView>
       </View>
 
+      {/* Pending Attachment Preview */}
+      {pendingAttachment && (
+        <View style={styles.pendingAttachmentBar}>
+          {pendingAttachment.type === 'image' ? (
+            <Image
+              source={{ uri: pendingAttachment.uri }}
+              style={styles.pendingAttachmentThumb}
+            />
+          ) : (
+            <View style={styles.pendingAttachmentIcon}>
+              <Ionicons name="document-text-outline" size={20} color={COLORS.primary} />
+            </View>
+          )}
+          <Text style={styles.pendingAttachmentName} numberOfLines={1}>
+            {pendingAttachment.name}
+          </Text>
+          <TouchableOpacity
+            onPress={() => setPendingAttachment(null)}
+            accessibilityLabel="Remove attachment"
+          >
+            <Ionicons name="close-circle" size={20} color={COLORS.textMuted} />
+          </TouchableOpacity>
+        </View>
+      )}
+
       {/* 5. Message Input Composer */}
       <View style={styles.composerContainer}>
         <TouchableOpacity
           style={styles.composerAttachBtn}
-          onPress={showImageOptions}
+          onPress={conversation?.isPersistent ? showImageOptions : handlePickAttachment}
           disabled={isSendingImage}
           accessibilityRole="button"
-          accessibilityLabel={isSendingImage ? 'Sending image' : 'Send an image'}
+          accessibilityLabel={isSendingImage ? 'Sending image' : 'Attach photo or document'}
         >
           <Ionicons
             name={isSendingImage ? 'time-outline' : 'image-outline'}
@@ -774,7 +1002,16 @@ export function ChatScreen() {
 
         <TextInput style={styles.composerInput} placeholder={isAdmin ? 'Message UniMart Support...' : 'Message seller...'} placeholderTextColor={COLORS.textMuted} value={inputText} onChangeText={setInputText} multiline maxLength={1000}/>
 
-        <TouchableOpacity style={[styles.sendBtn, !inputText.trim() && styles.sendBtnDisabled]} disabled={!inputText.trim()} onPress={handleSend} accessibilityRole="button" accessibilityLabel="Send message">
+        <TouchableOpacity
+          style={[
+            styles.sendBtn,
+            (!inputText.trim() && !pendingAttachment) || sending ? styles.sendBtnDisabled : null,
+          ]}
+          disabled={(!inputText.trim() && !pendingAttachment) || sending}
+          onPress={handleSend}
+          accessibilityRole="button"
+          accessibilityLabel="Send message"
+        >
           <Ionicons name="send" size={18} color="#FFFFFF" />
         </TouchableOpacity>
       </View>
@@ -1460,5 +1697,61 @@ const styles = StyleSheet.create({
   },
   sendBtnDisabled: {
     opacity: 0.4,
+  },
+  messageAttachmentImage: {
+    width: 210,
+    height: 150,
+    borderRadius: 10,
+    marginBottom: 6,
+    backgroundColor: '#E2E8F0',
+  },
+  messageAttachmentFile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: COLORS.primaryLight,
+    marginBottom: 6,
+  },
+  messageAttachmentFileMe: {
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  messageAttachmentName: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.text,
+    maxWidth: 165,
+  },
+  pendingAttachmentBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    gap: 10,
+  },
+  pendingAttachmentThumb: {
+    width: 36,
+    height: 36,
+    borderRadius: 6,
+    backgroundColor: '#E2E8F0',
+  },
+  pendingAttachmentIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 6,
+    backgroundColor: COLORS.primaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingAttachmentName: {
+    flex: 1,
+    fontSize: 13,
+    color: COLORS.text,
+    fontWeight: '500',
   },
 });

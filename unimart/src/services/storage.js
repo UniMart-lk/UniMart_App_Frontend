@@ -7,6 +7,10 @@ const ONBOARDING_COMPLETED_KEY = 'unimart_onboarding_completed';
 const HAS_ACCOUNT_KEY = 'unimart_has_account';
 const PROFILE_COMPLETED_KEY = 'unimart_profile_completed';
 const USER_BADGE_TYPE_KEY = 'unimart_user_badge_type';
+const THEME_MODE_KEY = 'unimart_theme_mode';
+const PRIVACY_SETTINGS_KEY = 'unimart_privacy_settings';
+const NOTIFICATION_PREFS_KEY = 'unimart_notification_prefs';
+const READ_NOTIFICATION_IDS_KEY = 'unimart_read_notification_ids';
 
 /**
  * Check if SecureStore is available on the current platform
@@ -267,5 +271,83 @@ export async function hasExistingAccount() {
   } catch (error) {
     console.error('Error checking existing account:', error);
     return false;
+  }
+}
+
+async function setStorageItem(key, value) {
+  try {
+    if (isSecureStoreAvailable) {
+      await SecureStore.setItemAsync(key, value);
+    } else {
+      localStorage.setItem(key, value);
+    }
+    return true;
+  } catch (error) {
+    console.error(`Error saving ${key}:`, error);
+    return false;
+  }
+}
+
+async function getStorageItem(key) {
+  try {
+    return isSecureStoreAvailable
+      ? await SecureStore.getItemAsync(key)
+      : localStorage.getItem(key);
+  } catch (error) {
+    console.error(`Error reading ${key}:`, error);
+    return null;
+  }
+}
+
+export async function saveThemeMode(mode) {
+  return await setStorageItem(THEME_MODE_KEY, mode === 'dark' ? 'dark' : 'light');
+}
+
+export async function getThemeMode() {
+  const val = await getStorageItem(THEME_MODE_KEY);
+  return val === 'dark' ? 'dark' : 'light';
+}
+
+export async function savePrivacySettings(settings) {
+  return await setStorageItem(PRIVACY_SETTINGS_KEY, JSON.stringify(settings));
+}
+
+export async function getPrivacySettings() {
+  const raw = await getStorageItem(PRIVACY_SETTINGS_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveNotificationPrefs(prefs) {
+  return await setStorageItem(NOTIFICATION_PREFS_KEY, JSON.stringify(prefs));
+}
+
+export async function getNotificationPrefs() {
+  const raw = await getStorageItem(NOTIFICATION_PREFS_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveReadNotificationIds(ids) {
+  const list = Array.isArray(ids) ? ids.slice(0, 100) : [];
+  return await setStorageItem(READ_NOTIFICATION_IDS_KEY, JSON.stringify(list));
+}
+
+export async function getReadNotificationIds() {
+  const raw = await getStorageItem(READ_NOTIFICATION_IDS_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
 }

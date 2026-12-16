@@ -278,9 +278,10 @@ export default function StudentDetailsScreen() {
   const [profileType, setProfileType] = useState('Student provider');
   const [profilePhotoUrl, setProfilePhotoUrl] = useState(null);
 
-  // Student Buyer dropdown fields
+  // Student Buyer / Student Provider university fields
   const [selectedUniversity, setSelectedUniversity] = useState('');
   const [selectedFaculty, setSelectedFaculty] = useState('');
+  const [studentRegNumber, setStudentRegNumber] = useState('');
   const [pickerModal, setPickerModal] = useState(null); // null | 'university' | 'faculty'
 
   // Normal Buyer fields (non-university email)
@@ -298,9 +299,6 @@ export default function StudentDetailsScreen() {
   // Profile completion & admin verification status
   const [isProfileCompleted, setIsProfileCompleted] = useState(false);
   const [providerVerificationStatus, setProviderVerificationStatus] = useState('PENDING');
-
-  // Accordion state: Collapsed by default as in screenshot
-  const [isAccordionOpen, setIsAccordionOpen] = useState(false);
 
   // Loading & Modal states
   const [saving, setSaving] = useState(false);
@@ -323,7 +321,7 @@ export default function StudentDetailsScreen() {
   }, [email]);
   const isStudentBuyer = !isProvider && hasUniEmail;
   const isNormalBuyer = !isProvider && !hasUniEmail;
-  const showUniversitySection = isStudentProvider && hasUniEmail;
+  const showUniversityDropdowns = isStudentBuyer || isStudentProvider;
   const availableFaculties = useMemo(
     () => getFacultiesForUniversity(selectedUniversity),
     [selectedUniversity]
@@ -407,7 +405,7 @@ export default function StudentDetailsScreen() {
       if (hasRealName) {
         setFullName(rawName);
       } else {
-        setFullName(isExt || (!isProv && !parsed.isMatched) ? (rawName || '') : regNumber);
+        setFullName(isExt || isProv || !parsed.isMatched ? (rawName || '') : regNumber);
       }
 
       // Check if student ID document is uploaded (for students)
@@ -442,8 +440,14 @@ export default function StudentDetailsScreen() {
       }
 
       const hasUni = isUniversityEmail(userEmail);
-      const savedUni = stored?.userProfile?.university || (parsed.isMatched ? parsed.university : '');
-      const savedFaculty = stored?.userProfile?.faculty || (parsed.isMatched ? parsed.faculty : '');
+      const isStudProvAccount = isProv && !isExt;
+      const savedUni = isStudProvAccount
+        ? (stored?.userProfile?.university || '')
+        : (stored?.userProfile?.university || (parsed.isMatched ? parsed.university : ''));
+      const savedFaculty = isStudProvAccount
+        ? (stored?.userProfile?.faculty || '')
+        : (stored?.userProfile?.faculty || (parsed.isMatched ? parsed.faculty : ''));
+      const savedRegNo = stored?.userProfile?.universityIdNumber || '';
       const savedNic = stored?.userProfile?.nicNumber || '';
       const savedDob = stored?.userProfile?.dateOfBirth
         ? String(stored.userProfile.dateOfBirth).slice(0, 10)
@@ -452,6 +456,7 @@ export default function StudentDetailsScreen() {
 
       setSelectedUniversity(savedUni);
       setSelectedFaculty(savedFaculty);
+      setStudentRegNumber(savedRegNo);
       setNicNumber(savedNic);
       setDateOfBirth(savedDob);
 
@@ -464,7 +469,7 @@ export default function StudentDetailsScreen() {
       }
 
       // Completed check:
-      // - Student provider (with uni email): requires real full name AND uploaded student ID
+      // - Student provider: requires full name, contact, university, faculty, registration number, and uploaded student ID
       // - External provider: requires real full name
       // - Student buyer (normal user with uni email): requires full name, contact, university, faculty
       // - Normal buyer (normal user with normal email): requires full name, contact, ID number, date of birth
@@ -488,10 +493,14 @@ export default function StudentDetailsScreen() {
               stored?.userProfile?.isCompleted
           )
         );
-      } else if (!isExt && hasUni) {
+      } else if (isStudProvAccount) {
         setIsProfileCompleted(
           Boolean(
             hasRealName &&
+              savedPhone.trim() &&
+              savedUni.trim() &&
+              savedFaculty.trim() &&
+              savedRegNo.trim() &&
               existingId &&
               existingId.trim() &&
               stored?.userProfile?.isCompleted
@@ -501,7 +510,10 @@ export default function StudentDetailsScreen() {
         setIsProfileCompleted(
           Boolean(
             hasRealName &&
-              (stored?.userProfile?.isCompleted || storedBadge === 'EXTERNAL_PROVIDER')
+              savedPhone.trim() &&
+              existingId &&
+              existingId.trim() &&
+              stored?.userProfile?.isCompleted
           )
         );
       }
@@ -623,8 +635,8 @@ export default function StudentDetailsScreen() {
       return;
     }
 
-    // 2. Student Buyer validations (normal user with university email)
-    if (isStudentBuyer) {
+    // 2. University & Faculty validations (Student Buyer or Student Provider)
+    if (showUniversityDropdowns) {
       if (!selectedUniversity.trim()) {
         Alert.alert('University Required', 'Please select your university.');
         return;
@@ -653,15 +665,10 @@ export default function StudentDetailsScreen() {
       }
     }
 
-    // 4. Student Provider ID evidence validation
-    if (showUniversitySection) {
-      if (!studentEvidenceFile || !studentEvidenceFile.trim()) {
-        Alert.alert(
-          'Student ID Required',
-          'Please upload your Student ID or enrolment evidence to verify your student profile.'
-        );
-        return;
-      }
+    // 4. Student Provider university registration number validation
+    if (isStudentProvider && !studentRegNumber.trim()) {
+      Alert.alert('Registration Number Required', 'Please enter your student registration number.');
+      return;
     }
 
     // 5. Provider validations (both Student Provider and External Provider)
@@ -672,6 +679,15 @@ export default function StudentDetailsScreen() {
       }
       if (!serviceArea.trim()) {
         Alert.alert('Required', 'Please enter your Service / Pickup Area.');
+        return;
+      }
+      if (!studentEvidenceFile || !studentEvidenceFile.trim()) {
+        Alert.alert(
+          isExternalProvider ? 'National ID Required' : 'Student ID Required',
+          isExternalProvider
+            ? 'Please upload your National ID or enrolment evidence to verify your external provider profile.'
+            : 'Please upload your Student ID or enrolment evidence to verify your student profile.'
+        );
         return;
       }
     }
@@ -685,20 +701,13 @@ export default function StudentDetailsScreen() {
         providerDisplayName: isProvider ? providerDisplayName.trim() : null,
         serviceArea: isProvider ? serviceArea.trim() : null,
         description: isProvider ? aboutService.trim() : null,
-        university: isStudentBuyer
-          ? selectedUniversity.trim()
-          : showUniversitySection
-            ? parsedUni.university
-            : null,
-        faculty: isStudentBuyer
-          ? selectedFaculty.trim()
-          : showUniversitySection
-            ? parsedUni.faculty
-            : null,
-        department: showUniversitySection ? parsedUni.department : null,
-        intakeBatch: showUniversitySection ? parsedUni.intakeBatch : null,
-        studentRegistrationNumber: showUniversitySection ? parsedUni.regNumber : null,
-        studentEvidenceUrl: showUniversitySection ? (studentEvidenceFile ? studentEvidenceFile.trim() : null) : null,
+        university: showUniversityDropdowns ? selectedUniversity.trim() : null,
+        faculty: showUniversityDropdowns ? selectedFaculty.trim() : null,
+        department: null,
+        intakeBatch: null,
+        studentRegistrationNumber: isStudentProvider ? studentRegNumber.trim() : null,
+        studentEvidenceUrl: isStudentProvider ? (studentEvidenceFile ? studentEvidenceFile.trim() : null) : null,
+        identityEvidenceUrl: isExternalProvider ? (studentEvidenceFile ? studentEvidenceFile.trim() : null) : null,
         nicNumber: isNormalBuyer ? nicNumber.trim() : null,
         dateOfBirth: isNormalBuyer ? dateOfBirth.trim() : null,
         profilePictureUrl: profilePhotoUrl,
@@ -860,7 +869,7 @@ export default function StudentDetailsScreen() {
                 />
               </View>
               <Text style={styles.fieldHelperText}>
-                {showUniversitySection && fullName.toUpperCase() === parsedUni.regNumber.toUpperCase()
+                {hasUniEmail && fullName.toUpperCase() === parsedUni.regNumber.toUpperCase()
                   ? 'Default is registration number. Please enter your real full name to verify.'
                   : 'Changes to your verified name require review.'}
               </Text>
@@ -920,9 +929,15 @@ export default function StudentDetailsScreen() {
               </View>
             </View>
 
-            {/* Student Buyer Fields: University & Faculty Dropdowns */}
-            {isStudentBuyer && (
+            {/* Student Buyer & Student Provider Fields: University & Faculty Dropdowns (+ Reg No for Student Provider) */}
+            {showUniversityDropdowns && (
               <>
+                {isStudentProvider && (
+                  <Text style={[styles.sectionHeaderTitle, { marginTop: 8, marginBottom: 12 }]}>
+                    UNIVERSITY DETAILS
+                  </Text>
+                )}
+
                 <View style={styles.fieldGroup}>
                   <Text style={styles.fieldLabel}>University</Text>
                   <TouchableOpacity
@@ -971,6 +986,22 @@ export default function StudentDetailsScreen() {
                     <Ionicons name="chevron-down" size={18} color="#64748B" />
                   </TouchableOpacity>
                 </View>
+
+                {isStudentProvider && (
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>Student Registration Number</Text>
+                    <View style={styles.inputBox}>
+                      <TextInput
+                        style={styles.textInput}
+                        value={studentRegNumber}
+                        onChangeText={setStudentRegNumber}
+                        placeholder="e.g. 22CSE0373"
+                        placeholderTextColor="#94A3B8"
+                        autoCapitalize="characters"
+                      />
+                    </View>
+                  </View>
+                )}
               </>
             )}
 
@@ -1069,17 +1100,19 @@ export default function StudentDetailsScreen() {
               <Text style={styles.infoCalloutText}>
                 {isProvider
                   ? 'Your provider type is linked to your verified identity and cannot be changed here.'
-                  : showUniversitySection
+                  : isStudentBuyer
                   ? 'Student buyers must keep a student profile. Your account type cannot be changed here.'
                   : 'Your account type is linked to your profile and cannot be changed here.'}
               </Text>
             </View>
 
-            {/* 6. STUDENT ID ATTACHMENT SECTION (Shown only when registered with a university email) */}
-            {showUniversitySection && (
+            {/* 6. ID / EVIDENCE ATTACHMENT SECTION (Shown for Student Providers and External Providers) */}
+            {isProvider && (
               <View style={styles.fieldGroup}>
                 <Text style={styles.fieldLabel}>
-                  Student ID or Enrolment Evidence{' '}
+                  {isExternalProvider
+                    ? 'National ID or Enrolment Evidence'
+                    : 'Student ID or Enrolment Evidence'}{' '}
                   {!studentEvidenceFile && <Text style={{ color: '#EF4444' }}>* (Required)</Text>}
                 </Text>
                 <TouchableOpacity
@@ -1089,13 +1122,21 @@ export default function StudentDetailsScreen() {
                   ]}
                   onPress={() => {
                     Alert.alert(
-                      'Student ID Upload',
-                      'Choose a PDF document or clear photo of your student ID card or official enrolment letter.',
+                      isExternalProvider ? 'National ID Upload' : 'Student ID Upload',
+                      isExternalProvider
+                        ? 'Choose a PDF document or clear photo of your National ID card or official enrolment evidence.'
+                        : 'Choose a PDF document or clear photo of your student ID card or official enrolment letter.',
                       [
                         {
                           text: 'Choose PDF / Image',
                           onPress: () => {
-                            const docName = `Student_ID_${parsedUni.regNumber}.pdf`;
+                            const baseLabel = isExternalProvider
+                              ? (fullName.trim() || 'External')
+                              : (studentRegNumber.trim() || 'Student');
+                            const safeName = baseLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
+                            const docName = isExternalProvider
+                              ? `National_ID_${safeName}.pdf`
+                              : `Student_ID_${safeName}.pdf`;
                             setStudentEvidenceFile(docName);
                             Alert.alert('Document Attached', `${docName} has been attached.`);
                           },
@@ -1126,12 +1167,17 @@ export default function StudentDetailsScreen() {
                       ]}
                       numberOfLines={1}
                     >
-                      {studentEvidenceFile || 'Upload Student ID card'}
+                      {studentEvidenceFile ||
+                        (isExternalProvider
+                          ? 'Upload National ID or evidence'
+                          : 'Upload Student ID card')}
                     </Text>
                     <Text style={styles.idSubtitle}>
                       {studentEvidenceFile
                         ? 'PDF, PNG or JPG • Attached & Verified'
-                        : 'PDF, PNG or JPG • Required to verify student badge'}
+                        : isExternalProvider
+                          ? 'PDF, PNG or JPG • Required to verify external provider'
+                          : 'PDF, PNG or JPG • Required to verify student badge'}
                     </Text>
                   </View>
                   <View style={styles.idCheckBadge}>
@@ -1142,70 +1188,6 @@ export default function StudentDetailsScreen() {
                     )}
                   </View>
                 </TouchableOpacity>
-              </View>
-            )}
-
-            {/* 7. COLLAPSIBLE ACCORDION: University details · Protected (Shown only when registered with a university email) */}
-            {showUniversitySection && (
-              <View style={styles.accordionContainer}>
-                <TouchableOpacity
-                  style={styles.accordionHeader}
-                  onPress={() => setIsAccordionOpen(!isAccordionOpen)}
-                  activeOpacity={0.7}
-                >
-                  <Ionicons
-                    name={isAccordionOpen ? 'caret-down' : 'caret-forward'}
-                    size={14}
-                    color="#64748B"
-                    style={{ marginRight: 6 }}
-                  />
-                  <Text style={styles.accordionTitle}>University details · Protected</Text>
-                </TouchableOpacity>
-
-                {/* Expanded details automatically filled from email */}
-                {isAccordionOpen && (
-                  <View style={styles.accordionContent}>
-                    {/* University */}
-                    <View style={styles.detailRow}>
-                      <Text style={styles.detailLabel}>University</Text>
-                      <Text style={styles.detailValue}>{parsedUni.university}</Text>
-                    </View>
-
-                    {/* Faculty */}
-                    <View style={styles.detailRow}>
-                      <Text style={styles.detailLabel}>Faculty</Text>
-                      <Text style={styles.detailValue}>{parsedUni.faculty}</Text>
-                    </View>
-
-                    {/* Department / Programme */}
-                    <View style={styles.detailRow}>
-                      <Text style={styles.detailLabel}>Department / Programme</Text>
-                      <Text style={styles.detailValue}>{parsedUni.department}</Text>
-                    </View>
-
-                    {/* Intake / Batch */}
-                    <View style={styles.detailRow}>
-                      <Text style={styles.detailLabel}>Intake / Batch</Text>
-                      <Text style={styles.detailValue}>
-                        {parsedUni.intakeBatch} ({parsedUni.intakeFull})
-                      </Text>
-                    </View>
-
-                    {/* Student registration number */}
-                    <View style={styles.detailRow}>
-                      <Text style={styles.detailLabel}>Student registration number</Text>
-                      <Text style={styles.detailValue}>{parsedUni.regNumber}</Text>
-                    </View>
-
-                    {/* Need a correction */}
-                    <View style={styles.correctionBox}>
-                      <Text style={styles.correctionTitle}>Need a correction?</Text>
-                      <Text style={styles.correctionMessage}>
-                        Identity changes need a new verification review.
-                      </Text>
-                    </View>
-                  </View>
-                )}
               </View>
             )}
 

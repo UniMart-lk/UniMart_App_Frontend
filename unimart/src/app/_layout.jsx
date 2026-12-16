@@ -2,19 +2,31 @@ import React from 'react';
 import { Stack } from 'expo-router';
 import { ChatProvider } from '@/features/chat/ChatContext';
 import { RentalDraftProvider } from '@/features/rentals/context/RentalDraftContext';
+import { ThemeProvider, useAppTheme } from '@/context/ThemeContext';
 
-export default function RootLayout() {
+function RootNavigator() {
+  const { colors } = useAppTheme();
+
   return (
-    <ChatProvider>
-    <RentalDraftProvider>
     <Stack
       screenOptions={{
         headerShown: false,
         animation: 'fade',
+        contentStyle: { backgroundColor: colors.background },
       }}
     />
-    </RentalDraftProvider>
-    </ChatProvider>
+  );
+}
+
+export default function RootLayout() {
+  return (
+    <ThemeProvider>
+      <ChatProvider>
+        <RentalDraftProvider>
+          <RootNavigator />
+        </RentalDraftProvider>
+      </ChatProvider>
+    </ThemeProvider>
   );
 }
 
