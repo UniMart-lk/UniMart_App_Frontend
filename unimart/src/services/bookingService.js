@@ -6,13 +6,14 @@ class BookingService {
    * Protected with concurrency locking in the backend
    * @param {Object} params - { rentalListingId, startDate, endDate }
    */
-  async createBooking({ rentalListingId, startDate, endDate }) {
+  async createBooking({ rentalListingId, startDate, endDate, selectedAddons }) {
     return await apiRequest('/bookings', {
       method: 'POST',
       body: JSON.stringify({
         rentalListingId,
         startDate: typeof startDate === 'string' ? startDate : startDate.toISOString(),
         endDate: typeof endDate === 'string' ? endDate : endDate.toISOString(),
+        ...(Array.isArray(selectedAddons) && selectedAddons.length > 0 ? { selectedAddons } : {}),
       }),
     });
   }
