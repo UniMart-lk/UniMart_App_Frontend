@@ -50,7 +50,7 @@ export function warmResponseImages(value) {
         imageField.test(key) &&
         /\/storage\/v1\/object\/public\/.+\.(?:jpe?g|png|webp)(?:\?|$)/i.test(item)
       ) {
-        urls.add(item);
+        urls.add(photoPreview(item) || item);
       }
       return;
     }

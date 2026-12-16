@@ -370,3 +370,12 @@ export async function getReadNotificationIds() {
     return [];
   }
 }
+
+export async function getChatCutoffs(userId) {
+  const stored = await getStorageItem(`chat.clearedThrough.${userId}`);
+  return stored ? JSON.parse(stored) : {};
+}
+
+export async function saveChatCutoffs(userId, cutoffs) {
+  return setStorageItem(`chat.clearedThrough.${userId}`, JSON.stringify(cutoffs));
+}

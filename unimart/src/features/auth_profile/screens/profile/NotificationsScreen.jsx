@@ -1,5 +1,6 @@
 import React, { useState, useCallback } from 'react';
 import {
+  Alert,
   View,
   Text,
   StyleSheet,
@@ -80,15 +81,19 @@ export default function NotificationsScreen() {
     }, [loadData])
   );
 
-  const handleNotificationPress = async (item) => {
+  const handleNotificationPress = (item) => {
     if (!item.isRead) {
       setNotifications((prev) =>
         prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n))
       );
-      await markNotificationAsRead(item.id);
+      markNotificationAsRead(item.id).catch(error => {
+        console.warn('Could not update notification read status:', error.message);
+      });
     }
     if (item.route) {
       router.push(item.route);
+    } else {
+      Alert.alert(item.title, item.message);
     }
   };
 
@@ -129,7 +134,7 @@ export default function NotificationsScreen() {
           ]}
         >
           <Ionicons
-            name={isProviderNotif ? 'clipboard-outline' : 'calendar-outline'}
+            name={item.type === 'NEW_MESSAGE' ? 'chatbubble-ellipses-outline' : isProviderNotif ? 'clipboard-outline' : item.type === 'student_booking' ? 'calendar-outline' : 'notifications-outline'}
             size={18}
             color="#FFFFFF"
           />
