@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Platform, ActivityIndicator, Share } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, ActivityIndicator, Share } from 'react-native';
+import BottomNav from '../../../components/BottomNav';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -51,7 +52,7 @@ const DESCRIPTION_PREVIEW_CHARACTERS = 180;
 // Shown in place of the details when the rental cannot be displayed
 function RentalUnavailable({ title, message, onGoBack, onBrowseRentals, onRetry }) {
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
       <View style={styles.centered}>
         <Ionicons name="alert-circle-outline" size={48} color="#94A3B8" />
@@ -87,6 +88,7 @@ function RentalUnavailable({ title, message, onGoBack, onBrowseRentals, onRetry 
           <Text style={styles.browseButtonText}>Browse Rentals</Text>
         </TouchableOpacity>
       </View>
+      <BottomNav activeTab="rentals" />
     </SafeAreaView>
   );
 }
@@ -216,12 +218,13 @@ export default function RentalDetailsScreen() {
   if (!rental) {
     if (loading || !loadError) {
       return (
-        <SafeAreaView style={styles.safeArea}>
+        <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
           <StatusBar style="dark" />
           <View style={styles.centered}>
             <ActivityIndicator size="large" color="#2563EB" />
             <Text style={styles.errorText}>Loading rental...</Text>
           </View>
+          <BottomNav activeTab="rentals" />
         </SafeAreaView>
       );
     }
@@ -355,7 +358,7 @@ export default function RentalDetailsScreen() {
   const openOwnerRoute = (pathname) => router.push({ pathname, params: { id: String(rental.id) } });
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['bottom', 'left', 'right']}>
+    <SafeAreaView style={styles.safeArea} edges={['left', 'right']}>
       <StatusBar style="light" />
 
       <ScrollView ref={scrollRef} showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
@@ -650,6 +653,7 @@ export default function RentalDetailsScreen() {
         onClose={() => setIsBookModalVisible(false)}
         rental={rental}
       />
+      <BottomNav activeTab="rentals" />
     </SafeAreaView>
   );
 }
@@ -681,9 +685,8 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#FFFFFF',
   },
-  // Room for the fixed bottom bar
   scrollContent: {
-    paddingBottom: 110,
+    paddingBottom: 20,
   },
 
   // --- IMAGE STYLES ---
@@ -1108,17 +1111,13 @@ const styles = StyleSheet.create({
 
   // --- FIXED BOTTOM BOOKING BAR STYLES ---
   bottomBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     backgroundColor: '#FFFFFF',
     paddingHorizontal: 20,
     paddingTop: 12,
-    paddingBottom: Platform.OS === 'ios' ? 28 : 14,
+    paddingBottom: 14,
     borderTopWidth: 1,
     borderTopColor: '#E2E8F0',
     shadowColor: '#0F172A',
