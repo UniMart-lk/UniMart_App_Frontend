@@ -87,6 +87,26 @@ export function parseSpecifications(specifications) {
   return { labelled, features };
 }
 
+const FUEL_POLICY_LABELS = {
+  full_to_full: 'Full-to-Full',
+  same_to_same: 'Same-to-Same',
+  included: 'Fuel Included',
+};
+
+function parseStructuredSpecs(specifications) {
+  const raw = text(specifications);
+  if (!raw.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.__unimartRentalMeta === 1) {
+      return parsed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 /**
  * Up to three tiles under the price: condition first, then transmission and fuel when the provider named them,
  * otherwise the vehicle / equipment type and the number of units.
@@ -96,7 +116,29 @@ export function parseSpecifications(specifications) {
  */
 export function getRentalHighlights(rental, { typeLabel, totalUnits }) {
   const isEquipment = rental?.itemType === 'EQUIPMENT';
-  const { labelled } = parseSpecifications(isEquipment ? rental?.equipment?.specifications : rental?.vehicle?.specifications);
+  const rawSpecs = isEquipment ? rental?.equipment?.specifications : rental?.vehicle?.specifications;
+  const structured = parseStructuredSpecs(rawSpecs);
+  if (structured) {
+    const candidates = [
+      { key: 'condition', label: 'Condition', value: text(rental?.condition), icon: 'checkmark-circle' },
+      {
+        key: 'transmission',
+        label: isEquipment ? 'Capacity' : 'Transmission',
+        value: isEquipment ? text(structured.capacitySpec) : text(structured.transmission),
+        icon: isEquipment ? 'cube' : 'settings',
+      },
+      {
+        key: 'fuel',
+        label: isEquipment ? 'Type' : 'Fuel Policy',
+        value: isEquipment ? typeLabel || '' : FUEL_POLICY_LABELS[structured.fuelPolicy] || 'Full-to-Full',
+        icon: isEquipment ? 'construct' : 'flash',
+      },
+      { key: 'units', label: 'Units', value: totalUnits > 0 ? String(totalUnits) : '', icon: 'layers' },
+    ];
+    return candidates.filter((item) => item.value).slice(0, 3);
+  }
+
+  const { labelled } = parseSpecifications(rawSpecs);
   const find = (label) => labelled.find((item) => item.label.toLowerCase() === label.toLowerCase())?.value ?? '';
 
   const candidates = [
@@ -117,7 +159,30 @@ export function getRentalHighlights(rental, { typeLabel, totalUnits }) {
  */
 export function getSpecificationRows(rental, { typeLabel, categoryName, totalUnits }) {
   const isEquipment = rental?.itemType === 'EQUIPMENT';
-  const { labelled, features } = parseSpecifications(isEquipment ? rental?.equipment?.specifications : rental?.vehicle?.specifications);
+  const rawSpecs = isEquipment ? rental?.equipment?.specifications : rental?.vehicle?.specifications;
+  const structured = parseStructuredSpecs(rawSpecs);
+  if (structured) {
+    const rows = isEquipment
+      ? [
+          { label: 'Equipment Type', value: typeLabel || '' },
+          { label: 'Category', value: categoryName },
+          { label: 'Capacity / Spec', value: text(structured.capacitySpec) },
+        ]
+      : [
+          { label: 'Vehicle Type', value: typeLabel || '' },
+          { label: 'Make & Model', value: text(rental?.vehicle?.makeModel) },
+          { label: 'Transmission', value: text(structured.transmission) },
+          { label: 'Fuel Policy', value: FUEL_POLICY_LABELS[structured.fuelPolicy] || '' },
+        ];
+    if (text(structured.specsText)) {
+      rows.push({ label: 'Details', value: text(structured.specsText) });
+    }
+    rows.push({ label: 'Condition', value: text(rental?.condition) });
+    if (totalUnits > 0) rows.push({ label: 'Units', value: `${totalUnits} ${totalUnits === 1 ? 'unit' : 'units'}` });
+    return rows.filter((row) => row.value);
+  }
+
+  const { labelled, features } = parseSpecifications(rawSpecs);
   const rows = isEquipment
     ? [
         { label: 'Equipment Type', value: typeLabel || '' },

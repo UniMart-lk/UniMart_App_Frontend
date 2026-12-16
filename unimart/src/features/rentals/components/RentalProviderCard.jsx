@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { getStarIcons } from './RentalCard';
 import { formatMemberSince, getInitials } from '../utils/rentalDetails';
@@ -18,7 +18,7 @@ const PROVIDER_TYPES = {
  * @param {{ displayName: string, providerType: string, verificationStatus: string, overallRating: number,
  *   totalReviews: number, createdAt?: string }} props.provider
  */
-export default function RentalProviderCard({ provider }) {
+export default function RentalProviderCard({ provider, onViewProfile }) {
   if (!provider) return null;
 
   const name = typeof provider.displayName === 'string' && provider.displayName.trim() ? provider.displayName.trim() : 'Provider';
@@ -77,6 +77,17 @@ export default function RentalProviderCard({ provider }) {
             )}
           </View>
         </View>
+        {onViewProfile ? (
+          <TouchableOpacity
+            onPress={onViewProfile}
+            hitSlop={8}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={`View ${name} profile`}
+          >
+            <Text style={styles.viewProfileText}>View Profile</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
       {memberSince ? <Text style={styles.memberSince}>{`Member since ${memberSince}`}</Text> : null}
     </View>
@@ -165,5 +176,11 @@ const styles = StyleSheet.create({
     marginTop: 10,
     fontSize: 13,
     color: '#64748B',
+  },
+  viewProfileText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#2563EB',
+    marginLeft: 8,
   },
 });
