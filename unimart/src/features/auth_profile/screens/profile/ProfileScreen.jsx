@@ -219,10 +219,23 @@ export default function ProfileScreen() {
         user?.userProfile?.dateOfBirth &&
         isCompletedFlag
     );
-  } else if (!isExternal && hasUniEmail) {
-    isProfileCompleted = Boolean(hasRealFullName && hasUploadedStudentId && isCompletedFlag);
+  } else if (!isExternal) {
+    isProfileCompleted = Boolean(
+      hasRealFullName &&
+        hasContact &&
+        user?.userProfile?.university?.trim() &&
+        user?.userProfile?.faculty?.trim() &&
+        user?.userProfile?.universityIdNumber?.trim() &&
+        hasUploadedStudentId &&
+        isCompletedFlag
+    );
   } else {
-    isProfileCompleted = Boolean(hasRealFullName && isCompletedFlag);
+    isProfileCompleted = Boolean(
+      hasRealFullName &&
+        hasContact &&
+        hasUploadedStudentId &&
+        isCompletedFlag
+    );
   }
 
   // Providers require Admin approval (verificationStatus === 'VERIFIED') before badges unlock
