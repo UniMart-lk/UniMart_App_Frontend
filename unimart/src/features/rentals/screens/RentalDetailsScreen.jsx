@@ -31,7 +31,6 @@ import {
 import bookingService from '../../../services/bookingService';
 import { formatVehicleType, getRentalPriceParts, getValidImageUrl } from '../components/RentalCard';
 import PickupAerialPreview from '../components/PickupAerialPreview';
-import RentalAssetSummary from '../components/RentalAssetSummary';
 import BookRentalModal from '../components/BookRentalModal';
 import RentalImageCarousel from '../components/RentalImageCarousel';
 import RentalAvailabilityCalendar from '../components/RentalAvailabilityCalendar';
@@ -122,6 +121,7 @@ export default function RentalDetailsScreen() {
   const [loading, setLoading] = useState(rentalId !== null);
   const [loadError, setLoadError] = useState(null);
   const [reportVisible, setReportVisible] = useState(false);
+  const [isStartingChat, setIsStartingChat] = useState(false);
   const [isOwner, setIsOwner] = useState(null);
   const [savingStatus, setSavingStatus] = useState(false);
   const [descriptionExpanded, setDescriptionExpanded] = useState(false);
@@ -290,40 +290,52 @@ export default function RentalDetailsScreen() {
   };
 
   const handleChatWithProvider = async () => {
-    if (!canContact) return;
-    const provider = rental?.provider || rental?.owner || rental?.user || {};
-    const providerProfile = provider?.userProfile || {};
-    const providerName =
-      provider?.displayName ||
-      providerProfile?.fullName ||
-      provider?.fullName ||
-      provider?.name ||
-      rental?.providerName ||
-      'Rental Provider';
-    const price = `${priceAmount}${pricePeriod ? ` / ${pricePeriod}` : ''}`;
+    if (!canContact || isStartingChat) return;
+    setIsStartingChat(true);
+    try {
+      const provider = rental?.provider || rental?.owner || rental?.user || {};
+      const providerProfile = provider?.userProfile || {};
+      const providerName =
+        provider?.displayName ||
+        providerProfile?.fullName ||
+        provider?.fullName ||
+        provider?.name ||
+        rental?.providerName ||
+        'Rental Provider';
+      const price = `${priceAmount}${pricePeriod ? ` / ${pricePeriod}` : ''}`;
 
-    const convId = await createOrGetConversation({
-      partnerId: provider?.id ?? provider?.userId ?? rental?.providerId ?? rental?.userId ?? null,
-      name: String(providerName),
-      role: 'seller',
-      badge: 'Rental Provider',
-      isVerified: Boolean(
-        provider?.isVerified ??
-          provider?.providerProfile?.verificationStatus === 'VERIFIED'
-      ),
-      avatar: provider?.avatar || providerProfile?.avatarUrl || null,
-      phone: provider?.contactNumber || providerProfile?.contactNumber || '',
-      item: {
-        id: rental?.id,
-        title: toText(rental?.title) || 'Rental Item',
-        category: 'Rental',
-        listingType: 'rental',
-        price,
-        image: getRentalImageUrls(rental, getValidImageUrl)[0] || null,
-        location: pickupLocation || '',
-      },
-    });
-    router.push({ pathname: '/chat/[id]', params: { id: convId } });
+      const convId = await createOrGetConversation({
+        partnerId: provider?.id ?? provider?.userId ?? rental?.providerId ?? rental?.userId ?? null,
+        name: String(providerName),
+        role: 'seller',
+        badge: 'Rental Provider',
+        isVerified: Boolean(
+          provider?.isVerified ??
+            provider?.providerProfile?.verificationStatus === 'VERIFIED'
+        ),
+        avatar: provider?.avatar || providerProfile?.avatarUrl || null,
+        phone: provider?.contactNumber || providerProfile?.contactNumber || '',
+        item: {
+          id: rental?.id,
+          title: toText(rental?.title) || 'Rental Item',
+          category: 'Rental',
+          listingType: 'rental',
+          price,
+          image: getRentalImageUrls(rental, getValidImageUrl)[0] || null,
+          location: pickupLocation || '',
+        },
+      });
+      router.push({ pathname: '/chat/[id]', params: { id: convId } });
+    } catch (error) {
+      Alert.alert(
+        error?.status === 401 || error?.message?.toLowerCase().includes('sign in')
+          ? 'Sign in required'
+          : 'Chat unavailable',
+        error?.message || 'Could not start a conversation with this provider.'
+      );
+    } finally {
+      setIsStartingChat(false);
+    }
   };
 
   const handleOpenRequestModal = () => {
@@ -527,16 +539,6 @@ export default function RentalDetailsScreen() {
       ? meta.includedKmPerDay * rentalDays
       : null;
 
-  const stickySubParts = [];
-  if (totalIncludedKm) stickySubParts.push(`Includes ${totalIncludedKm} km`);
-  if (meta.freeItems?.length > 0) stickySubParts.push(meta.freeItems[0]);
-  const stickySubText =
-    stickySubParts.length > 0
-      ? stickySubParts.join(' · ')
-      : rentalDays > 0
-      ? `${rentalDays} ${rentalDays === 1 ? 'day' : 'days'} selected`
-      : 'Select dates below';
-
   return (
     <SafeAreaView style={styles.safeArea} edges={['left', 'right']}>
       <StatusBar style="light" />
@@ -594,6 +596,19 @@ export default function RentalDetailsScreen() {
               </Text>
             </View>
           </View>
+
+          {canRent && isAvailableNow ? (
+            <TouchableOpacity
+              style={styles.rentalRequestInlineBtn}
+              onPress={handleOpenRequestModal}
+              accessibilityRole="button"
+              accessibilityLabel="Send a rent request"
+              activeOpacity={0.85}
+            >
+              <Ionicons name="paper-plane-outline" size={18} color="#FFFFFF" />
+              <Text style={styles.rentalRequestInlineText}>Send a rent request</Text>
+            </TouchableOpacity>
+          ) : null}
 
           {/* 3. Clear Pricing & Mileage Strip */}
           <View style={styles.pricingStrip}>
@@ -881,10 +896,6 @@ export default function RentalDetailsScreen() {
               <Text style={styles.emptyMuted}>No specifications provided</Text>
             )}
 
-            {!booked ? (
-              <RentalAssetSummary assets={rental.assets} style={styles.assetSummary} showAssetList />
-            ) : null}
-
             {description ? (
               <View style={styles.descWrap}>
                 <Text style={styles.sectionTitle}>Description</Text>
@@ -947,12 +958,6 @@ export default function RentalDetailsScreen() {
                     : undefined
                 }
               />
-              {!isOwner ? (
-                <TouchableOpacity style={styles.messageProviderBtn} onPress={handleChatWithProvider}>
-                  <Ionicons name="chatbubble-ellipses-outline" size={16} color="#1E293B" />
-                  <Text style={styles.messageProviderText}>Message Provider</Text>
-                </TouchableOpacity>
-              ) : null}
             </View>
           ) : null}
 
@@ -965,50 +970,42 @@ export default function RentalDetailsScreen() {
 
       {/* Sticky actions for the owner and rental visitors */}
       {isOwner ? (
-        <View style={styles.bottomBar}>
+        <View style={listingStyles.bottomBar}>
           <TouchableOpacity
-            style={[listingStyles.ownerActionBtn, styles.ownerButton, savingStatus && listingStyles.ownerActionBtnDisabled]}
+            style={[listingStyles.ownerActionBtn, savingStatus && listingStyles.ownerActionBtnDisabled]}
             accessibilityRole="button"
             disabled={savingStatus}
             onPress={toggleAvailability}
           >
             <Ionicons name={markAvailable ? 'checkmark-circle-outline' : 'calendar-outline'} size={20} color="#FFFFFF" />
-            <Text style={styles.actionLabel} numberOfLines={1} adjustsFontSizeToFit>
+            <Text style={styles.ownerActionLabel} numberOfLines={1} adjustsFontSizeToFit>
               {savingStatus ? 'Saving...' : markAvailable ? 'Mark as Available' : 'Mark as Booked'}
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={[listingStyles.ownerActionBtn, styles.ownerButton]}
+            style={listingStyles.ownerActionBtn}
             accessibilityRole="button"
             disabled={savingStatus}
             onPress={() => openOwnerRoute('/editRental')}
           >
             <Ionicons name="create-outline" size={20} color="#FFFFFF" />
-            <Text style={styles.actionLabel} numberOfLines={1} adjustsFontSizeToFit>Edit Details</Text>
+            <Text style={styles.ownerActionLabel} numberOfLines={1} adjustsFontSizeToFit>Edit Details</Text>
           </TouchableOpacity>
         </View>
       ) : canContact ? (
-        <View style={styles.bottomBar}>
-          <View style={styles.bottomPriceCol}>
-            <View style={styles.bottomTotalRow}>
-              <Text style={styles.bottomTotalAmount}>
-                {estimatedTotal !== null ? formatLkr(estimatedTotal) : priceAmount}
-              </Text>
-              <Text style={styles.bottomTotalDays}>
-                {rentalDays > 0 ? `/ ${rentalDays} ${rentalDays === 1 ? 'day' : 'days'}` : pricePeriod}
-              </Text>
-            </View>
-            <Text style={styles.bottomSubText} numberOfLines={1}>
-              {stickySubText}
-            </Text>
-          </View>
+        <View style={listingStyles.bottomBar}>
           <TouchableOpacity
-            style={[styles.requestRentBtn, !canRent && styles.disabledBtn]}
-            onPress={handleOpenRequestModal}
-            disabled={!canRent}
+            style={[listingStyles.chatBtn, isStartingChat && styles.chatButtonDisabled]}
+            onPress={handleChatWithProvider}
+            disabled={isStartingChat}
+            accessibilityRole="button"
+            accessibilityLabel="Chat with seller"
             activeOpacity={0.85}
           >
-            <Text style={styles.requestRentBtnText}>{canRent ? 'Request to Rent' : 'Booked'}</Text>
+            <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" style={styles.chatButtonIcon} />
+            <Text style={listingStyles.chatBtnText}>
+              {isStartingChat ? 'Opening chat...' : 'Chat with Seller'}
+            </Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={listingStyles.reportBtn}
@@ -1142,7 +1139,7 @@ const styles = StyleSheet.create({
   browseButton: { paddingHorizontal: 18, paddingVertical: 9 },
   browseButtonText: { color: '#2563EB', fontWeight: '600', fontSize: 13 },
 
-  scrollContent: { paddingBottom: 100 },
+  scrollContent: { paddingBottom: 20 },
   imageSection: { position: 'relative' },
   topGradient: { position: 'absolute', top: 0, left: 0, right: 0, height: 100 },
   topActions: {
@@ -1452,8 +1449,6 @@ const styles = StyleSheet.create({
   specLabel: { fontSize: 12, color: '#64748B', fontWeight: '500' },
   specValue: { fontSize: 12, color: '#0F172A', fontWeight: '700', flex: 1, textAlign: 'right' },
   emptyMuted: { fontSize: 12, color: '#94A3B8', marginTop: 4 },
-  assetSummary: { marginTop: 12 },
-
   descWrap: { marginTop: 16 },
   descriptionText: { fontSize: 13, color: '#475569', lineHeight: 20, marginTop: 6 },
   readMoreText: { fontSize: 12, fontWeight: '700', color: '#2563EB', marginTop: 6 },
@@ -1472,50 +1467,20 @@ const styles = StyleSheet.create({
   },
   locationNoteText: { flex: 1, fontSize: 11, color: '#1E3A8A', lineHeight: 16 },
 
-  messageProviderBtn: {
+  ownerActionLabel: { ...listingStyles.chatBtnText, flexShrink: 1, textAlign: 'center' },
+  rentalRequestInlineBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    marginTop: 10,
-    paddingVertical: 10,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
-  },
-  messageProviderText: { fontSize: 13, fontWeight: '600', color: '#0F172A' },
-
-  ownerButton: { flex: 1, paddingHorizontal: 8 },
-  actionLabel: { ...listingStyles.chatBtnText, flexShrink: 1, textAlign: 'center' },
-  bottomBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    backgroundColor: 'rgba(255,255,255,0.97)',
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-  },
-  bottomPriceCol: { flex: 1 },
-  bottomTotalRow: { flexDirection: 'row', alignItems: 'baseline', gap: 4 },
-  bottomTotalAmount: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
-  bottomTotalDays: { fontSize: 12, fontWeight: '500', color: '#64748B' },
-  bottomSubText: { fontSize: 11, fontWeight: '600', color: '#047857', marginTop: 1 },
-  requestRentBtn: {
-    backgroundColor: '#2563EB',
-    paddingHorizontal: 20,
+    gap: 8,
+    marginTop: 14,
     paddingVertical: 13,
     borderRadius: 12,
+    backgroundColor: '#2563EB',
   },
-  requestRentBtnText: { fontSize: 14, fontWeight: '700', color: '#FFFFFF' },
-
+  rentalRequestInlineText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  chatButtonDisabled: { opacity: 0.7 },
+  chatButtonIcon: { marginRight: 8 },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.5)',
