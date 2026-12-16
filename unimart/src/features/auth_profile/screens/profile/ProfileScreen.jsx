@@ -1,3 +1,4 @@
+import { getCachedUser } from '../../../../services/storage';
 import React, { useState, useCallback } from 'react';
 import {
   View,
@@ -48,7 +49,7 @@ export default function ProfileScreen() {
   const { isDarkMode, setDarkMode, colors } = useAppTheme();
   const { unreadTotal: chatUnreadTotal, refreshUnreadCount } = useChat();
 
-  const [user, setUser] = useState(null);
+  const [user, setUser] = useState(getCachedUser);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -57,7 +58,6 @@ export default function ProfileScreen() {
   const [liveRentalsCount, setLiveRentalsCount] = useState(0);
   const [backendMessagesCount, setBackendMessagesCount] = useState(0);
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
-  const [failedAvatarUri, setFailedAvatarUri] = useState(null);
   const [providerStats, setProviderStats] = useState(null);
 
   const unreadMessagesCount =
@@ -104,15 +104,16 @@ export default function ProfileScreen() {
     if (isRefresh) setRefreshing(true);
     try {
       // 1. Check local device completion flag & stored badge
-      const comp = await authService.isProfileCompleted();
-      const badge = await authService.getStoredBadgeType();
+      const [comp, badge, stored] = await Promise.all([
+        authService.isProfileCompleted(), authService.getStoredBadgeType(), authService.getStoredUser(),
+      ]);
       if (comp) setProfileCompletedLocal(true);
       if (badge) setStoredBadge(badge);
 
       let resolvedUser = null;
 
       // 2. Try locally cached user
-      const stored = await authService.getStoredUser();
+
       if (stored) {
         resolvedUser = stored;
         setUser(stored);
@@ -331,7 +332,7 @@ export default function ProfileScreen() {
     null;
 
   const trimmedAvatarUri = typeof rawAvatarUri === 'string' ? rawAvatarUri.trim() : '';
-  const showRemoteAvatar = isValidAvatarUri(trimmedAvatarUri) && failedAvatarUri !== trimmedAvatarUri;
+  const showRemoteAvatar = isValidAvatarUri(trimmedAvatarUri);
 
   const listingsCount = Number(
     providerStats?.soldItemsCount ??
@@ -404,7 +405,6 @@ export default function ProfileScreen() {
               source={showRemoteAvatar ? { uri: trimmedAvatarUri } : DEFAULT_AVATAR_IMAGE}
               style={[styles.avatarImage, { backgroundColor: colors.border }]}
               resizeMode="cover"
-              onError={() => setFailedAvatarUri(trimmedAvatarUri)}
             />
             {/* Circular badge on avatar: shown for providers once profile is completed & admin verified */}
             {isProvider && isAccountVerified && (

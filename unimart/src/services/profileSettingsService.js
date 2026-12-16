@@ -1,3 +1,4 @@
+import { notificationRoute } from './notificationService';
 import { apiRequest } from './api';
 import bookingService from './bookingService';
 import { homeService } from './homeService';
@@ -111,11 +112,11 @@ export async function fetchNotifications({ isProvider = false } = {}) {
         return {
           id,
           title: n.title || 'UniMart Notification',
-          message: n.message || n.body || '',
+          message: n.content || n.message || n.body || '',
           createdAt: n.createdAt || new Date().toISOString(),
           isRead: Boolean(n.isRead || n.read || readSet.has(id)),
           type: n.type || 'general',
-          route: n.route || (n.type?.includes('provider') ? '/providerBookings' : '/myBookings'),
+          route: notificationRoute(n),
         };
       });
       const unreadCount =
