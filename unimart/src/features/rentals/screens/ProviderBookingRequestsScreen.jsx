@@ -1,3 +1,4 @@
+import Image from '../../../components/AppImage';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -14,7 +15,6 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { Image } from 'expo-image';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import BottomNav from '@/components/BottomNav';
@@ -44,7 +44,7 @@ function RenterAvatar({ name, url, size = 44 }) {
   const circle = { width: size, height: size, borderRadius: size / 2 };
   if (imageUrl !== null && failedUrl !== imageUrl) {
     return (
-      <Image
+      <Image avatar
         source={{ uri: imageUrl }}
         style={circle}
         contentFit="cover"
@@ -203,7 +203,7 @@ function RequestDetailsSheet({ request, busyAction, onClose, onRespond, onOpenLi
               accessibilityHint="Opens the rental listing"
             >
               {imageUrl ? (
-                <Image source={{ uri: imageUrl }} style={styles.listingThumb} contentFit="cover" cachePolicy="memory-disk" />
+                <Image rental source={{ uri: imageUrl }} style={styles.listingThumb} contentFit="cover" cachePolicy="memory-disk" />
               ) : (
                 <View style={[styles.listingThumb, styles.thumbPlaceholder]}>
                   <Ionicons name="image-outline" size={22} color="#94A3B8" />

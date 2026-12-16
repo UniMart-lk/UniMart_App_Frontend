@@ -1,3 +1,4 @@
+import Image from '../../../components/AppImage';
 import React, { useState } from 'react';
 import {
   View,
@@ -8,7 +9,6 @@ import {
   Modal,
   TouchableWithoutFeedback,
   ScrollView,
-  Image,
   Switch,
   Alert,
   Platform,

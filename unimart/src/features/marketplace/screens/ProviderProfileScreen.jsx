@@ -1,8 +1,8 @@
+import Image from '../../../components/AppImage';
 import React, { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Image,
   ScrollView,
   Share,
   StyleSheet,
@@ -16,6 +16,8 @@ import * as Linking from 'expo-linking';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import ProductCard from '../components/ProductCard';
 import providerService from '../../../services/providerService';
+import ReviewAvatar from '../components/ReviewAvatar';
+import ReviewActions, { useEditableReviews } from '../components/ReviewActions';
 import BottomNav from '../../../components/BottomNav';
 import { useChat } from '../../chat/ChatContext';
 
@@ -90,6 +92,7 @@ export default function ProviderProfileScreen() {
 
   const isExternalProvider = provider?.providerType === 'EXTERNAL_PROVIDER';
   const isVerified = provider?.verificationStatus === 'VERIFIED';
+  const editable = useEditableReviews(provider?.reviews);
   const reviews = provider?.reviews || [];
   const rating = Number(provider?.rating) || 0;
   const totalReviews = provider?.totalReviews ?? reviews.length;
@@ -210,7 +213,7 @@ export default function ProviderProfileScreen() {
           <View style={styles.identitySection}>
             <View style={styles.avatarWrapper}>
               {provider?.avatarUrl ? (
-                <Image source={{ uri: provider.avatarUrl }} style={styles.avatar} />
+                <Image avatar source={{ uri: provider.avatarUrl }} style={styles.avatar} />
               ) : (
                 <View style={[styles.avatar, styles.avatarFallback]}>
                   <Ionicons name="person" size={36} color="#64748B" />
@@ -407,7 +410,7 @@ export default function ProviderProfileScreen() {
                     >
                       <View style={styles.rentalImageBox}>
                         {rental.imageUrl ? (
-                          <Image source={{ uri: rental.imageUrl }} style={styles.rentalImage} />
+                          <Image rental source={{ uri: rental.imageUrl }} style={styles.rentalImage} />
                         ) : (
                           <View style={[styles.rentalImage, styles.avatarFallback]}>
                             <Ionicons name="car-outline" size={28} color="#94A3B8" />
@@ -441,15 +444,12 @@ export default function ProviderProfileScreen() {
                   {reviews.map((review) => (
                     <View key={review.id} style={styles.reviewCard}>
                       <View style={styles.reviewerRow}>
-                        {review.reviewerAvatar ? (
-                          <Image source={{ uri: review.reviewerAvatar }} style={styles.reviewerAvatar} />
-                        ) : (
-                          <View style={[styles.reviewerAvatar, styles.reviewerFallback]}>
-                            <Text style={styles.reviewerInitial}>
-                              {review.reviewerName?.charAt(0)?.toUpperCase() || 'U'}
-                            </Text>
-                          </View>
-                        )}
+                        <ReviewAvatar
+                          review={review}
+                          style={styles.reviewerAvatar}
+                          fallbackStyle={styles.reviewerFallback}
+                          initialStyle={styles.reviewerInitial}
+                        />
                         <View style={styles.reviewerInfo}>
                           <Text style={styles.reviewerName}>{review.reviewerName}</Text>
                           <View style={styles.reviewRatingRow}>
@@ -467,6 +467,7 @@ export default function ProviderProfileScreen() {
                       <Text style={styles.reviewComment}>
                         {review.comment || 'No written review.'}
                       </Text>
+                      {editable[review.id] && <ReviewActions review={review} onChanged={loadProfile} />}
                     </View>
                   ))}
                 </View>

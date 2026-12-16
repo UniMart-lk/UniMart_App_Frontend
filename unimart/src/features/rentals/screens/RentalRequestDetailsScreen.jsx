@@ -1,8 +1,8 @@
+import Image from '../../../components/AppImage';
 import React, { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { Image } from 'expo-image';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import { getRentalErrorMessage, getRentalRequest } from '../services/rentalService';
@@ -172,12 +172,12 @@ export default function RentalRequestDetailsScreen() {
         >
           <View style={styles.itemRow}>
             {showImage ? (
-              <Image
+              <Image rental
                 source={{ uri: imageUrl }}
                 style={styles.thumb}
                 contentFit="cover"
                 cachePolicy="memory-disk"
-                transition={150}
+
                 onError={() => setFailedImage(imageUrl)}
               />
             ) : (

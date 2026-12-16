@@ -1,3 +1,4 @@
+import Image from '../../components/AppImage';
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import {
   View,
@@ -6,7 +7,6 @@ import {
   FlatList,
   TouchableOpacity,
   TextInput,
-  Image,
   KeyboardAvoidingView,
   Platform,
   Modal,
@@ -283,7 +283,7 @@ export function ConversationList() {
             >
               {/* Avatar + Status Indicator */}
               <View style={styles.avatarWrapper}>
-                <Image source={{ uri: item.avatar }} style={styles.avatarImage} />
+                <Image avatar source={{ uri: item.avatar }} style={styles.avatarImage} />
                 <View
                   style={[
                     styles.onlineDot,
@@ -719,7 +719,7 @@ export function ChatScreen() {
         </TouchableOpacity>
 
         {/* User / Admin Avatar & Info */}
-        <Image source={{ uri: conversation.avatar }} style={styles.chatHeaderAvatar} />
+        <Image avatar source={{ uri: conversation.avatar }} style={styles.chatHeaderAvatar} />
 
         <View style={styles.flex}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
@@ -833,7 +833,7 @@ export function ChatScreen() {
               ]}
             >
               {!isMe && (
-                <Image
+                <Image avatar
                   source={{ uri: conversation.avatar }}
                   style={styles.messagePartnerAvatar}
                 />

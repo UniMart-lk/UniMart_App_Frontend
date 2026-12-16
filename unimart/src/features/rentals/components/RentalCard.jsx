@@ -1,6 +1,7 @@
+import Image from '../../../components/AppImage';
 import React, { useState } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
-import { Image } from 'expo-image';
+import FavoriteHeart from '../../../components/FavoriteHeart';
 import { Ionicons } from '@expo/vector-icons';
 import { getAvailableAssetCount, getTotalAssetCount } from '../utils/rentalAssets';
 import { describeSearchAvailability } from '../utils/rentalSearch';
@@ -132,7 +133,7 @@ const PROVIDER_BADGES = {
   EXTERNAL_PROVIDER: { icon: 'earth', label: 'External provider', style: 'externalBadge' },
 };
 
-function RentalCard({ item, onPress }) {
+function RentalCard({ item, onPress, isFavorite, onToggleFavorite }) {
   const title = (typeof item?.title === 'string' ? item.title.trim() : '') || 'Untitled rental';
   const price = formatRentalPrice(item?.rentalPrice, item?.rentalPeriod);
   const priceParts = getRentalPriceParts(item?.rentalPrice, item?.rentalPeriod);
@@ -144,7 +145,9 @@ function RentalCard({ item, onPress }) {
   // Search results describe availability with what the backend checked (requested dates or current status);
   // other rentals use their asset records. Hidden when there is nothing reliable to show.
   // Shown as the status ("Available", "Booked", "Unavailable") followed by the unit count, e.g. "Available · 2 of 3 units"
-  const availability = item?.search ? describeSearchAvailability(item.search) : getAssetAvailability(item?.assets);
+  const availability = item?.status === 'BOOKED'
+    ? describeSearchAvailability({ availabilityBasis: 'BOOKED' })
+    : item?.search ? describeSearchAvailability(item.search) : getAssetAvailability(item?.assets);
   const noneAvailable = availability?.tone === 'none';
 
   // Provider rating (search results include the public provider summary); "New" until the first review
@@ -176,12 +179,12 @@ function RentalCard({ item, onPress }) {
         <View style={[styles.image, styles.imagePlaceholder]}>
           {/* Loading cue: a static icon (no state, no animation) that the image covers as it fades in */}
           <Ionicons name="image-outline" size={32} color="#CBD5E1" />
-          <Image
+          <Image rental
             source={{ uri: imageUrl }}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
             cachePolicy="memory-disk"
-            transition={200}
+
             recyclingKey={imageRecyclingKey}
             onError={() => setFailedImage({ item, url: imageUrl })}
           />
@@ -199,7 +202,7 @@ function RentalCard({ item, onPress }) {
 
         {priceParts ? (
           <View style={styles.pricePill}>
-            <Text style={styles.priceText}>
+            <Text style={styles.priceText} numberOfLines={1} adjustsFontSizeToFit>
               {priceParts.period ? `${priceParts.amount}/${priceParts.period}` : priceParts.amount}
             </Text>
           </View>
@@ -235,10 +238,8 @@ function RentalCard({ item, onPress }) {
                 accessible
                 accessibilityLabel={reviews > 0 ? `Rated ${rating.toFixed(1)} out of 5 from ${reviews} reviews` : 'No reviews yet'}
               >
-                {getStarIcons(reviews > 0 ? rating : 0).map((icon, index) => (
-                  <Ionicons key={index} name={icon} size={14} color={reviews > 0 ? '#F59E0B' : '#CBD5E1'} />
-                ))}
-                <Text style={styles.ratingText}>{ratingText}</Text>
+                <Ionicons name={reviews > 0 ? 'star' : 'star-outline'} size={14} color="#F59E0B" />
+                <Text style={styles.ratingText} numberOfLines={1} adjustsFontSizeToFit>{ratingText}</Text>
               </View>
             ) : (
               <View />
@@ -270,6 +271,9 @@ function RentalCard({ item, onPress }) {
         .join(', ')}
     >
       {cardContent}
+      {onToggleFavorite && (
+        <FavoriteHeart saved={isFavorite} onToggle={() => onToggleFavorite(item.id)} />
+      )}
     </Pressable>
   );
 }
@@ -279,12 +283,11 @@ export default React.memo(RentalCard);
 
 const styles = StyleSheet.create({
   card: {
+    width: '48%',
     backgroundColor: '#FFFFFF',
-    borderRadius: 12,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    marginHorizontal: 16,
-    marginBottom: 16,
     // Clips the image to the card's rounded corners
     overflow: 'hidden',
     // Soft shadow from the design (iOS / Android)
@@ -299,8 +302,8 @@ const styles = StyleSheet.create({
   },
   image: {
     width: '100%',
-    height: 190,
-    // Shown while the image loads, then the image fades in over it (same colour as the no-image placeholder)
+    aspectRatio: 1,
+    // Match the no-image placeholder while the preview loads.
     backgroundColor: '#F1F5F9',
   },
   imagePlaceholder: {
@@ -314,18 +317,17 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
   },
   content: {
-    paddingTop: 12,
-    paddingBottom: 14,
-    paddingHorizontal: 14,
+    padding: 10,
   },
   title: {
-    fontSize: 16,
+    fontSize: 14,
     fontWeight: '600',
     color: '#0F172A',
-    lineHeight: 22,
+    lineHeight: 18,
   },
   // Green price tag from the design
   pricePill: {
+    maxWidth: '100%',
     alignSelf: 'flex-start',
     marginTop: 8,
     backgroundColor: '#10B981',
@@ -365,7 +367,7 @@ const styles = StyleSheet.create({
   },
   availabilityText: {
     flexShrink: 1,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '500',
     color: '#334155',
   },
@@ -386,8 +388,9 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   ratingText: {
+    flexShrink: 1,
     marginLeft: 4,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
     color: '#334155',
   },
@@ -396,7 +399,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginLeft: 8,
     paddingVertical: 4,
-    paddingHorizontal: 10,
+    paddingHorizontal: 6,
     borderRadius: 999,
   },
   providerBadgeIcon: {

@@ -10,7 +10,6 @@ import {
   Platform,
   Modal,
   Alert,
-  Image,
   ActivityIndicator,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
@@ -19,11 +18,12 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
-import authService from '@/services/authService';
+import authService from '../../../../services/authService';
+import AppImage from '../../../../components/AppImage';
 import {
   SRI_LANKAN_UNIVERSITIES,
   getFacultiesForUniversity,
-} from '@/constants/sriLankanUniversities';
+} from '../../../../constants/sriLankanUniversities';
 
 // All 8 Sabaragamuwa University Faculties and their Departments
 export const UNIVERSITY_FACULTIES = {
@@ -293,7 +293,7 @@ export default function StudentDetailsScreen() {
   const [serviceArea, setServiceArea] = useState('Belihuloya');
   const [aboutService, setAboutService] = useState('Study essentials and affordable rentals for students.');
 
-  // Student Evidence File: null by default so it's always verified
+  const [selectedEvidence, setSelectedEvidence] = useState(null);
   const [studentEvidenceFile, setStudentEvidenceFile] = useState(null);
 
   // Profile completion & admin verification status
@@ -408,13 +408,11 @@ export default function StudentDetailsScreen() {
         setFullName(isExt || isProv || !parsed.isMatched ? (rawName || '') : regNumber);
       }
 
-      // Check if student ID document is uploaded (for students)
-      const existingId = stored?.userProfile?.studentEvidenceUrl || stored?.providerProfile?.verificationDocUrl;
-      if (existingId && existingId.trim()) {
-        setStudentEvidenceFile(existingId.trim());
-      } else {
-        setStudentEvidenceFile(null);
-      }
+      const existingId = stored?.providerProfile?.verificationDocUrl || stored?.userProfile?.studentEvidenceUrl;
+      // Earlier versions saved a generated filename without uploading a document.
+      setStudentEvidenceFile(existingId?.startsWith('user-verification-documents/') || /^https?:\/\//i.test(existingId)
+        ? 'Verification document (' + existingId.split('.').pop().split('?')[0].toUpperCase() + ')'
+        : null);
 
       // Provider details
       if (stored?.providerProfile?.displayName) {
@@ -534,6 +532,40 @@ export default function StudentDetailsScreen() {
       active = false;
     };
   }, []);
+
+  const chooseEvidence = async source => {
+    try {
+      const result = source === 'files'
+        ? await DocumentPicker.getDocumentAsync({
+            type: ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'],
+            copyToCacheDirectory: true,
+            multiple: false,
+          })
+        : await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            quality: 0.9,
+            preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+          });
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      const name = asset.name || asset.fileName || asset.uri.split('/').pop() || 'evidence';
+      const types = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+      const mimeType = asset.mimeType && asset.mimeType !== 'application/octet-stream'
+        ? asset.mimeType : types[name.split('.').pop().toLowerCase()];
+      if (!Object.values(types).includes(mimeType)) {
+        Alert.alert('Unsupported file', 'Choose a PDF, JPEG, PNG or WebP file.');
+        return;
+      }
+      if ((asset.size ?? asset.fileSize) > 8 * 1024 * 1024) {
+        Alert.alert('File too large', 'Choose a document up to 8 MB.');
+        return;
+      }
+      setSelectedEvidence({ uri: asset.uri, file: asset.file, name, mimeType });
+      setStudentEvidenceFile(name);
+    } catch (error) {
+      Alert.alert('Could not select document', error.message || 'Please try again.');
+    }
+  };
 
   const handleChooseProfilePhoto = async (source) => {
     try {
@@ -706,8 +738,6 @@ export default function StudentDetailsScreen() {
         department: null,
         intakeBatch: null,
         studentRegistrationNumber: isStudentProvider ? studentRegNumber.trim() : null,
-        studentEvidenceUrl: isStudentProvider ? (studentEvidenceFile ? studentEvidenceFile.trim() : null) : null,
-        identityEvidenceUrl: isExternalProvider ? (studentEvidenceFile ? studentEvidenceFile.trim() : null) : null,
         nicNumber: isNormalBuyer ? nicNumber.trim() : null,
         dateOfBirth: isNormalBuyer ? dateOfBirth.trim() : null,
         profilePictureUrl: profilePhotoUrl,
@@ -723,8 +753,12 @@ export default function StudentDetailsScreen() {
             : isNormalBuyer
               ? 'EXTERNAL'
               : 'STUDENT',
-      });
+      }, isProvider ? selectedEvidence : null);
 
+      if (isProvider && selectedEvidence) {
+        setSelectedEvidence(null);
+        setStudentEvidenceFile('Verification document');
+      }
       const savedUser = result?.user || result;
       if (savedUser?.providerProfile?.verificationStatus) {
         setProviderVerificationStatus(savedUser.providerProfile.verificationStatus);
@@ -734,7 +768,7 @@ export default function StudentDetailsScreen() {
       if (result?.cleanupWarning) {
         Alert.alert(
           'Profile saved',
-          `Your profile was saved, but the previous photo could not be removed: ${result.cleanupWarning}`,
+          `Your profile was saved. ${result.cleanupWarning}`,
           [{ text: 'OK', onPress: () => setShowSuccessModal(true) }]
         );
       } else {
@@ -789,7 +823,7 @@ export default function StudentDetailsScreen() {
           {/* 2. PROFILE PHOTO SECTION */}
           <View style={styles.avatarSection}>
             <View style={styles.avatarWrapper}>
-              <Image
+              <AppImage
                 source={
                   profilePhotoUrl
                     ? { uri: profilePhotoUrl }
@@ -1120,6 +1154,7 @@ export default function StudentDetailsScreen() {
                     styles.idUploadCard,
                     !studentEvidenceFile && styles.idUploadCardEmpty,
                   ]}
+                  disabled={saving}
                   onPress={() => {
                     Alert.alert(
                       isExternalProvider ? 'National ID Upload' : 'Student ID Upload',
@@ -1128,19 +1163,10 @@ export default function StudentDetailsScreen() {
                         : 'Choose a PDF document or clear photo of your student ID card or official enrolment letter.',
                       [
                         {
-                          text: 'Choose PDF / Image',
-                          onPress: () => {
-                            const baseLabel = isExternalProvider
-                              ? (fullName.trim() || 'External')
-                              : (studentRegNumber.trim() || 'Student');
-                            const safeName = baseLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
-                            const docName = isExternalProvider
-                              ? `National_ID_${safeName}.pdf`
-                              : `Student_ID_${safeName}.pdf`;
-                            setStudentEvidenceFile(docName);
-                            Alert.alert('Document Attached', `${docName} has been attached.`);
-                          },
+                          text: 'Gallery',
+                          onPress: () => chooseEvidence('gallery'),
                         },
+                        { text: 'Documents', onPress: () => chooseEvidence('files') },
                         { text: 'Cancel', style: 'cancel' },
                       ]
                     );
@@ -1173,11 +1199,11 @@ export default function StudentDetailsScreen() {
                           : 'Upload Student ID card')}
                     </Text>
                     <Text style={styles.idSubtitle}>
-                      {studentEvidenceFile
-                        ? 'PDF, PNG or JPG • Attached & Verified'
-                        : isExternalProvider
-                          ? 'PDF, PNG or JPG • Required to verify external provider'
-                          : 'PDF, PNG or JPG • Required to verify student badge'}
+                      {selectedEvidence
+                        ? 'Save changes to submit for admin review.'
+                        : studentEvidenceFile
+                          ? 'Uploaded. Tap to replace.'
+                          : 'PDF, JPG, PNG or WebP (up to 8 MB)'}
                     </Text>
                   </View>
                   <View style={styles.idCheckBadge}>

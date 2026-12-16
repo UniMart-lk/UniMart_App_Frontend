@@ -41,6 +41,7 @@ export default function MarketplaceHomeScreen() {
   const [isDropdownVisible, setIsDropdownVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [productsList, setProductsList] = useState([]);
+  const [loadingProducts, setLoadingProducts] = useState(true);
   const [productsError, setProductsError] = useState('');
   const [favoriteProducts, setFavoriteProducts] = useState([]);
   const [loadingFavorites, setLoadingFavorites] = useState(false);
@@ -76,6 +77,8 @@ export default function MarketplaceHomeScreen() {
     try {
       if (isRefresh) {
         setRefreshing(true);
+      } else {
+        setLoadingProducts(true);
       }
       setProductsError('');
       const data = await marketplaceService.getProducts();
@@ -85,7 +88,7 @@ export default function MarketplaceHomeScreen() {
       setProductsError(err.message || 'Could not load products. Please try again.');
     } finally {
       if (isRefresh) setRefreshing(false);
-
+      else setLoadingProducts(false);
     }
   }, []);
 
@@ -223,6 +226,8 @@ export default function MarketplaceHomeScreen() {
   };
 
   const displayProducts = getProcessedProducts();
+  const showLoader = displayProducts.length === 0 &&
+    (activeCategory === 'Favourites' ? loadingFavorites : loadingProducts);
   const favoriteProductIds = new Set(favoriteProducts.map((product) => String(product.id)));
 
   return (
@@ -288,7 +293,7 @@ export default function MarketplaceHomeScreen() {
 
       {/* Results & Sort */}
       <View style={styles.resultsAndSortContainer}>
-        <Text style={styles.result}>{displayProducts.length} results</Text>
+        <Text style={styles.result}>{showLoader ? '' : `${displayProducts.length} results`}</Text>
         <TouchableOpacity style={styles.sortbtn} onPress={() => setIsDropdownVisible(true)}>
           <Text style={styles.sortText}>Sort: {sortOption}</Text>
           <Ionicons name="caret-down" size={14} color="#2563EB" />
@@ -310,7 +315,7 @@ export default function MarketplaceHomeScreen() {
           numColumns={2}
           columnWrapperStyle={styles.row}
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={{ paddingBottom: 120 }}
+          contentContainerStyle={showLoader ? styles.loadingContainer : { paddingBottom: 120 }}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -324,9 +329,14 @@ export default function MarketplaceHomeScreen() {
             />
           }
           ListEmptyComponent={
-            <View style={styles.emptyState}>
-              {activeCategory === 'Favourites' && loadingFavorites ? (
-                <ActivityIndicator size="large" color="#2563EB" />
+            <View style={showLoader ? styles.loadingState : styles.emptyState}>
+              {showLoader ? (
+                <>
+                  <ActivityIndicator size="large" color="#2563EB" />
+                  <Text style={styles.loadingText} accessibilityLiveRegion="polite">
+                    {activeCategory === 'Favourites' ? 'Loading favourites...' : 'Loading products...'}
+                  </Text>
+                </>
               ) : (
                 <>
                   <Ionicons
@@ -581,6 +591,20 @@ const styles = StyleSheet.create({
   row: {
     justifyContent: 'space-between',
     marginBottom: 15
+  },
+  loadingContainer: {
+    flexGrow: 1,
+    justifyContent: 'center',
+  },
+  loadingState: {
+    alignItems: 'center',
+    paddingHorizontal: 32,
+  },
+  loadingText: {
+    marginTop: 12,
+    fontSize: 14,
+    color: '#64748B',
+    textAlign: 'center',
   },
   emptyState: {
     alignItems: 'center',
