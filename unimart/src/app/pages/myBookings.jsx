@@ -182,6 +182,7 @@ function normalizeBooking(b) {
     status,
     pickupLocation,
     host: {
+      id: provider.id ?? provider.userId ?? b.providerId ?? null,
       name: providerName,
       role: 'Verified Campus Provider',
       phone: provider.contactNumber || providerProfile.contactNumber || b.host?.phone || '',
@@ -467,23 +468,26 @@ export default function MyBookingsScreen({
     }
   };
 
-  const handleContactHost = (hostName, booking) => {
+  const handleContactHost = async (hostName, booking) => {
     const target = booking || selectedBooking;
     if (selectedBooking) {
       setSelectedBooking(null);
     }
-    const convId = createOrGetConversation({
+    const convId = await createOrGetConversation({
+      partnerId: target?.host?.id ?? null,
       name: hostName,
       role: 'seller',
       badge: 'Rental Provider',
       isVerified: true,
       avatar: target?.host?.avatar,
+      phone: target?.host?.phone || '',
       item: target
         ? {
             id: target.rentalListingId || target.id,
             title: target.title,
             price: `LKR ${target.pricePerDay.toLocaleString('en-US')} / day`,
             category: 'Rental',
+            listingType: 'rental',
             image: target.image,
             location: target.pickupLocation,
           }
