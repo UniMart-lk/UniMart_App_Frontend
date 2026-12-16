@@ -18,7 +18,6 @@ import ProductCard from '../components/ProductCard';
 import providerService from '../../../services/providerService';
 import ReviewAvatar from '../components/ReviewAvatar';
 import ReviewActions, { useEditableReviews } from '../components/ReviewActions';
-import BottomNav from '../../../components/BottomNav';
 import { useChat } from '../../chat/ChatContext';
 
 function renderStars(rating, size = 16) {
@@ -478,7 +477,6 @@ export default function ProviderProfileScreen() {
           </View>
         </ScrollView>
       )}
-      {fromProductDetails && <BottomNav activeTab="marketplace" />}
     </SafeAreaView>
   );
 }

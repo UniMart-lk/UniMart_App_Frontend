@@ -166,7 +166,7 @@ function interpretAvailabilityResponse(response) {
   };
 }
 
-export default function BookRentalModal({ visible, onClose, rental, onBookingSuccess }) {
+export default function BookRentalModal({ visible, onClose, rental, onBookingSuccess, onConfirmRange }) {
   const router = useRouter();
   const rentalId = rental?.id ?? null;
 
@@ -367,14 +367,14 @@ export default function BookRentalModal({ visible, onClose, rental, onBookingSuc
   const { subtotal, securityDeposit, totalPayable } = useMemo(() => {
     const sub = basePrice * durationUnits;
     // Standard student security deposit: 25% of subtotal or min LKR 1,500
-    const deposit = Math.max(1500, Math.round(sub * 0.25));
+    const deposit = onConfirmRange ? Number(rental?.securityDeposit || 0) : Math.max(1500, Math.round(sub * 0.25));
     const total = sub + deposit;
     return {
       subtotal: sub,
       securityDeposit: deposit,
       totalPayable: total,
     };
-  }, [basePrice, durationUnits]);
+  }, [basePrice, durationUnits, onConfirmRange, rental?.securityDeposit]);
 
   const today = startOfDay(new Date());
   const todayHasSlots = Boolean(getNextValidSlotForDate(today, { hour: 7, minute: 0 }));
@@ -455,6 +455,10 @@ export default function BookRentalModal({ visible, onClose, rental, onBookingSuc
         }
       }
 
+      if (onConfirmRange) {
+        onConfirmRange({ startDate, endDate, durationLabel, subtotal });
+        return;
+      }
       const response = await bookingService.createBooking({
         rentalListingId: rentalId,
         startDate,
@@ -993,7 +997,7 @@ export default function BookRentalModal({ visible, onClose, rental, onBookingSuc
                 ) : (
                   <View style={styles.btnRow}>
                     <Ionicons name="lock-closed" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
-                    <Text style={styles.confirmBtnText}>Request Booking</Text>
+                    <Text style={styles.confirmBtnText}>{onConfirmRange ? 'Continue' : 'Request Booking'}</Text>
                   </View>
                 )}
               </TouchableOpacity>

@@ -1,3 +1,4 @@
+import { respondToBookingRequest } from '../services/rentalService';
 import Image from '../../../components/AppImage';
 import React, { useState, useMemo, useCallback, useRef } from 'react';
 import {
@@ -18,7 +19,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import BottomNav from '@/components/BottomNav';
 import { useChat } from '@/features/chat/ChatContext';
 import bookingService from '@/services/bookingService';
 
@@ -101,6 +101,7 @@ function normalizeProviderBooking(raw) {
 
   return {
     id: String(raw.id),
+    pickedUpAt: raw.pickedUpAt || null,
     rentalListingId: listing.id ?? raw.rentalListingId ?? null,
     bookingNumber: raw.bookingNumber || `UB-${raw.id}`,
     status: String(raw.status || 'PENDING').toUpperCase(),
@@ -190,7 +191,7 @@ function getStatusMeta(status) {
 
 export default function ProviderBookingsScreen() {
   const router = useRouter();
-  const { createOrGetConversation } = useChat();
+  const { openBookingChat } = useChat();
 
   const [bookings, setBookings] = useState([]);
   const [activeTab, setActiveTab] = useState('All');
@@ -405,30 +406,25 @@ export default function ProviderBookingsScreen() {
     }
   };
 
-  const handleCompleteBooking = (booking) => {
+  const handleHandover = (booking) => {
     if (!booking || actionBookingId) return;
 
+    const pickup = !booking.pickedUpAt;
     Alert.alert(
-      'Mark Rental Completed',
-      `Confirm that "${booking.title}" has been returned by ${booking.renter.name} and any security deposit is settled?`,
+      pickup ? 'Confirm pickup' : 'Complete rental',
+      pickup ? 'Has ' + booking.renter.name + ' collected ' + booking.title + '?'
+        : 'Has the renter returned ' + booking.title + ' and settled the deposit?',
       [
-        { text: 'Not Yet', style: 'cancel' },
+        { text: 'Not yet', style: 'cancel' },
         {
-          text: 'Mark Completed',
+          text: pickup ? 'Pickup' : 'Complete',
           onPress: async () => {
             setActionBookingId(booking.id);
             try {
-              await bookingService.completeBooking(booking.id);
-              applyStatusUpdateLocally(booking.id, 'COMPLETED');
-              Alert.alert(
-                'Rental Completed',
-                `Booking #${booking.bookingNumber} has been marked as completed.`
-              );
+              const updated = await respondToBookingRequest(booking.id, pickup ? 'PICKUP' : 'COMPLETED');
+              applyStatusUpdateLocally(booking.id, updated.status, { pickedUpAt: updated.pickedUpAt });
             } catch (error) {
-              Alert.alert(
-                'Update Failed',
-                error?.message || 'Could not mark booking as completed. Please try again.'
-              );
+              Alert.alert('Update failed', error.message);
             } finally {
               setActionBookingId(null);
             }
@@ -439,28 +435,14 @@ export default function ProviderBookingsScreen() {
   };
 
   const handleChatWithRenter = async (booking) => {
-    if (!booking) return;
-    if (selectedBooking) setSelectedBooking(null);
-
-    const convId = await createOrGetConversation({
-      partnerId: booking.renter.id ?? null,
-      name: booking.renter.name,
-      role: 'seller',
-      badge: 'Student Renter',
-      isVerified: true,
-      avatar: booking.renter.avatar,
-      phone: booking.renter.phone || '',
-      item: {
-        id: booking.rentalListingId || booking.id,
-        title: booking.title,
-        price: `LKR ${booking.totalPrice.toLocaleString()}`,
-        category: 'Rental',
-        listingType: 'rental',
-        image: booking.image,
-        location: booking.pickupLocation,
-      },
-    });
-    router.push({ pathname: '/chat/[id]', params: { id: convId } });
+    if (!booking?.id) return;
+    try {
+      const id = await openBookingChat(booking.id);
+      setSelectedBooking(null);
+      router.push({ pathname: '/chat/[id]', params: { id } });
+    } catch (error) {
+      Alert.alert('Chat unavailable', error.message);
+    }
   };
 
   const handleCallRenter = async (phone) => {
@@ -631,7 +613,7 @@ export default function ProviderBookingsScreen() {
           <View style={styles.decisionRow}>
             <TouchableOpacity
               style={[styles.completeBtn, isBusy && styles.actionBtnDisabled]}
-              onPress={() => handleCompleteBooking(item)}
+              onPress={() => handleHandover(item)}
               disabled={isBusy}
               activeOpacity={0.85}
             >
@@ -640,7 +622,7 @@ export default function ProviderBookingsScreen() {
               ) : (
                 <>
                   <Ionicons name="checkmark-done-circle-outline" size={17} color="#FFFFFF" />
-                  <Text style={styles.completeBtnText}>Mark as Completed</Text>
+                  <Text style={styles.completeBtnText}>{item.pickedUpAt ? 'Complete' : 'Pickup'}</Text>
                 </>
               )}
             </TouchableOpacity>
@@ -835,7 +817,6 @@ export default function ProviderBookingsScreen() {
         )}
       </View>
 
-      <BottomNav activeTab="rentals" />
 
       {/* Booking Details Modal */}
       <Modal
@@ -1010,10 +991,10 @@ export default function ProviderBookingsScreen() {
                 {selectedBooking.status === 'ACCEPTED' && (
                   <TouchableOpacity
                     style={styles.completeBtn}
-                    onPress={() => handleCompleteBooking(selectedBooking)}
+                    onPress={() => handleHandover(selectedBooking)}
                   >
                     <Ionicons name="checkmark-done-circle-outline" size={18} color="#FFFFFF" />
-                    <Text style={styles.completeBtnText}>Mark as Completed</Text>
+                    <Text style={styles.completeBtnText}>{selectedBooking.pickedUpAt ? 'Complete' : 'Pickup'}</Text>
                   </TouchableOpacity>
                 )}
               </ScrollView>

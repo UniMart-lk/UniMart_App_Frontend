@@ -27,7 +27,6 @@ import ReviewActions, { useEditableReviews } from '../components/ReviewActions';
 import ReviewAvatar from '../components/ReviewAvatar';
 import WriteReviewModal from '../components/WriteReviewModal';
 import { useChat } from '../../chat/ChatContext';
-import BottomNav from '../../../components/BottomNav';
 
 const { width } = Dimensions.get('window');
 
@@ -268,7 +267,6 @@ export default function ProductDetailsScreen() {
         <Text style={{ textAlign: 'center', marginTop: 50, fontSize: 16, color: '#64748B' }}>
           Loading product...
         </Text>
-        <BottomNav activeTab="marketplace" />
       </SafeAreaView>
     );
   }
@@ -284,7 +282,6 @@ export default function ProductDetailsScreen() {
             <Text style={{ color: '#2563EB', fontWeight: '600' }}>Go Back</Text>
           </TouchableOpacity>
         </View>
-        <BottomNav activeTab="marketplace" />
       </SafeAreaView>
     );
   }
@@ -1008,7 +1005,6 @@ export default function ProductDetailsScreen() {
           </View>
         </View>
       </Modal>
-      <BottomNav activeTab="marketplace" />
 
     </SafeAreaView>
   );

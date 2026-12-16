@@ -21,7 +21,6 @@ import { StatusBar } from 'expo-status-bar';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
-import BottomNav from '../../../components/BottomNav';
 import marketplaceService from '../../../services/marketplaceService';
 import marketplaceDraftService from '../../../services/marketplaceDraftService';
 
@@ -962,7 +961,6 @@ export default function PostProductScreen() {
         </TouchableOpacity>
       </View>
 
-      <BottomNav activeTab="marketplace" />
 
       {/* --- MODAL 1: CATEGORY SELECTION --- */}
       <Modal

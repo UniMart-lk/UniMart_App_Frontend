@@ -58,7 +58,7 @@ function buildBookingNotification(booking, perspective, readSet) {
       createdAt,
       isRead: status !== 'PENDING' || readSet.has(id),
       type: 'provider_booking',
-      route: '/providerBookings',
+      route: '/bookingRequests',
     };
   }
 
@@ -84,7 +84,7 @@ function buildBookingNotification(booking, perspective, readSet) {
     createdAt,
     isRead: readSet.has(id),
     type: 'student_booking',
-    route: '/myBookings',
+    route: '/myRentalRequests',
   };
 }
 

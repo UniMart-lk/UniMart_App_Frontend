@@ -696,7 +696,7 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
 
   if (editLoading) {
     return (
-      <SafeAreaView style={styles.safeArea}>
+      <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
         <StatusBar style="dark" />
         <View style={styles.centered}>
           <ActivityIndicator size="large" color="#2563EB" />
@@ -708,7 +708,7 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
 
   if (editError) {
     return (
-      <SafeAreaView style={styles.safeArea}>
+      <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
         <StatusBar style="dark" />
         <View style={styles.centered}>
           <Ionicons name="alert-circle-outline" size={44} color="#DC2626" />
@@ -731,7 +731,7 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
   const selectedFuelPolicy = FUEL_POLICIES[fuelPolicy] || FUEL_POLICIES.full_to_full;
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
       <KeyboardAvoidingView
         style={styles.flex}

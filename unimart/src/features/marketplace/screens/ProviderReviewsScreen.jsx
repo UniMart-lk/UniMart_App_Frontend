@@ -59,7 +59,7 @@ export default function ProviderReviewsScreen() {
   const averageRating = Number(dashboard?.rating || 0);
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
       <View style={styles.header}>
         <TouchableOpacity

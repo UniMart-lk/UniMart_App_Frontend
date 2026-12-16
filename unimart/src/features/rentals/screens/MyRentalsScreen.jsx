@@ -13,7 +13,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import BottomNav from '../../../components/BottomNav';
 import { getMyRentalListings } from '../services/rentalService';
 
 export default function MyRentalsScreen() {
@@ -109,7 +108,6 @@ export default function MyRentalsScreen() {
           }
         />
       )}
-      <BottomNav activeTab="rentals" />
     </SafeAreaView>
   );
 }

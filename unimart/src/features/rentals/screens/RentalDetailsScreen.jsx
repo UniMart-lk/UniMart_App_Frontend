@@ -9,10 +9,9 @@ import {
   Platform,
   ActivityIndicator,
   Share,
-  Modal,
+
 } from 'react-native';
 import ListingReportModal, { listingStyles } from '../../../components/ListingReportModal';
-import BottomNav from '../../../components/BottomNav';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -31,6 +30,8 @@ import {
 import bookingService from '../../../services/bookingService';
 import { formatVehicleType, getRentalPriceParts, getValidImageUrl } from '../components/RentalCard';
 import PickupAerialPreview from '../components/PickupAerialPreview';
+import { RequestFlow } from '../components/RequestFlow';
+import { apiRequest } from '../../../services/api';
 import BookRentalModal from '../components/BookRentalModal';
 import RentalImageCarousel from '../components/RentalImageCarousel';
 import RentalAvailabilityCalendar from '../components/RentalAvailabilityCalendar';
@@ -97,7 +98,6 @@ function RentalUnavailable({ title, message, onGoBack, onBrowseRentals, onRetry 
           <Text style={styles.browseButtonText}>Browse Rentals</Text>
         </TouchableOpacity>
       </View>
-      <BottomNav activeTab="rentals" />
     </SafeAreaView>
   );
 }
@@ -114,7 +114,7 @@ function ManageButton({ icon, label, onPress }) {
 export default function RentalDetailsScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
-  const { createOrGetConversation } = useChat();
+  const { createRentalConversation, notificationRevision } = useChat();
   const rentalId = parseRentalId(params?.id);
 
   const [rental, setRental] = useState(() => (rentalId === null ? null : getLoadedRental(rentalId)));
@@ -127,11 +127,42 @@ export default function RentalDetailsScreen() {
   const [descriptionExpanded, setDescriptionExpanded] = useState(false);
   const [range, setRange] = useState(EMPTY_RANGE);
   const [pickupTimeIdx, setPickupTimeIdx] = useState(1);
-  const [returnTimeIdx, setReturnTimeIdx] = useState(1);
+  const [returnTimeIdx, setReturnTimeIdx] = useState(5);
   const [addonQuantities, setAddonQuantities] = useState({});
   const [confirmModalVisible, setConfirmModalVisible] = useState(false);
   const [hourlyModalVisible, setHourlyModalVisible] = useState(false);
-  const [agreePolicy, setAgreePolicy] = useState(false);
+  const [providerRenter, setProviderRenter] = useState(false);
+  const [sentBooking, setSentBooking] = useState(null);
+  const [hourlySelection, setHourlySelection] = useState(null);
+  const checkingProfile = useRef(false);
+  const submittingRef = useRef(false);
+  const awaitingProfile = useRef(false);
+  const checkProfile = useCallback(async () => {
+    if (checkingProfile.current) return;
+    checkingProfile.current = true;
+    try {
+      const result = await apiRequest('/auth/me', { method: 'GET' });
+      if (!result?.data?.user?.userProfile?.isCompleted) {
+        awaitingProfile.current = true;
+        router.push({ pathname: '/editProfile', params: { rentalReturn: String(rentalId) } });
+        return;
+      }
+      setProviderRenter(Boolean(result.data.user.providerProfile?.id));
+      setSentBooking(null);
+      setConfirmModalVisible(true);
+    } catch (error) {
+      if (error.status === 401) router.push('/login');
+      else Alert.alert('Could not check profile', error.message);
+    } finally {
+      checkingProfile.current = false;
+    }
+  }, [rentalId, router]);
+  useEffect(() => {
+    if (params.profileSaved && awaitingProfile.current) {
+      awaitingProfile.current = false;
+      checkProfile();
+    }
+  }, [params.profileSaved, checkProfile]);
   const [submittingBooking, setSubmittingBooking] = useState(false);
   const [showLocationNote, setShowLocationNote] = useState(true);
 
@@ -199,7 +230,8 @@ export default function RentalDetailsScreen() {
       return () => {
         requestIdRef.current += 1;
       };
-    }, [loadRental])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loadRental, notificationRevision])
   );
 
   const isOpeningDirections = useRef(false);
@@ -293,38 +325,7 @@ export default function RentalDetailsScreen() {
     if (!canContact || isStartingChat) return;
     setIsStartingChat(true);
     try {
-      const provider = rental?.provider || rental?.owner || rental?.user || {};
-      const providerProfile = provider?.userProfile || {};
-      const providerName =
-        provider?.displayName ||
-        providerProfile?.fullName ||
-        provider?.fullName ||
-        provider?.name ||
-        rental?.providerName ||
-        'Rental Provider';
-      const price = `${priceAmount}${pricePeriod ? ` / ${pricePeriod}` : ''}`;
-
-      const convId = await createOrGetConversation({
-        partnerId: provider?.id ?? provider?.userId ?? rental?.providerId ?? rental?.userId ?? null,
-        name: String(providerName),
-        role: 'seller',
-        badge: 'Rental Provider',
-        isVerified: Boolean(
-          provider?.isVerified ??
-            provider?.providerProfile?.verificationStatus === 'VERIFIED'
-        ),
-        avatar: provider?.avatar || providerProfile?.avatarUrl || null,
-        phone: provider?.contactNumber || providerProfile?.contactNumber || '',
-        item: {
-          id: rental?.id,
-          title: toText(rental?.title) || 'Rental Item',
-          category: 'Rental',
-          listingType: 'rental',
-          price,
-          image: getRentalImageUrls(rental, getValidImageUrl)[0] || null,
-          location: pickupLocation || '',
-        },
-      });
+      const convId = await createRentalConversation(rental.id);
       router.push({ pathname: '/chat/[id]', params: { id: convId } });
     } catch (error) {
       Alert.alert(
@@ -361,20 +362,15 @@ export default function RentalDetailsScreen() {
       Alert.alert('Maximum Duration', `This rental allows at most ${meta.maxDays} days per booking.`);
       return;
     }
-    setAgreePolicy(false);
-    setConfirmModalVisible(true);
+    checkProfile();
   };
 
-  const handleSubmitBooking = async () => {
-    if (!agreePolicy) {
-      Alert.alert('Agreement Required', 'Please agree to the rental policy and terms before submitting.');
-      return;
-    }
-
+  const handleSubmitBooking = async (requestNote) => {
+    if (submittingRef.current) return;
     const pickupOpt = TIME_OPTIONS[pickupTimeIdx] || TIME_OPTIONS[1];
     const returnOpt = TIME_OPTIONS[returnTimeIdx] || TIME_OPTIONS[1];
-    let startDt = buildDateTimeFromKey(range.startKey, pickupOpt);
-    let endDt = buildDateTimeFromKey(range.endKey, returnOpt);
+    let startDt = isHourly ? hourlySelection?.startDate : buildDateTimeFromKey(range.startKey, pickupOpt);
+    const endDt = isHourly ? hourlySelection?.endDate : buildDateTimeFromKey(range.endKey, returnOpt);
 
     if (!startDt || !endDt) {
       Alert.alert('Invalid Dates', 'Please re-select your rental dates.');
@@ -386,40 +382,32 @@ export default function RentalDetailsScreen() {
     if (startDt.getTime() <= now.getTime()) {
       startDt = new Date(now.getTime() + 5 * 60 * 1000);
     }
-    // Single-day booking: ensure endDt is strictly after startDt
-    if (endDt.getTime() <= startDt.getTime()) {
-      endDt = new Date(startDt.getTime() + 24 * 60 * 60 * 1000);
+    if (endDt <= startDt) {
+      Alert.alert('Invalid return time', 'Choose a return time after the pickup time.');
+      return;
     }
-
+    submittingRef.current = true;
     setSubmittingBooking(true);
     try {
       const response = await bookingService.createBooking({
-        rentalListingId: rental.id,
+        rentalListingId: rental.id, requestNote, calendarDays: !isHourly,
         startDate: startDt.toISOString(),
         endDate: endDt.toISOString(),
-        selectedAddons: selectedAddonsList.map((a) => ({
+        selectedAddons: isHourly ? [] : selectedAddonsList.map((a) => ({
           id: a.id,
           name: a.name,
           quantity: a.quantity,
         })),
       });
 
-      setConfirmModalVisible(false);
-      const bookingNo = response?.data?.bookingNumber || '';
-      Alert.alert(
-        'Request Sent!',
-        bookingNo
-          ? `Your rental request (${bookingNo}) has been sent to the provider.`
-          : 'Your rental request has been sent to the provider.',
-        [
-          { text: 'View My Bookings', onPress: () => router.push('/myBookings') },
-          { text: 'OK' },
-        ]
-      );
-      loadRental();
+      setSentBooking(response.data.booking);
+      setHourlyModalVisible(false);
+      setRange(EMPTY_RANGE);
+      setAddonQuantities({});
     } catch (error) {
       Alert.alert('Request Failed', getRentalErrorMessage(error, 'Could not submit rental request.'));
     } finally {
+      submittingRef.current = false;
       setSubmittingBooking(false);
     }
   };
@@ -444,7 +432,6 @@ export default function RentalDetailsScreen() {
             <ActivityIndicator size="large" color="#2563EB" />
             <Text style={styles.loadingText}>Loading rental details...</Text>
           </View>
-          <BottomNav activeTab="rentals" />
         </SafeAreaView>
       );
     }
@@ -596,19 +583,6 @@ export default function RentalDetailsScreen() {
               </Text>
             </View>
           </View>
-
-          {canRent && isAvailableNow ? (
-            <TouchableOpacity
-              style={styles.rentalRequestInlineBtn}
-              onPress={handleOpenRequestModal}
-              accessibilityRole="button"
-              accessibilityLabel="Send a rent request"
-              activeOpacity={0.85}
-            >
-              <Ionicons name="paper-plane-outline" size={18} color="#FFFFFF" />
-              <Text style={styles.rentalRequestInlineText}>Send a rent request</Text>
-            </TouchableOpacity>
-          ) : null}
 
           {/* 3. Clear Pricing & Mileage Strip */}
           <View style={styles.pricingStrip}>
@@ -832,7 +806,7 @@ export default function RentalDetailsScreen() {
               </View>
             </View>
 
-            <RentalAvailabilityCalendar rentalId={rental.id} range={range} onRangeChange={setRange} />
+            <RentalAvailabilityCalendar key={rental.status + String(sentBooking?.id) + notificationRevision} rentalId={rental.id} range={range} onRangeChange={setRange} />
 
             {/* Live Price Breakdown */}
             <View style={styles.breakdownCard}>
@@ -875,6 +849,19 @@ export default function RentalDetailsScreen() {
                 </Text>
               </View>
             </View>
+
+            {canRent && isAvailableNow ? (
+              <TouchableOpacity
+                style={styles.rentalRequestInlineBtn}
+                onPress={handleOpenRequestModal}
+                accessibilityRole="button"
+                accessibilityLabel="Send a rent request"
+                activeOpacity={0.85}
+              >
+                <Ionicons name="paper-plane-outline" size={18} color="#FFFFFF" />
+                <Text style={styles.rentalRequestInlineText}>Send a rent request</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
 
           {/* 8. Specifications & Description */}
@@ -953,7 +940,7 @@ export default function RentalDetailsScreen() {
                     ? () =>
                         router.push({
                           pathname: '/providerProfile',
-                          params: { id: String(rental.provider.id) },
+                          params: { id: String(rental.provider.id), source: 'rentals' },
                         })
                     : undefined
                 }
@@ -1028,87 +1015,15 @@ export default function RentalDetailsScreen() {
         />
       ) : null}
 
-      {/* Confirm Rental Request Bottom Sheet Modal */}
-      <Modal
-        visible={confirmModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setConfirmModalVisible(false)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Confirm Rental Request</Text>
-              <TouchableOpacity
-                style={styles.modalCloseBtn}
-                onPress={() => setConfirmModalVisible(false)}
-              >
-                <Ionicons name="close" size={18} color="#475569" />
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.modalRows}>
-              <View style={styles.modalRow}>
-                <Text style={styles.modalRowLabel}>Item</Text>
-                <Text style={styles.modalRowValue}>{title}</Text>
-              </View>
-              <View style={styles.modalRow}>
-                <Text style={styles.modalRowLabel}>Rental Period</Text>
-                <Text style={styles.modalRowValue}>
-                  {`${formatShortDateKey(range.startKey)} (${TIME_OPTIONS[pickupTimeIdx].label}) – ${formatShortDateKey(range.endKey)} (${TIME_OPTIONS[returnTimeIdx].label})`}
-                </Text>
-              </View>
-              {selectedAddonsList.length > 0 ? (
-                <View style={styles.modalRow}>
-                  <Text style={styles.modalRowLabel}>Add-ons</Text>
-                  <Text style={styles.modalRowValue}>
-                    {selectedAddonsList.map((a) => `${a.quantity}× ${a.name}`).join(', ')}
-                  </Text>
-                </View>
-              ) : null}
-              <View style={styles.modalRow}>
-                <Text style={styles.modalRowLabel}>Refundable Deposit</Text>
-                <Text style={styles.modalRowValue}>
-                  {effectiveDeposit ? `${formatLkr(effectiveDeposit)} (at pickup)` : 'None'}
-                </Text>
-              </View>
-              <View style={styles.modalTotalRow}>
-                <Text style={styles.modalTotalLabel}>Estimated Total</Text>
-                <Text style={styles.modalTotalValue}>
-                  {estimatedTotal !== null ? formatLkr(estimatedTotal) : priceAmount}
-                </Text>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              style={styles.agreeRow}
-              onPress={() => setAgreePolicy((a) => !a)}
-              activeOpacity={0.8}
-            >
-              <Ionicons
-                name={agreePolicy ? 'checkbox' : 'square-outline'}
-                size={20}
-                color={agreePolicy ? '#2563EB' : '#94A3B8'}
-              />
-              <Text style={styles.agreeText}>
-                {`I agree to the ${policyTitle.toLowerCase()} and deposit terms.`}
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.confirmSubmitBtn, (!agreePolicy || submittingBooking) && styles.disabledBtn]}
-              onPress={handleSubmitBooking}
-              disabled={!agreePolicy || submittingBooking}
-            >
-              {submittingBooking ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <Text style={styles.confirmSubmitText}>Send Rental Request</Text>
-              )}
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
+      {confirmModalVisible && <RequestFlow
+        visible providerRenter={providerRenter} booking={sentBooking} rental={rental}
+        duration={isHourly ? hourlySelection?.durationLabel : rentalDays + (rentalDays === 1 ? ' day' : ' days')}
+        dates={isHourly ? hourlySelection?.startDate.toLocaleString() + ' - ' + hourlySelection?.endDate.toLocaleString()
+          : range.startKey + ' ' + TIME_OPTIONS[pickupTimeIdx].label + ' - ' + range.endKey + ' ' + TIME_OPTIONS[returnTimeIdx].label}
+        total={isHourly ? hourlySelection?.subtotal : estimatedTotal}
+        policy={policyTitle} busy={submittingBooking} onSubmit={handleSubmitBooking}
+        onClose={() => { setConfirmModalVisible(false); if (sentBooking) loadRental(); }} router={router}
+      />}
 
       {/* Fallback Hourly Booking Modal for legacy HOURLY listings */}
       {isHourly ? (
@@ -1116,13 +1031,13 @@ export default function RentalDetailsScreen() {
           visible={hourlyModalVisible}
           onClose={() => setHourlyModalVisible(false)}
           rental={rental}
-          onBooked={() => {
+          onConfirmRange={(selection) => {
+            setHourlySelection(selection);
             setHourlyModalVisible(false);
-            loadRental();
+            checkProfile();
           }}
         />
       ) : null}
-      <BottomNav activeTab="rentals" />
     </SafeAreaView>
   );
 }
