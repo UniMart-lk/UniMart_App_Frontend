@@ -14,7 +14,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import BottomNav from '../../../components/BottomNav';
 import { getMyRentalListings, getRentalErrorMessage } from '../services/rentalService';
 import { getValidImageUrl } from '../components/RentalCard';
 import {
@@ -221,7 +220,6 @@ export default function ProviderRentalsScreen() {
       </View>
 
       <View style={styles.flex}>{body}</View>
-      <BottomNav activeTab="rentals" />
     </SafeAreaView>
   );
 }

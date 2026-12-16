@@ -26,7 +26,6 @@ import { fetchNotifications } from '@/services/profileSettingsService';
 import providerService from '@/services/providerService';
 import { useAppTheme } from '@/context/ThemeContext';
 import { useChat } from '@/features/chat/ChatContext';
-import BottomNav from '@/components/BottomNav';
 import { isUniversityEmail, parseUniversityEmail } from './StudentDetailsScreen';
 
 const DEFAULT_AVATAR_IMAGE = require('../../../../../assets/images/student_avatar.jpg');
@@ -605,42 +604,35 @@ export default function ProfileScreen() {
 
           <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
 
-          {/* Row 2: My Bookings (Provider) or My Requests (Buyer) */}
+          {/* Marketplace purchases */}
           <TouchableOpacity
             style={styles.menuRow}
-            onPress={() => router.push('/myBookings')}
+            onPress={() => router.push('/purchasedItems')}
             activeOpacity={0.7}
           >
             <View style={styles.menuIconBox}>
-              <Ionicons name="calendar" size={20} color={colors.icon} />
+              <Ionicons name="bag-handle" size={20} color={colors.icon} />
             </View>
             <Text style={[styles.menuRowTitle, { color: colors.text }]}>
-              {isProvider ? 'My Bookings' : 'My Requests'}
+              Purchased Items
             </Text>
             <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
           </TouchableOpacity>
 
           <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
 
-          {/* Provider Row: Incoming Rental Requests */}
-          {isProvider && (
-            <>
-              <TouchableOpacity
-                style={styles.menuRow}
-                onPress={() => router.push('/providerBookings')}
-                activeOpacity={0.7}
-              >
-                <View style={styles.menuIconBox}>
-                  <Ionicons name="clipboard" size={20} color={colors.primary} />
-                </View>
-                <Text style={[styles.menuRowTitle, { color: colors.text }]}>
-                  Incoming Rental Requests
-                </Text>
-                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-              </TouchableOpacity>
-              <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
-            </>
-          )}
+          <TouchableOpacity
+            style={styles.menuRow}
+            onPress={() => router.push(isProvider ? '/bookingRequests' : '/myRentalRequests')}
+            activeOpacity={0.7}
+          >
+            <View style={styles.menuIconBox}>
+              <Ionicons name="calendar" size={20} color={colors.icon} />
+            </View>
+            <Text style={[styles.menuRowTitle, { color: colors.text }]}>Rental Bookings</Text>
+            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+          </TouchableOpacity>
+          <View style={[styles.menuDivider, { backgroundColor: colors.divider }]} />
 
           {/* Row 3: Verification Status (Shown for Student Buyer) */}
           {!isProvider && (
@@ -843,8 +835,6 @@ export default function ProfileScreen() {
         </TouchableOpacity>
       </Modal>
 
-      {/* 7. BOTTOM NAVIGATION BAR */}
-      <BottomNav activeTab="profile" />
     </View>
   );
 }

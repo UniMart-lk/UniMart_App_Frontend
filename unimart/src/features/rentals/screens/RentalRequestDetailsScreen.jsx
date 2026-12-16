@@ -1,13 +1,17 @@
+import { useChat } from '../../chat/ChatContext';
+import { Action, s } from '../components/RequestFlow';
+import RentalReviewAction from '../components/RentalReviewAction';
+import bookingService from '../../../services/bookingService';
 import Image from '../../../components/AppImage';
 import React, { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import { getRentalErrorMessage, getRentalRequest } from '../services/rentalService';
 import { getValidImageUrl } from '../components/RentalCard';
-import { getRequestStatusBadge, toLocalDateKey } from '../utils/rentalRequests';
+import { getRequestStatusBadge } from '../utils/rentalRequests';
 import { getRequestTimeline, toRequestDetails } from '../utils/requestDetails';
 
 const BLUE = '#2563EB';
@@ -59,8 +63,10 @@ function TimelineStep({ step, isLast }) {
  */
 export default function RentalRequestDetailsScreen() {
   const router = useRouter();
+  const { notificationRevision, openBookingChat } = useChat();
   const { id } = useLocalSearchParams();
   const bookingId = Array.isArray(id) ? id[0] : id;
+  const [openingChat, setOpeningChat] = useState(false);
   const [request, setRequest] = useState(null);
   // 'loading' | 'ready' | 'error'
   const [status, setStatus] = useState('loading');
@@ -80,7 +86,7 @@ export default function RentalRequestDetailsScreen() {
       if (loadId !== loadIdRef.current) return;
       const details = toRequestDetails(booking);
       if (!details) throw new Error('Invalid booking response from server.');
-      setRequest(details);
+      setRequest({ ...details, isProvider: booking.isProvider, canReview: booking.canReview, note: booking.requestNote });
       setError(null);
       setStatus('ready');
     } catch (loadError) {
@@ -92,11 +98,13 @@ export default function RentalRequestDetailsScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      // Refetch when the screen gains focus or a booking notification arrives.
       load();
       return () => {
         loadIdRef.current += 1;
       };
-    }, [load])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [load, notificationRevision])
   );
 
   const handleBack = () => {
@@ -110,8 +118,17 @@ export default function RentalRequestDetailsScreen() {
     }
   };
 
-  const messageProvider = () => {
-    if (request) router.push({ pathname: '/rentalChat', params: { bookingId: String(request.id) } });
+  const messageProvider = async () => {
+    if (!request || openingChat) return;
+    setOpeningChat(true);
+    try {
+      const id = await openBookingChat(request.id);
+      router.push({ pathname: '/chat/[id]', params: { id } });
+    } catch (error) {
+      Alert.alert('Chat unavailable', error.message);
+    } finally {
+      setOpeningChat(false);
+    }
   };
 
   let body;
@@ -142,7 +159,7 @@ export default function RentalRequestDetailsScreen() {
     const badge = getRequestStatusBadge(request.status);
     const imageUrl = getValidImageUrl(request.imageUrl);
     const showImage = imageUrl !== null && failedImage !== imageUrl;
-    const timeline = getRequestTimeline(request, toLocalDateKey(new Date()));
+    const timeline = getRequestTimeline(request);
     const dates = request.startKey && request.endKey ? `${request.startKey} → ${request.endKey}` : '';
 
     body = (
@@ -210,6 +227,7 @@ export default function RentalRequestDetailsScreen() {
 
         <TouchableOpacity
           style={styles.messageRow}
+          disabled={openingChat}
           onPress={messageProvider}
           accessibilityRole="button"
           accessibilityHint={`Opens your chat with ${request.providerName}`}
@@ -221,12 +239,21 @@ export default function RentalRequestDetailsScreen() {
           </View>
           <Ionicons name="chevron-forward" size={20} color="#64748B" />
         </TouchableOpacity>
+        {request.note && <Text style={s.info}>{request.note}</Text>}
+        {request.status === 'PENDING' && <View style={s.footer}>
+          <Action label="Cancel request" outline onPress={() => Alert.alert('Cancel this request?', request.title, [
+            {text:'Keep request'}, {text:'Cancel request',style:'destructive',onPress:async()=>{
+              try { await bookingService.cancelBooking(bookingId); await load(); }
+              catch(e) { Alert.alert('Cancellation failed',e.message); }
+            }},
+          ])}/>
+        </View>}
       </ScrollView>
     );
   }
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
       <View style={styles.header}>
         <TouchableOpacity style={styles.headerButton} onPress={handleBack} hitSlop={8} accessibilityRole="button" accessibilityLabel="Go back">
@@ -238,6 +265,10 @@ export default function RentalRequestDetailsScreen() {
         <View style={styles.headerButton} />
       </View>
       <View style={styles.body}>{body}</View>
+      {status === 'ready' && request?.status === 'COMPLETED' && !request.isProvider && (
+        <RentalReviewAction key={request.id} bookingId={request.id}
+          providerName={request.providerName} canReview={request.canReview} />
+      )}
     </SafeAreaView>
   );
 }

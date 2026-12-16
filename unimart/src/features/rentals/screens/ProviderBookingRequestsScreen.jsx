@@ -1,8 +1,9 @@
+import MyRentalRequestsScreen from './MyRentalRequestsScreen';
+import { useChat } from '../../chat/ChatContext';
 import Image from '../../../components/AppImage';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   Modal,
   Pressable,
@@ -15,12 +16,10 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
-import BottomNav from '@/components/BottomNav';
-import { getProviderBookingRequests, getRentalErrorMessage, respondToBookingRequest } from '../services/rentalService';
+import { getProviderBookingRequests, getRentalErrorMessage } from '../services/rentalService';
 import { getValidImageUrl } from '../components/RentalCard';
-import { getRequestStatusBadge } from '../utils/rentalRequests';
 import { getInitials } from '../utils/rentalDetails';
 import {
   PROVIDER_REQUEST_TABS,
@@ -76,7 +75,7 @@ const RequestCard = React.memo(function RequestCard({ request, onOpen }) {
   const ago = formatRequestedAgo(request.requestedAt);
 
   return (
-    <View style={styles.card}>
+    <TouchableOpacity style={styles.card} onPress={() => onOpen(request)} accessibilityRole="button">
       <View style={styles.cardHeader}>
         <RenterAvatar name={request.renterName} url={request.renterAvatar} />
         <Text style={styles.renterName} numberOfLines={1}>
@@ -90,16 +89,9 @@ const RequestCard = React.memo(function RequestCard({ request, onOpen }) {
       {total ? <Text style={styles.total}>{`Total: ${total}`}</Text> : null}
       <View style={styles.cardFooter}>
         <Text style={styles.ago}>{ago ? `Requested ${ago}` : ''}</Text>
-        <TouchableOpacity
-          onPress={() => onOpen(request)}
-          hitSlop={10}
-          accessibilityRole="button"
-          accessibilityLabel={`View details of ${request.renterName}'s request for ${request.listingTitle}`}
-        >
-          <Text style={styles.viewDetails}>View Details</Text>
-        </TouchableOpacity>
+        <Text style={styles.viewDetails}>{request.status === 'PENDING' ? 'View Profile' : 'View Details'}</Text>
       </View>
-    </View>
+    </TouchableOpacity>
   );
 });
 
@@ -137,162 +129,21 @@ function ChoiceSheet({ visible, title, options, selectedKey, onSelect, onClose }
   );
 }
 
-function DetailRow({ icon, label, value }) {
-  if (!value) return null;
-  return (
-    <View style={styles.detailRow}>
-      <Ionicons name={icon} size={18} color="#64748B" style={styles.detailIcon} />
-      <View style={styles.detailTextBox}>
-        <Text style={styles.detailLabel}>{label}</Text>
-        <Text style={styles.detailValue}>{value}</Text>
-      </View>
-    </View>
-  );
-}
-
-// Full request details with Accept / Reject for pending requests
-function RequestDetailsSheet({ request, busyAction, onClose, onRespond, onOpenListing, onMessage }) {
-  if (!request) return null;
-  const badge = getRequestStatusBadge(request.status);
-  const imageUrl = getValidImageUrl(request.listingImage);
-  const isPending = request.status === 'PENDING';
-  const busy = busyAction !== null;
-  const renterLine = [request.renterUniversity, request.renterFaculty].filter(Boolean).join(' • ');
-
-  return (
-    <Modal visible transparent animationType="slide" onRequestClose={busy ? () => {} : onClose}>
-      <View style={styles.sheetBackdrop}>
-        <View style={[styles.sheet, styles.detailsSheet]}>
-          <View style={styles.detailsHeader}>
-            <Text style={styles.sheetTitle} accessibilityRole="header">
-              Request Details
-            </Text>
-            <TouchableOpacity onPress={onClose} disabled={busy} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close">
-              <Ionicons name="close" size={24} color="#0F172A" />
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView contentContainerStyle={styles.detailsContent}>
-            <View style={styles.detailsRenter}>
-              <RenterAvatar name={request.renterName} url={request.renterAvatar} size={52} />
-              <View style={styles.detailsRenterText}>
-                <View style={styles.inlineRow}>
-                  <Text style={styles.detailsRenterName} numberOfLines={1}>
-                    {request.renterName}
-                  </Text>
-                  {request.isStudent ? <StudentBadge /> : null}
-                </View>
-                {renterLine ? <Text style={styles.detailsSubtle}>{renterLine}</Text> : null}
-              </View>
-            </View>
-
-            <View style={styles.detailsStatusRow}>
-              <Text style={styles.detailsReference}>{request.reference}</Text>
-              <View style={[styles.statusBadge, { backgroundColor: badge.background }]}>
-                <Text style={[styles.statusBadgeText, { color: badge.color }]}>
-                  {request.status === 'ACCEPTED' ? 'Accepted' : badge.label}
-                </Text>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              style={styles.listingRow}
-              onPress={() => onOpenListing(request)}
-              disabled={request.listingId === null || busy}
-              accessibilityRole="button"
-              accessibilityHint="Opens the rental listing"
-            >
-              {imageUrl ? (
-                <Image rental source={{ uri: imageUrl }} style={styles.listingThumb} contentFit="cover" cachePolicy="memory-disk" />
-              ) : (
-                <View style={[styles.listingThumb, styles.thumbPlaceholder]}>
-                  <Ionicons name="image-outline" size={22} color="#94A3B8" />
-                </View>
-              )}
-              <Text style={styles.listingTitle} numberOfLines={2}>
-                {request.listingTitle}
-              </Text>
-              {request.listingId !== null ? <Ionicons name="chevron-forward" size={20} color="#64748B" /> : null}
-            </TouchableOpacity>
-
-            <DetailRow icon="calendar-outline" label="Dates" value={formatRequestDateRange(request.startDate, request.endDate)} />
-            <DetailRow icon="cash-outline" label="Total" value={formatRequestTotal(request.total)} />
-            <DetailRow icon="cube-outline" label="Unit" value={request.unitName} />
-            <DetailRow icon="location-outline" label="Pickup location" value={request.pickupLocationName} />
-            <DetailRow icon="call-outline" label="Renter phone" value={request.renterPhone} />
-            <DetailRow
-              icon="time-outline"
-              label="Requested"
-              value={request.requestedAt ? formatRequestedAgo(request.requestedAt) : null}
-            />
-            <DetailRow icon="information-circle-outline" label="Reason" value={request.reason} />
-
-            <TouchableOpacity
-              style={styles.messageButton}
-              onPress={() => onMessage(request)}
-              disabled={busy}
-              accessibilityRole="button"
-              accessibilityHint={`Opens your chat with ${request.renterName}`}
-            >
-              <Ionicons name="chatbubble-ellipses-outline" size={20} color={BLUE} />
-              <Text style={styles.messageButtonText}>Message renter</Text>
-            </TouchableOpacity>
-          </ScrollView>
-
-          {isPending ? (
-            <View style={styles.actions}>
-              <TouchableOpacity
-                style={[styles.actionButton, styles.rejectButton]}
-                onPress={() => onRespond(request, 'REJECTED')}
-                disabled={busy}
-                accessibilityRole="button"
-              >
-                {busyAction === 'REJECTED' ? (
-                  <ActivityIndicator color="#DC2626" />
-                ) : (
-                  <Text style={styles.rejectText}>Reject</Text>
-                )}
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.actionButton, styles.acceptButton]}
-                onPress={() => onRespond(request, 'ACCEPTED')}
-                disabled={busy}
-                accessibilityRole="button"
-              >
-                {busyAction === 'ACCEPTED' ? (
-                  <ActivityIndicator color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.acceptText}>Accept</Text>
-                )}
-              </TouchableOpacity>
-            </View>
-          ) : null}
-        </View>
-      </View>
-    </Modal>
-  );
-}
-
-/**
- * "Booking Requests" for providers: renters' booking requests on the provider's rental listings, with
- * status tabs (Pending, Accepted, Rejected, Completed, Cancelled), sorting, a listing filter and a
- * details sheet where pending requests can be accepted or rejected.
- * Opened from the blue button next to the rentals search bar when the user is a provider.
- */
 export default function ProviderBookingRequestsScreen() {
   const router = useRouter();
+  const { notificationRevision } = useChat();
   const [requests, setRequests] = useState([]);
   const [truncated, setTruncated] = useState(false);
   // 'loading' (first load) | 'ready' | 'error'
   const [status, setStatus] = useState('loading');
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [activeTab, setActiveTab] = useState('PENDING');
+  const { tab: selectedTab, direction } = useLocalSearchParams();
+  const sent = direction === 'sent';
+  const activeTab = PROVIDER_REQUEST_TABS.some(option => option.key === selectedTab) ? selectedTab : 'PENDING';
   const [sort, setSort] = useState('recent');
   const [listingFilter, setListingFilter] = useState(null);
   const [sheet, setSheet] = useState(null); // 'sort' | 'listing' | null
-  const [openRequestId, setOpenRequestId] = useState(null);
-  const [busyAction, setBusyAction] = useState(null);
   const requestIdRef = useRef(0);
 
   const load = useCallback(async ({ pullToRefresh = false } = {}) => {
@@ -319,11 +170,13 @@ export default function ProviderBookingRequestsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      load();
+      // Refetch when the screen gains focus or a booking notification arrives.
+      if (!sent) load();
       return () => {
         requestIdRef.current += 1;
       };
-    }, [load])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [load, sent, notificationRevision])
   );
 
   const counts = useMemo(() => countProviderRequests(requests), [requests]);
@@ -334,7 +187,6 @@ export default function ProviderBookingRequestsScreen() {
     () => selectProviderRequests(requests, { status: activeTab, listingId: effectiveListing, sort }),
     [requests, activeTab, effectiveListing, sort]
   );
-  const openRequest = openRequestId === null ? null : requests.find((item) => item.id === openRequestId) ?? null;
 
   const activeTabInfo = PROVIDER_REQUEST_TABS.find((tab) => tab.key === activeTab);
   const sortLabel = REQUEST_SORT_OPTIONS.find((option) => option.key === sort)?.label ?? 'Recent';
@@ -347,60 +199,9 @@ export default function ProviderBookingRequestsScreen() {
     else router.replace('/rentals');
   };
 
-  const handleOpen = useCallback((request) => setOpenRequestId(request.id), []);
-
-  const openListing = useCallback(
-    (request) => {
-      if (request.listingId === null) return;
-      setOpenRequestId(null);
-      router.push({ pathname: '/rentalDetails', params: { id: String(request.listingId) } });
-    },
-    [router]
-  );
-
-  const messageRenter = useCallback(
-    (request) => {
-      setOpenRequestId(null);
-      router.push({ pathname: '/rentalChat', params: { bookingId: String(request.id) } });
-    },
-    [router]
-  );
-
-  const respond = useCallback(
-    (request, nextStatus) => {
-      const accepting = nextStatus === 'ACCEPTED';
-      Alert.alert(
-        accepting ? 'Accept this request?' : 'Reject this request?',
-        `${request.renterName} • ${request.listingTitle}\n${formatRequestDateRange(request.startDate, request.endDate)}`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: accepting ? 'Accept' : 'Reject',
-            style: accepting ? 'default' : 'destructive',
-            onPress: async () => {
-              setBusyAction(nextStatus);
-              try {
-                await respondToBookingRequest(request.id, nextStatus);
-                setRequests((current) =>
-                  current.map((item) => (item.id === request.id ? { ...item, status: nextStatus } : item))
-                );
-                setOpenRequestId(null);
-                load();
-              } catch (respondError) {
-                Alert.alert(
-                  accepting ? "Couldn't accept the request" : "Couldn't reject the request",
-                  getRentalErrorMessage(respondError, 'Please try again.')
-                );
-              } finally {
-                setBusyAction(null);
-              }
-            },
-          },
-        ]
-      );
-    },
-    [load]
-  );
+  const handleOpen = useCallback(request => {
+    router.push({ pathname: '/providerRequestDetails', params: { id: String(request.id) } });
+  }, [router]);
 
   const renderItem = useCallback(({ item }) => <RequestCard request={item} onOpen={handleOpen} />, [handleOpen]);
 
@@ -514,7 +315,7 @@ export default function ProviderBookingRequestsScreen() {
         <Text style={styles.headerTitle} accessibilityRole="header">
           Booking Requests
         </Text>
-        <TouchableOpacity
+        {sent ? <View style={styles.headerButton} /> : <TouchableOpacity
           style={styles.headerButton}
           onPress={() => setSheet('sort')}
           hitSlop={8}
@@ -522,9 +323,25 @@ export default function ProviderBookingRequestsScreen() {
           accessibilityLabel="Sort requests"
         >
           <MaterialIcons name="sort" size={26} color="#0F172A" />
-        </TouchableOpacity>
+        </TouchableOpacity>}
       </View>
 
+      <View style={styles.directions}>
+        {['sent', 'received'].map(key => {
+          const selected = sent === (key === 'sent');
+          return (
+            <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected }}
+              onPress={() => router.setParams({ direction: key })}
+              style={[styles.direction, selected && styles.directionSelected]}>
+              <Text style={[styles.directionText, selected && styles.directionTextSelected]}>
+                {key === 'sent' ? 'Sent Requests' : 'Received Requests'}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {sent ? <MyRentalRequestsScreen embedded /> : <>
       <View style={styles.tabsBar}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
           {PROVIDER_REQUEST_TABS.map((tab) => {
@@ -536,7 +353,7 @@ export default function ProviderBookingRequestsScreen() {
               <Pressable
                 key={tab.key}
                 style={[styles.tab, selected && styles.tabSelected]}
-                onPress={() => setActiveTab(tab.key)}
+                onPress={() => router.setParams({ tab: tab.key })}
                 accessibilityRole="tab"
                 accessibilityState={{ selected }}
                 accessibilityLabel={`${label}${showDot ? ', needs your response' : ''}`}
@@ -564,7 +381,7 @@ export default function ProviderBookingRequestsScreen() {
         ) : null}
       </View>
 
-      <BottomNav activeTab="rentals" />
+      </>}
 
       <ChoiceSheet
         visible={sheet === 'sort'}
@@ -588,20 +405,18 @@ export default function ProviderBookingRequestsScreen() {
         }}
         onClose={() => setSheet(null)}
       />
-      <RequestDetailsSheet
-        request={openRequest}
-        busyAction={busyAction}
-        onClose={() => setOpenRequestId(null)}
-        onRespond={respond}
-        onOpenListing={openListing}
-        onMessage={messageRenter}
-      />
+
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#F8FAFC' },
+  directions: { flexDirection: 'row', padding: 12, gap: 6, backgroundColor: '#FFFFFF' },
+  direction: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 9, backgroundColor: '#F1F5F9' },
+  directionSelected: { backgroundColor: BLUE },
+  directionText: { fontSize: 14, fontWeight: '600', color: '#475569', textAlign: 'center' },
+  directionTextSelected: { color: '#FFFFFF' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

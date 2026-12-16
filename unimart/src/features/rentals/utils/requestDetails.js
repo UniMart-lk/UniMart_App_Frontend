@@ -23,6 +23,7 @@ export function toRequestDetails(booking) {
   const bookingNumber = text(booking.bookingNumber);
   return {
     id: booking.id,
+    pickedUpAt: booking.pickedUpAt || null,
     reference: `#${bookingNumber || booking.id}`,
     status: text(booking.status).toUpperCase(),
     listingId: listing.id ?? booking.rentalListingId ?? null,
@@ -44,9 +45,9 @@ export function toRequestDetails(booking) {
  * The progress steps for a request, each { key, title, subtitle, state }, where state is
  * 'done' (ticked), 'current' (ringed dot), 'upcoming' (grey) or 'failed' (red cross).
  * @param {ReturnType<typeof toRequestDetails>} request
- * @param {string} todayKey YYYY-MM-DD in the device's time zone
  */
-export function getRequestTimeline(request, todayKey) {
+export function getRequestTimeline(request) {
+  const pickup = request.pickedUpAt ? new Date(request.pickedUpAt).toLocaleString() : null;
   const sent = {
     key: 'sent',
     title: 'Request sent',
@@ -69,15 +70,14 @@ export function getRequestTimeline(request, todayKey) {
         { key: 'pickup', title: 'Pickup', subtitle: `Meet the provider ${meet} once approved.`, state: 'upcoming' },
       ];
     case 'ACCEPTED': {
-      const pickedUp = Boolean(request.startKey) && request.startKey <= todayKey;
       return [
         sent,
         { key: 'approved', title: 'Approved by provider', subtitle: 'Your rental is confirmed.', state: 'done' },
         {
           key: 'pickup',
-          title: 'Pickup',
-          subtitle: pickedUp ? `Your rental started ${meet}.` : `Meet the provider ${meet}.`,
-          state: pickedUp ? 'done' : 'current',
+          title: pickup ? 'Pickup confirmed' : 'Pickup',
+          subtitle: pickup ? 'Picked up on ' + pickup : `Meet the provider ${meet}.`,
+          state: pickup ? 'done' : 'current',
         },
       ];
     }
@@ -85,7 +85,7 @@ export function getRequestTimeline(request, todayKey) {
       return [
         sent,
         { key: 'approved', title: 'Approved by provider', subtitle: 'Your rental was confirmed.', state: 'done' },
-        { key: 'pickup', title: 'Pickup', subtitle: `Picked up ${meet}.`, state: 'done' },
+        { key: 'pickup', title: 'Pickup', subtitle: pickup ? 'Picked up on ' + pickup : 'Item collected.', state: 'done' },
         { key: 'completed', title: 'Completed', subtitle: 'The rental has been returned.', state: 'done' },
       ];
     case 'REJECTED':

@@ -261,7 +261,7 @@ export function ChatProvider({ children }) {
     async (conversationId) => {
       if (!conversationId || String(conversationId).startsWith('local-')) return null;
       const userId = currentUserIdRef.current ?? (await resolveCurrentUserId());
-      const rawConv = await chatService.getConversation(conversationId);
+      const rawConv = await chatService.getConversation(conversationId, true);
       const formatted = normalizeConversation(rawConv, userId);
       if (formatted) {
         setConversations((items) => mergeConversation(items, formatted));
@@ -375,10 +375,14 @@ export function ChatProvider({ children }) {
     return typeof backendUnreadCount === 'number' ? backendUnreadCount : 0;
   }, [conversations.length, conversationUnreadSum, backendUnreadCount]);
 
-  const createMarketplaceConversation = useCallback(
-    async (productId) => {
+  const openListingConversation = useCallback(
+    async (kind, listingId) => {
       const userId = currentUserIdRef.current ?? (await resolveCurrentUserId());
-      const rawConv = await chatService.createMarketplaceConversation(productId);
+      const opened = await chatService.openListingConversation(kind, listingId);
+      // An empty listing thread can still have messages from earlier booking chats.
+      const rawConv = kind === 'booking' && !opened.messages?.length
+        ? await chatService.getConversation(opened.id, true)
+        : opened;
       const formatted = normalizeConversation(rawConv, userId);
       if (!formatted || !/^[1-9]\d*$/.test(formatted.id)) {
         throw new Error('The server did not return a valid conversation ID.');
@@ -387,6 +391,17 @@ export function ChatProvider({ children }) {
       return formatted.id;
     },
     [resolveCurrentUserId]
+  );
+
+  const createMarketplaceConversation = useCallback(
+    id => openListingConversation('marketplace', id), [openListingConversation]
+  );
+  const createRentalConversation = useCallback(
+    id => openListingConversation('rental', id), [openListingConversation]
+  );
+
+  const openBookingChat = useCallback(
+    id => openListingConversation('booking', id), [openListingConversation]
   );
 
   const createOrGetConversation = useCallback(
@@ -617,6 +632,8 @@ export function ChatProvider({ children }) {
       loadMessages,
       createOrGetConversation,
       createMarketplaceConversation,
+      createRentalConversation,
+      openBookingChat,
       sendMessage,
       markAsRead,
       clearConversations,
@@ -635,6 +652,8 @@ export function ChatProvider({ children }) {
       loadMessages,
       createOrGetConversation,
       createMarketplaceConversation,
+      createRentalConversation,
+      openBookingChat,
       sendMessage,
       markAsRead,
       clearConversations,

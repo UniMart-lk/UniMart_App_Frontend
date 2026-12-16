@@ -18,7 +18,6 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
 import { Ionicons } from '@expo/vector-icons';
 
-import BottomNav from '../../../components/BottomNav';
 import ProductCard from '../components/ProductCard';
 import FilterModal from '../components/FilterModal'; // 👈 Import FilterModal
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
@@ -35,7 +34,6 @@ export default function MarketplaceHomeScreen() {
   const processedNewProductId = useRef(null);
 
   const [activeCategory, setActiveCategory] = useState('All');
-  const [activeTab, setActiveTab] = useState('marketplace');
   const [isProvider, setIsProvider] = useState(false);
   const [sortOption, setSortOption] = useState('Newest');
   const [isDropdownVisible, setIsDropdownVisible] = useState(false);
@@ -384,8 +382,6 @@ export default function MarketplaceHomeScreen() {
         )}
       </View>
 
-      {/* 5. BOTTOM NAVIGATION */}
-      <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
 
       {/* --- SORT DROPDOWN MODAL --- */}
       <Modal

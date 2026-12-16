@@ -21,6 +21,7 @@ export default function WriteReviewModal({
   visible,
   review,
   onClose,
+  submitRentalReview,
   productId,
   providerName,
   onSuccess,
@@ -39,6 +40,7 @@ export default function WriteReviewModal({
       setSubmitting(true);
       const result = review
         ? await marketplaceService.editReview(review.id, rating, comment.trim())
+        : submitRentalReview ? await submitRentalReview(rating, comment.trim())
         : await marketplaceService.submitProviderReview({
             productId: Number(productId), rating, comment: comment.trim(),
           });
@@ -78,7 +80,7 @@ export default function WriteReviewModal({
 
           <Text style={styles.subtitle}>
             {review ? 'You can make changes for one hour after publishing.' : (
-              <>How was your experience buying from <Text style={styles.providerBold}>{providerName || 'this provider'}</Text>?</>
+              <>How was your experience {submitRentalReview ? 'renting from' : 'buying from'} <Text style={styles.providerBold}>{providerName || 'this provider'}</Text>?</>
             )}
           </Text>
 

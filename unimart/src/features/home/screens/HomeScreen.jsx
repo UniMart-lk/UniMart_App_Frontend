@@ -17,7 +17,6 @@ import AppImage from '../../../components/AppImage';
 import FavoriteHeart, { useFavorites } from '../../../components/FavoriteHeart';
 import marketplaceService from '../../../services/marketplaceService';
 import { getRentalFavoriteIds, setRentalFavorite } from '../../rentals/services/rentalService';
-import BottomNav from '../../../components/BottomNav';
 import authService from '../../../services/authService';
 import homeService from '../../../services/homeService';
 import { useChat } from '../../chat/ChatContext';
@@ -568,8 +567,6 @@ export default function HomeScreen() {
         </View>
       )}
 
-      {/* 8. Bottom Navigation */}
-      <BottomNav activeTab="home" />
     </SafeAreaView>
   );
 }
