@@ -1,18 +1,17 @@
+import Image from '../../../components/AppImage';
+import ListingReportModal, { listingStyles } from '../../../components/ListingReportModal';
 import React, { useState } from 'react';
 import { 
   StyleSheet, 
   Text, 
   TouchableOpacity, 
   View, 
-  Image, 
   ScrollView, 
   FlatList, 
   Dimensions,
   Alert,
   Share,
   Modal,
-  KeyboardAvoidingView,
-  Platform,
   ActivityIndicator,
   TextInput,
 } from 'react-native';
@@ -25,6 +24,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import marketplaceService from '../../../services/marketplaceService';
 import { getUser } from '../../../services/storage';
 import ReviewActions, { useEditableReviews } from '../components/ReviewActions';
+import ReviewAvatar from '../components/ReviewAvatar';
 import WriteReviewModal from '../components/WriteReviewModal';
 import { useChat } from '../../chat/ChatContext';
 import BottomNav from '../../../components/BottomNav';
@@ -151,26 +151,6 @@ export default function ProductDetailsScreen() {
   const [canReview, setCanReview] = useState(false);
   const [hasReviewed, setHasReviewed] = useState(false);
   const [reportVisible, setReportVisible] = useState(false);
-  const [reason, setReason] = useState('');
-  const [note, setNote] = useState('');
-  const [reportBusy, setReportBusy] = useState(false);
-
-  const submitReport = async () => {
-    if (!reason || reportBusy) return;
-    setReportBusy(true);
-    try {
-      await marketplaceService.reportProduct(product.numericId || product.id, reason, note.trim());
-      setReportVisible(false);
-      setNote('');
-      setReason('');
-      Alert.alert('Report submitted', 'An admin will review this listing.');
-    } catch (error) {
-      Alert.alert('Cannot submit report', error.message || 'Please try again.');
-    } finally {
-      setReportBusy(false);
-    }
-  };
-
   const [isReviewModalVisible, setIsReviewModalVisible] = useState(false);
 
   const favoriteProductId = id || product?.numericId || product?.id;
@@ -328,7 +308,7 @@ export default function ProductDetailsScreen() {
 
   // Render individual image in the carousel
   const renderImage = ({ item }) => (
-    <Image 
+    <Image fullSize 
       source={{ uri: item }} 
       style={styles.productImage} 
       resizeMode="cover" 
@@ -573,15 +553,12 @@ export default function ProductDetailsScreen() {
               displayedReviews.map((rev) => (
                 <View key={String(rev.id)} style={styles.reviewItemCard}>
                   <View style={styles.reviewItemHeader}>
-                    {rev.avatar ? (
-                      <Image source={{ uri: rev.avatar }} style={styles.reviewItemAvatar} />
-                    ) : (
-                      <View style={styles.reviewItemAvatarFallback}>
-                        <Text style={styles.reviewItemAvatarText}>
-                          {rev.name ? rev.name.charAt(0) : 'U'}
-                        </Text>
-                      </View>
-                    )}
+                    <ReviewAvatar
+                      review={rev}
+                      style={styles.reviewItemAvatar}
+                      fallbackStyle={styles.reviewItemAvatarFallback}
+                      initialStyle={styles.reviewItemAvatarText}
+                    />
                     <View style={styles.reviewItemMeta}>
                       <View style={styles.reviewItemNameRow}>
                         <Text style={styles.reviewItemName}>{rev.name}</Text>
@@ -661,7 +638,7 @@ export default function ProductDetailsScreen() {
             {/* Top Row: Avatar & Name & Badges */}
             <View style={styles.providerTopRow}>
               {providerDetails.avatar ? (
-                <Image 
+                <Image avatar 
                   source={{ uri: providerDetails.avatar }} 
                   style={styles.providerAvatar} 
                 />
@@ -928,39 +905,14 @@ export default function ProductDetailsScreen() {
         </View>
       )}
 
-      <Modal visible={reportVisible} transparent animationType="fade"
-        onRequestClose={() => !reportBusy && setReportVisible(false)}>
-        <KeyboardAvoidingView style={styles.soldModalOverlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-          <View style={styles.soldModalCard}>
-            <ScrollView keyboardShouldPersistTaps="handled">
-              <Text style={styles.soldModalTitle}>Report product</Text>
-              <Text style={styles.soldModalSubtitle}>Choose a reason. The seller will see the category, but your name and note stay private.</Text>
-              {['FRAUD', 'MISLEADING', 'INAPPROPRIATE', 'OTHER'].map((value) => (
-                <TouchableOpacity key={value} accessibilityRole="radio"
-                  accessibilityState={{ checked: reason === value }}
-                  disabled={reportBusy} onPress={() => setReason(value)}
-                  style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10 }}>
-                  <Ionicons name={reason === value ? 'radio-button-on' : 'radio-button-off'} size={20} color="#2563EB" />
-                  <Text style={{ marginLeft: 10 }}>{value[0] + value.slice(1).toLowerCase()}</Text>
-                </TouchableOpacity>
-              ))}
-              <TextInput multiline maxLength={1000} value={note} onChangeText={setNote}
-                editable={!reportBusy} placeholder="Add a note for the admin (optional)"
-                style={{ minHeight: 88, borderColor: '#CBD5E1', borderWidth: 1, borderRadius: 10, padding: 12, textAlignVertical: 'top' }} />
-              <View style={[styles.soldModalHeader, { marginTop: 16 }]}>
-                <TouchableOpacity disabled={reportBusy} onPress={() => setReportVisible(false)}>
-                  <Text style={{ padding: 10 }}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity disabled={!reason || reportBusy} onPress={submitReport}
-                  style={{ backgroundColor: '#2563EB', borderRadius: 10, padding: 12, opacity: reason ? 1 : 0.5 }}>
-                  <Text style={styles.chatBtnText}>{reportBusy ? 'Submitting...' : 'Submit Report'}</Text>
-                </TouchableOpacity>
-              </View>
-            </ScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
+      {reportVisible && (
+        <ListingReportModal
+          title="Report product"
+          subtitle="Choose a reason. The seller will see the category, but your name and note stay private."
+          onClose={() => setReportVisible(false)}
+          onSubmit={(reason, note) => marketplaceService.reportProduct(product.numericId || product.id, reason, note)}
+        />
+      )}
 
       <WriteReviewModal
         visible={isReviewModalVisible}
@@ -1758,83 +1710,7 @@ const styles = StyleSheet.create({
   },
 
   // --- BOTTOM ACTION BAR STYLES ---
-  bottomBar: {
-    flexDirection: 'row',
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 20,
-    paddingTop: 15,
-    paddingBottom: 15,
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-    gap: 12,
-  },
-
-  chatBtn: {
-    flex: 1,
-    backgroundColor: '#2563EB',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    height: 50,
-    borderRadius: 10,
-  },
-  ownerActionBtn: {
-    flex: 1,
-    backgroundColor: '#2563EB',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    height: 50,
-    borderRadius: 10,
-    gap: 8,
-  },
-  ownerActionBtnDisabled: {
-    backgroundColor: '#64748B',
-  },
-
-  chatBtnText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  
-  reportBtn: {
-    width: 50,
-    height: 50,
-    borderWidth: 1,
-    borderColor: '#2563EB',
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  soldModalOverlay: {
-    flex: 1,
-    justifyContent: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-    padding: 22,
-  },
-  soldModalCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 18,
-  },
-  soldModalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  soldModalTitle: {
-    color: '#0F172A',
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  soldModalSubtitle: {
-    color: '#64748B',
-    fontSize: 13,
-    lineHeight: 19,
-    marginTop: 8,
-    marginBottom: 10,
-  },
+  ...listingStyles,
   soldBuyerList: {
     maxHeight: 260,
   },

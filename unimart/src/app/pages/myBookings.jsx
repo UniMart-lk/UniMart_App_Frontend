@@ -1,10 +1,10 @@
+import Image from '../../components/AppImage';
 import React, { useState, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   FlatList,
-  Image,
   TouchableOpacity,
   TextInput,
   Modal,
@@ -600,7 +600,7 @@ export default function MyBookingsScreen({
 
         {/* Card Body: Thumbnail & Details */}
         <View style={styles.cardBody}>
-          <Image source={{ uri: item.image }} style={styles.itemImage} />
+          <Image rental source={{ uri: item.image }} style={styles.itemImage} />
 
           <View style={styles.itemInfo}>
             <View style={styles.categoryPill}>
@@ -749,7 +749,7 @@ export default function MyBookingsScreen({
         </View>
 
         <View style={styles.cardBody}>
-          <Image source={{ uri: item.image }} style={styles.itemImage} />
+          <Image rental source={{ uri: item.image }} style={styles.itemImage} />
           <View style={styles.itemInfo}>
             <Text style={styles.itemTitle} numberOfLines={2}>
               {item.title}
@@ -1170,7 +1170,7 @@ export default function MyBookingsScreen({
 
                   {/* Item Summary Card */}
                   <View style={styles.modalItemCard}>
-                    <Image
+                    <Image rental
                       source={{ uri: selectedBooking.image }}
                       style={styles.modalItemImage}
                     />
@@ -1189,7 +1189,7 @@ export default function MyBookingsScreen({
                   <View style={styles.sectionBox}>
                     <Text style={styles.sectionBoxTitle}>Rental Provider / Host</Text>
                     <View style={styles.providerRow}>
-                      <Image
+                      <Image avatar
                         source={{ uri: selectedBooking.host.avatar }}
                         style={styles.providerAvatar}
                       />

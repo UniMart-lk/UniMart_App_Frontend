@@ -1,6 +1,6 @@
+import Image from '../../../components/AppImage';
 import React, { useState } from 'react';
 import { Modal, Pressable, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
-import { Image } from 'expo-image';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import { getValidImageUrl } from './RentalCard';
 import { getInitials } from '../utils/rentalDetails';
@@ -57,7 +57,7 @@ export default function RentalChatOptionsSheet({
           <View style={styles.handle} />
           <View style={styles.person}>
             {imageUrl && failedUrl !== imageUrl ? (
-              <Image source={{ uri: imageUrl }} style={styles.avatar} contentFit="cover" onError={() => setFailedUrl(imageUrl)} />
+              <Image avatar source={{ uri: imageUrl }} style={styles.avatar} contentFit="cover" onError={() => setFailedUrl(imageUrl)} />
             ) : (
               <View style={[styles.avatar, styles.avatarFallback]}>
                 <Text style={styles.avatarInitials}>{getInitials(participant?.name)}</Text>

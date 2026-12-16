@@ -41,6 +41,7 @@ export const MAX_PRICE = 99999999.99;
 
 // Search filters with nothing selected; the screen keeps one of these and sends it with searchRentals
 export const EMPTY_SEARCH_FILTERS = {
+  favoritesOnly: false,
   q: '',
   type: null,
   categoryId: null,
@@ -78,6 +79,7 @@ export function parseSearchFilters(raw) {
 
   filters.q = text(parsed.q).slice(0, KEYWORD_MAX_LENGTH);
   filters.type = option(parsed.type);
+  filters.favoritesOnly = parsed.favoritesOnly === true;
   filters.vehicleType = option(parsed.vehicleType);
   filters.equipmentType = option(parsed.equipmentType);
   filters.categoryId = Number.isInteger(parsed.categoryId) ? parsed.categoryId : null;
@@ -200,6 +202,8 @@ export function describeSearchAvailability(search) {
   const available = Number.isInteger(search.availableAssets) ? search.availableAssets : null;
   const total = Number.isInteger(search.totalAssets) ? search.totalAssets : null;
   const result = (label, detail, a11y, tone) => ({ label, detail, text: detail ? `${label} · ${detail}` : label, a11y, tone });
+
+  if (search.availabilityBasis === 'BOOKED') return result('Booked', null, 'Booked', 'none');
 
   if (search.availabilityBasis === 'REQUESTED_DATES') {
     if (search.unitTracking === 'LISTING') return result('Available', null, 'Available for your dates', 'good');

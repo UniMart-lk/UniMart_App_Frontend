@@ -306,7 +306,7 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null })
         setEditError(getRentalErrorMessage(error, 'Could not load this listing. Please try again.'));
         return;
       }
-      if (providerId === null || rental.provider?.id !== providerId) {
+      if (!rental.isOwner && (providerId === null || rental.provider?.id !== providerId)) {
         setEditError('You can only edit your own rental listings.');
         return;
       }

@@ -1,6 +1,6 @@
+import Image from '../../../components/AppImage';
 import React, { useCallback, useState } from 'react';
-import { ActivityIndicator, FlatList, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { Image } from 'expo-image';
+import { FlatList, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 /**
@@ -18,10 +18,8 @@ export default function RentalImageCarousel({ imageUrls, title, height, placehol
   const [page, setPage] = useState(0);
   // Urls that failed / finished loading; kept per url, so a new photo list tries again
   const [failedUrls, setFailedUrls] = useState(() => new Set());
-  const [loadedUrls, setLoadedUrls] = useState(() => new Set());
 
   const markFailed = useCallback((url) => setFailedUrls((previous) => new Set(previous).add(url)), []);
-  const markLoaded = useCallback((url) => setLoadedUrls((previous) => new Set(previous).add(url)), []);
 
   const count = imageUrls.length;
   // A shorter list (e.g. after a refresh) must not leave the counter past the end
@@ -47,20 +45,14 @@ export default function RentalImageCarousel({ imageUrls, title, height, placehol
     if (failedUrls.has(url)) return renderPlaceholder(url);
     return (
       <View style={{ width, height }}>
-        {loadedUrls.has(url) ? null : (
-          <View style={styles.loading} pointerEvents="none">
-            <ActivityIndicator size="small" color="#64748B" accessibilityLabel="Loading photo" />
-          </View>
-        )}
-        <Image
+        <Image rental fullSize
           source={{ uri: url }}
           style={{ width, height }}
           contentFit="cover"
           cachePolicy="memory-disk"
           // The first photo is the screen's main image: fetched ahead of other pending requests
           priority={index === 0 ? 'high' : 'normal'}
-          transition={200}
-          onLoad={() => markLoaded(url)}
+
           onError={() => markFailed(url)}
           accessibilityLabel={count > 1 ? `${title}, photo ${index + 1} of ${count}` : title}
         />
@@ -80,8 +72,8 @@ export default function RentalImageCarousel({ imageUrls, title, height, placehol
         showsHorizontalScrollIndicator={false}
         onMomentumScrollEnd={handleScrollEnd}
         getItemLayout={(_, index) => ({ length: width, offset: width * index, index })}
-        // Re-render when a photo loads or fails, since renderItem reads these sets
-        extraData={[failedUrls, loadedUrls, width]}
+        // Re-render when a photo fails, since renderItem reads this set.
+        extraData={failedUrls}
       />
 
       <View style={styles.counter} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
@@ -112,12 +104,6 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
   },
   // Behind the photo (rendered first), so the photo fades in over the spinner
-  loading: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#E2E8F0',
-  },
   counter: {
     position: 'absolute',
     right: 16,

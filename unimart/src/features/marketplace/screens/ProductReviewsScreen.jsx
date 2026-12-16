@@ -4,7 +4,6 @@ import {
   Text,
   TouchableOpacity,
   View,
-  Image,
   ScrollView,
   FlatList,
 
@@ -15,6 +14,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import marketplaceService from '../../../services/marketplaceService';
 import ReviewActions, { useEditableReviews } from '../components/ReviewActions';
+import ReviewAvatar from '../components/ReviewAvatar';
 import WriteReviewModal from '../components/WriteReviewModal';
 
 
@@ -132,15 +132,12 @@ export default function ProductReviewsScreen() {
       <View style={styles.reviewCard}>
         {/* Header: Avatar, Name, Verified Badge, Date */}
         <View style={styles.reviewerRow}>
-          {item.avatar ? (
-            <Image source={{ uri: item.avatar }} style={styles.reviewerAvatar} />
-          ) : (
-            <View style={styles.reviewerAvatarFallback}>
-              <Text style={styles.reviewerAvatarText}>
-                {item.name ? item.name.charAt(0) : 'U'}
-              </Text>
-            </View>
-          )}
+          <ReviewAvatar
+            review={item}
+            style={styles.reviewerAvatar}
+            fallbackStyle={styles.reviewerAvatarFallback}
+            initialStyle={styles.reviewerAvatarText}
+          />
 
           <View style={styles.reviewerMeta}>
             <View style={styles.nameRow}>

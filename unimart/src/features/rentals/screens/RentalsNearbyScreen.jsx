@@ -1,6 +1,6 @@
+import Image from '../../../components/AppImage';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, Pressable, FlatList, ActivityIndicator, StyleSheet } from 'react-native';
-import { Image } from 'expo-image';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -70,12 +70,12 @@ const NearbyRentalCard = React.memo(function NearbyRentalCard({ item, selected, 
     >
       <View style={styles.cardImage}>
         {showImage ? (
-          <Image
+          <Image rental
             source={{ uri: imageUrl }}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
             cachePolicy="memory-disk"
-            transition={200}
+
             recyclingKey={String(item.id)}
             onError={() => setFailedUrl(imageUrl)}
           />

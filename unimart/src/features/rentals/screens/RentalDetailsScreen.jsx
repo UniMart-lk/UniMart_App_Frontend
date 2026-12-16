@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import ListingReportModal, { listingStyles } from '../../../components/ListingReportModal';
+import React, { useCallback, useRef, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, ActivityIndicator, Share } from 'react-native';
 import BottomNav from '../../../components/BottomNav';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -8,6 +9,8 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import { Ionicons } from '@expo/vector-icons';
 import {
+  reportRentalListing,
+  setListingAvailability,
   getCurrentProviderId,
   getLoadedRental,
   getRentalById,
@@ -23,7 +26,7 @@ import RentalAvailabilityCalendar from '../components/RentalAvailabilityCalendar
 import RentalProviderCard from '../components/RentalProviderCard';
 import RentalReviewsSection from '../components/RentalReviewsSection';
 import { getRentalDirectionsUrl } from '../utils/rentalDirections';
-import { useChat } from '@/features/chat/ChatContext';
+import { useChat } from '../../chat/ChatContext';
 import { getAvailableAssetCount, getTotalAssetCount } from '../utils/rentalAssets';
 import { EMPTY_RANGE, countRangeDays } from '../utils/availabilityCalendar';
 import {
@@ -120,20 +123,27 @@ export default function RentalDetailsScreen() {
   // { status, message } of the last failed request; null after a successful one
   const [loadError, setLoadError] = useState(null);
   // Whether the logged-in provider owns this listing (decides the management buttons; the backend checks again)
-  const [isOwner, setIsOwner] = useState(false);
+  const [isBookModalVisible, setIsBookModalVisible] = useState(false);
+  const [reportVisible, setReportVisible] = useState(false);
+  const [isOwner, setIsOwner] = useState(null);
+  const [savingStatus, setSavingStatus] = useState(false);
   const [descriptionExpanded, setDescriptionExpanded] = useState(false);
   // Rental period picked in the availability calendar: { startKey, endKey } date keys, both days included
   const [range, setRange] = useState(EMPTY_RANGE);
   const scrollRef = useRef(null);
-  // Top of the Availability section inside the details container, for "Check Availability"
+  // Top of the Availability section inside the details container, for the date controls
   const availabilityOffset = useRef(0);
   // Each request gets an id; only the latest one may update the screen
   const requestIdRef = useRef(0);
+  const statusRevision = useRef(0);
 
   // A different id in the route (e.g. a link to another rental) starts from that rental's loaded copy
   const [shownRentalId, setShownRentalId] = useState(rentalId);
   if (shownRentalId !== rentalId) {
     setShownRentalId(rentalId);
+    setIsOwner(null);
+    setReportVisible(false);
+    setIsBookModalVisible(false);
     setRental(rentalId === null ? null : getLoadedRental(rentalId));
     setLoadError(null);
     setRange(EMPTY_RANGE);
@@ -142,11 +152,25 @@ export default function RentalDetailsScreen() {
   const loadRental = useCallback(async () => {
     if (rentalId === null) return;
     const requestId = ++requestIdRef.current;
+    const revision = statusRevision.current;
     setLoading(true);
     try {
-      const fresh = await getRentalById(rentalId);
+      const preview = getLoadedRental(rentalId);
+      const viewer = getCurrentProviderId().then(providerId => {
+        // Search results already include the listing's provider. Resolve the preview
+        // from this session, never from an isOwner flag cached by another account.
+        if (requestId === requestIdRef.current && preview?.provider?.id != null) {
+          setIsOwner(current => current ?? (providerId !== null && preview.provider.id === providerId));
+        }
+        return providerId;
+      });
+      const [fresh, providerId] = await Promise.all([getRentalById(rentalId), viewer]);
       if (requestId !== requestIdRef.current) return;
-      setRental(fresh);
+      setIsOwner(fresh.isOwner === true || (providerId !== null && fresh.provider?.id === providerId));
+      // A status change made from the preview takes precedence over an older read.
+      setRental(current => revision === statusRevision.current || !current
+        ? fresh
+        : { ...fresh, status: current.status });
       setLoadError(null);
     } catch (error) {
       if (requestId !== requestIdRef.current) return;
@@ -172,18 +196,6 @@ export default function RentalDetailsScreen() {
     }, [loadRental])
   );
 
-  const providerId = rental?.provider?.id;
-  useEffect(() => {
-    let active = true;
-    getCurrentProviderId().then((currentProviderId) => {
-      if (active) setIsOwner(currentProviderId !== null && currentProviderId === providerId);
-    });
-    return () => {
-      active = false;
-    };
-  }, [providerId]);
-
-  const [isBookModalVisible, setIsBookModalVisible] = useState(false);
   // True while a directions link is being opened, so rapid taps do not open Maps several times.
   // A ref, not state: it changes synchronously and needs no re-render or loading UI.
   const isOpeningDirections = useRef(false);
@@ -215,7 +227,7 @@ export default function RentalDetailsScreen() {
     );
   }
 
-  if (!rental) {
+  if (!rental || isOwner === null) {
     if (loading || !loadError) {
       return (
         <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
@@ -310,7 +322,32 @@ export default function RentalDetailsScreen() {
     }
   };
 
+  const paused = rental.status === 'INACTIVE';
+  const booked = rental.status === 'BOOKED';
+  const canContact = !isOwner && !paused && !loadError;
+  const canRent = canContact && !booked;
+  const markAvailable = booked || paused;
+
+  const toggleAvailability = async () => {
+    if (!isOwner || savingStatus) return;
+    const requestId = requestIdRef.current;
+    setSavingStatus(true);
+    try {
+      const status = await setListingAvailability(rental.id, markAvailable);
+      if (requestId === requestIdRef.current) {
+        statusRevision.current++;
+        setRental(current => current && { ...current, status });
+      }
+    } catch (error) {
+      Alert.alert('Could not update availability', getRentalErrorMessage(error, 'Please try again.'));
+      loadRental();
+    } finally {
+      setSavingStatus(false);
+    }
+  };
+
   const handleChatWithProvider = async () => {
+    if (!canContact) return;
     const provider = rental?.provider || rental?.owner || rental?.user || {};
     const providerProfile = provider?.userProfile || {};
     const providerName =
@@ -400,7 +437,14 @@ export default function RentalDetailsScreen() {
 
         {/* 2. RENTAL DETAILS */}
         <View style={styles.detailsContainer}>
-          <Text style={styles.title}>{title}</Text>
+          <View style={styles.titleRow}>
+            <Text style={styles.title}>{title}</Text>
+            {canRent && <TouchableOpacity style={styles.requestButton} accessibilityRole="button"
+              onPress={() => setIsBookModalVisible(true)}>
+              <Ionicons name="calendar-outline" size={20} color="#FFFFFF" />
+              <Text style={styles.actionLabel} numberOfLines={1} adjustsFontSizeToFit>Request to Rent</Text>
+            </TouchableOpacity>}
+          </View>
           {typeLabel ? <Text style={styles.category}>{typeLabel}</Text> : null}
 
           {priceParts ? (
@@ -415,7 +459,11 @@ export default function RentalDetailsScreen() {
           )}
           {depositLabel ? <Text style={styles.depositText}>{depositLabel}</Text> : null}
 
-          {totalAssets > 0 ? (
+          {booked ? (
+            <Text style={styles.pausedText}>Booked</Text>
+          ) : paused ? (
+            <Text style={styles.pausedText}>Unavailable · Listing paused</Text>
+          ) : totalAssets > 0 ? (
             <View style={styles.availabilityRow}>
               <View style={[styles.statusDot, availableAssets === 0 && styles.statusDotNone]} />
               <Text style={styles.availabilityText}>
@@ -437,9 +485,9 @@ export default function RentalDetailsScreen() {
           {isOwner ? (
             <View style={styles.manageCard}>
               <Text style={styles.manageTitle}>Manage Listing</Text>
-              <Text style={styles.manageSubtitle}>You own this listing. Changes are visible to renters straight away.</Text>
+              <Text style={styles.manageSubtitle}>{booked ? 'Renters can see this listing but cannot request it until you mark it available.' : paused ? 'This listing is hidden from renters until you mark it available.' : 'Changes are visible to renters straight away.'}</Text>
               <View style={styles.manageButtons}>
-                <ManageButton icon="create-outline" label="Edit Listing" onPress={() => openOwnerRoute('/editRental')} />
+
                 <ManageButton icon="cube-outline" label="Manage Assets" onPress={() => openOwnerRoute('/rentalAssets')} />
                 <ManageButton icon="calendar-outline" label="Availability Calendar" onPress={() => openOwnerRoute('/providerCalendar')} />
                 {rental.itemType === 'VEHICLE' ? (
@@ -491,7 +539,7 @@ export default function RentalDetailsScreen() {
           )}
 
           {/* Physical assets from GET /api/rentals/:id: counts by status plus every asset; nothing until assets load */}
-          <RentalAssetSummary assets={rental.assets} style={styles.assetSummary} showAssetList />
+          {!booked && <RentalAssetSummary assets={rental.assets} style={styles.assetSummary} showAssetList />}
 
           {description ? (
             <>
@@ -517,43 +565,47 @@ export default function RentalDetailsScreen() {
 
           <View style={styles.divider} />
 
-          {/* Rental period: an estimate from the days picked in the calendar below */}
-          <Text style={styles.sectionTitle}>Rental Period</Text>
-          <View style={styles.dateRow}>
-            <DateBox label="Start Date" value={formatShortDateKey(range.startKey)} onPress={handlePickStart} />
-            <DateBox label="End Date" value={formatShortDateKey(range.endKey)} onPress={scrollToAvailability} />
-          </View>
-          <View style={styles.durationRow}>
-            <Text style={styles.durationText}>
-              {`Duration: ${rentalDays > 0 ? `${rentalDays} ${rentalDays === 1 ? 'day' : 'days'}` : '\u2014'}`}
-            </Text>
-            {range.startKey ? (
-              <TouchableOpacity onPress={() => setRange(EMPTY_RANGE)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Clear the rental dates">
-                <Text style={styles.clearText}>Clear</Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-          {isHourly ? (
-            <Text style={styles.periodNote}>This rental is priced by the hour. You choose the hours when you request to rent.</Text>
-          ) : (
+          {!markAvailable && (
             <>
-              <Text style={styles.totalText}>{`Total: ${estimate ? formatLkr(estimate.total) : 'LKR \u2014'}`}</Text>
-              {estimate && estimate.unitLabel !== 'day' && estimate.unitLabel !== 'days' ? (
-                <Text style={styles.periodNote}>{`${estimate.units} ${estimate.unitLabel} at ${price}`}</Text>
-              ) : null}
-              <Text style={styles.periodNote}>Estimate only. You confirm the dates and pickup time when you request to rent.</Text>
+              {/* Rental period: an estimate from the days picked in the calendar below */}
+              <Text style={styles.sectionTitle}>Rental Period</Text>
+              <View style={styles.dateRow}>
+                <DateBox label="Start Date" value={formatShortDateKey(range.startKey)} onPress={handlePickStart} />
+                <DateBox label="End Date" value={formatShortDateKey(range.endKey)} onPress={scrollToAvailability} />
+              </View>
+              <View style={styles.durationRow}>
+                <Text style={styles.durationText}>
+                  {`Duration: ${rentalDays > 0 ? `${rentalDays} ${rentalDays === 1 ? 'day' : 'days'}` : '\u2014'}`}
+                </Text>
+                {range.startKey ? (
+                  <TouchableOpacity onPress={() => setRange(EMPTY_RANGE)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Clear the rental dates">
+                    <Text style={styles.clearText}>Clear</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              {isHourly ? (
+                <Text style={styles.periodNote}>This rental is priced by the hour. You choose the hours when you request to rent.</Text>
+              ) : (
+                <>
+                  <Text style={styles.totalText}>{`Total: ${estimate ? formatLkr(estimate.total) : 'LKR \u2014'}`}</Text>
+                  {estimate && estimate.unitLabel !== 'day' && estimate.unitLabel !== 'days' ? (
+                    <Text style={styles.periodNote}>{`${estimate.units} ${estimate.unitLabel} at ${price}`}</Text>
+                  ) : null}
+                  <Text style={styles.periodNote}>Estimate only. You confirm the dates and pickup time when you request to rent.</Text>
+                </>
+              )}
+
+              <View style={styles.divider} />
+
+              {/* Availability calendar */}
+              <View onLayout={(event) => (availabilityOffset.current = event.nativeEvent.layout.y)}>
+                <Text style={styles.sectionTitle}>Availability</Text>
+                <RentalAvailabilityCalendar rentalId={rental.id} range={range} onRangeChange={setRange} />
+              </View>
+
+              <View style={styles.divider} />
             </>
           )}
-
-          <View style={styles.divider} />
-
-          {/* Availability calendar */}
-          <View onLayout={(event) => (availabilityOffset.current = event.nativeEvent.layout.y)}>
-            <Text style={styles.sectionTitle}>Availability</Text>
-            <RentalAvailabilityCalendar rentalId={rental.id} range={range} onRangeChange={setRange} />
-          </View>
-
-          <View style={styles.divider} />
 
           {/* Pickup location */}
           <Text style={styles.sectionTitle}>Pickup Location</Text>
@@ -611,45 +663,60 @@ export default function RentalDetailsScreen() {
 
           <View style={styles.divider} />
 
-          <RentalReviewsSection rentalId={rental.id} />
+          {!paused && <RentalReviewsSection rentalId={rental.id} />}
         </View>
       </ScrollView>
 
-      {/* 3. FIXED BOTTOM BAR */}
-      <View style={styles.bottomBar}>
-        <TouchableOpacity
-          style={styles.chatProviderButton}
-          onPress={handleChatWithProvider}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityLabel="Message rental provider"
-        >
-          <Ionicons name="chatbubble-ellipses-outline" size={20} color="#2563EB" />
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.bottomButton, styles.checkButton]}
-          onPress={scrollToAvailability}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityLabel="Check availability"
-          accessibilityHint="Scrolls to the availability calendar"
-        >
-          <Text style={styles.checkButtonText}>Check Availability</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.bottomButton, styles.requestButton]}
-          onPress={() => setIsBookModalVisible(true)}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityLabel="Request to rent"
-        >
-          <Text style={styles.requestButtonText}>Request to Rent</Text>
-        </TouchableOpacity>
-      </View>
+      {isOwner ? (
+        <View style={styles.bottomBar}>
+          <TouchableOpacity
+            style={[listingStyles.ownerActionBtn, styles.ownerButton, savingStatus && listingStyles.ownerActionBtnDisabled]}
+            accessibilityRole="button"
+            disabled={savingStatus}
+            onPress={toggleAvailability}
+          >
+            <Ionicons name={markAvailable ? 'checkmark-circle-outline' : 'calendar-outline'} size={20} color="#FFFFFF" />
+            <Text style={styles.actionLabel} numberOfLines={1} adjustsFontSizeToFit>
+              {savingStatus ? 'Saving...' : markAvailable ? 'Mark as Available' : 'Mark as Booked'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[listingStyles.ownerActionBtn, styles.ownerButton]}
+            accessibilityRole="button"
+            disabled={savingStatus}
+            onPress={() => openOwnerRoute('/editRental')}
+          >
+            <Ionicons name="create-outline" size={20} color="#FFFFFF" />
+            <Text style={styles.actionLabel} numberOfLines={1} adjustsFontSizeToFit>Edit Details</Text>
+          </TouchableOpacity>
+        </View>
+      ) : canContact ? (
+        <View style={styles.bottomBar}>
+          <TouchableOpacity style={listingStyles.chatBtn} accessibilityRole="button"
+            onPress={handleChatWithProvider}>
+            <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
+            <Text style={styles.actionLabel} numberOfLines={1} adjustsFontSizeToFit>Chat with Provider</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.reportBtn} accessibilityRole="button"
+            accessibilityLabel="Report rental" onPress={() => setReportVisible(true)}>
+            <Ionicons name="flag-outline" size={20} color="#2563EB" />
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
+      {canContact && reportVisible && (
+        <ListingReportModal
+          key={rental.id}
+          title="Report rental"
+          subtitle="Choose a reason and add an optional note for the admin."
+          onClose={() => setReportVisible(false)}
+          onSubmit={(reason, note) => reportRentalListing(rental.id, reason, note)}
+        />
+      )}
 
       {/* 4. BOOK RENTAL MODAL */}
       <BookRentalModal
-        visible={isBookModalVisible}
+        visible={canRent && isBookModalVisible}
         onClose={() => setIsBookModalVisible(false)}
         rental={rental}
       />
@@ -723,7 +790,13 @@ const styles = StyleSheet.create({
   detailsContainer: {
     padding: 20,
   },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
   title: {
+    flex: 1,
     fontSize: 20,
     fontWeight: 'bold',
     color: '#0F172A',
@@ -1109,59 +1182,10 @@ const styles = StyleSheet.create({
     color: '#64748B',
   },
 
-  // --- FIXED BOTTOM BOOKING BAR STYLES ---
-  bottomBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 14,
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: -4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 12,
-    elevation: 8,
-  },
-  chatProviderButton: {
-    width: 48,
-    height: 52,
-    borderRadius: 8,
-    backgroundColor: '#EFF6FF',
-    borderWidth: 1.5,
-    borderColor: '#BFDBFE',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 10,
-  },
-  bottomButton: {
-    flex: 1,
-    minHeight: 52,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 8,
-    paddingHorizontal: 8,
-  },
-  checkButton: {
-    marginRight: 12,
-    borderWidth: 1.5,
-    borderColor: '#2563EB',
-    backgroundColor: '#FFFFFF',
-  },
-  checkButtonText: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#2563EB',
-  },
-  requestButton: {
-    backgroundColor: '#2563EB',
-  },
-  requestButtonText: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
+  pausedText: { marginTop: 8, fontWeight: '600', color: '#B45309' },
+  ownerButton: { paddingHorizontal: 8 },
+  bottomBar: listingStyles.bottomBar,
+  reportBtn: listingStyles.reportBtn,
+  requestButton: { ...listingStyles.ownerActionBtn, flex: 0, maxWidth: '62%', paddingHorizontal: 12 },
+  actionLabel: { ...listingStyles.chatBtnText, flexShrink: 1, textAlign: 'center' },
 });

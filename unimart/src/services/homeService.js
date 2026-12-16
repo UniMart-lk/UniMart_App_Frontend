@@ -12,21 +12,19 @@ export const homeService = {
     }
   },
   async getFeaturedProducts(limit = 10) {
-    try {
-      const response = await apiRequest(`/home/featured-products?limit=${limit}`, { method: 'GET' });
-      return response?.data?.products || [];
-    } catch {
-      return [];
+    const response = await apiRequest(`/home/featured-products?limit=${limit}`, { method: 'GET' });
+    if (!Array.isArray(response?.data?.products)) {
+      throw new Error('Invalid featured products response from server.');
     }
+    return response.data.products;
   },
 
   async getFeaturedRentals(limit = 10) {
-    try {
-      const response = await apiRequest(`/home/featured-rentals?limit=${limit}`, { method: 'GET' });
-      return response?.data?.rentals || [];
-    } catch {
-      return [];
+    const response = await apiRequest(`/home/featured-rentals?limit=${limit}`, { method: 'GET' });
+    if (!Array.isArray(response?.data?.rentals)) {
+      throw new Error('Invalid featured rentals response from server.');
     }
+    return response.data.rentals;
   },
   async getCategories() {
     try {

@@ -1,5 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
+import { avatarUri, photoPreview, warmPhotos } from './photoCache';
 
 const TOKEN_KEY = 'unimart_auth_token';
 const USER_KEY = 'unimart_user_data';
@@ -17,11 +18,23 @@ const READ_NOTIFICATION_IDS_KEY = 'unimart_read_notification_ids';
  */
 const isSecureStoreAvailable = Platform.OS !== 'web';
 
+let sessionUser = null;
+let userVersion = 0;
+export const getCachedUser = () => sessionUser;
+
+function rememberUser(user) {
+  const photo = avatarUri(user);
+  if (photo && photo !== avatarUri(sessionUser)) warmPhotos([photoPreview(photo)]);
+  sessionUser = user;
+  userVersion++;
+}
+
 /**
  * Save JWT Auth Token
  * @param {string} token
  */
 export async function saveToken(token) {
+  rememberUser(null);
   try {
     if (isSecureStoreAvailable) {
       await SecureStore.setItemAsync(TOKEN_KEY, token);
@@ -56,6 +69,7 @@ export async function getToken() {
  * Remove JWT Auth Token
  */
 export async function removeToken() {
+  rememberUser(null);
   try {
     if (isSecureStoreAvailable) {
       await SecureStore.deleteItemAsync(TOKEN_KEY);
@@ -81,6 +95,7 @@ export async function saveUser(user) {
     } else {
       localStorage.setItem(USER_KEY, serialized);
     }
+    rememberUser(user);
     return true;
   } catch (error) {
     console.error('Error saving user data:', error);
@@ -93,11 +108,14 @@ export async function saveUser(user) {
  * @returns {Promise<object|null>}
  */
 export async function getUser() {
+  const version = userVersion;
   try {
     const raw = isSecureStoreAvailable
       ? await SecureStore.getItemAsync(USER_KEY)
       : localStorage.getItem(USER_KEY);
-    return raw ? JSON.parse(raw) : null;
+    const user = raw ? JSON.parse(raw) : null;
+    if (version === userVersion) rememberUser(user);
+    return sessionUser;
   } catch (error) {
     console.error('Error retrieving user data:', error);
     return null;
@@ -108,6 +126,7 @@ export async function getUser() {
  * Remove user profile info
  */
 export async function removeUser() {
+  rememberUser(null);
   try {
     if (isSecureStoreAvailable) {
       await SecureStore.deleteItemAsync(USER_KEY);
