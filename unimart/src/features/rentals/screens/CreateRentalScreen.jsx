@@ -23,21 +23,17 @@ import { File, Paths } from 'expo-file-system';
 import { useRentalDraft } from '../context/RentalDraftContext';
 import { formatVehicleType } from '../components/RentalCard';
 import { formatCoordinate, toPickerCoordinate } from '../components/LocationPickerMap';
-import RentalDateRangeModal from '../components/RentalDateRangeModal';
+import ProviderBlockedDatesCalendar from '../components/ProviderBlockedDatesCalendar';
 import { findAssetListProblem, toAssetRequestList } from '../utils/rentalAssets';
 import {
   ADD_RENTAL_DESCRIPTION_MAX,
   MAX_RENTAL_PHOTOS,
   MONEY_PATTERN,
-  availabilityFromPicker,
   buildDraftSnapshot,
-  formatAvailability,
-  fromDateKey,
   parseDraftSnapshot,
   parseSecurityDeposit,
   remainingPhotoSlots,
   uploadedPhotoUrls,
-  validateAvailabilityRange,
 } from '../utils/rentalForm';
 import { FUEL_POLICIES, parseRentalMeta, serializeRentalMeta } from '../utils/rentalSpecs';
 import {
@@ -139,8 +135,8 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
   const [photos, setPhotos] = useState([]);
   const [securityDeposit, setSecurityDeposit] = useState('');
   const [depositAvailable, setDepositAvailable] = useState(true);
-  const [availability, setAvailability] = useState({ availableFrom: null, availableUntil: null });
-  const [datePickerVisible, setDatePickerVisible] = useState(false);
+  const [blockedDates, setBlockedDates] = useState([]);
+  const [calendarOpen, setCalendarOpen] = useState(true);
 
   // Prototype-specific structured fields
   const [mileageLimitEnabled, setMileageLimitEnabled] = useState(true);
@@ -469,8 +465,8 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
       draft,
       photos,
       securityDeposit,
-      availableFrom: availability.availableFrom,
-      availableUntil: availability.availableUntil,
+      availableFrom: null,
+      availableUntil: null,
     });
     if (writeSavedDraft(snapshot)) {
       setHasSavedDraft(true);
@@ -490,10 +486,6 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
     updateDraft(saved.draft || {});
     setPhotos((saved.photos || []).map(normalizePhotoUrl).filter(Boolean));
     setSecurityDeposit(saved.securityDeposit || '');
-    setAvailability({
-      availableFrom: saved.availableFrom || null,
-      availableUntil: saved.availableUntil || null,
-    });
     setDraftStatusText('Draft restored');
   };
 
@@ -541,14 +533,6 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
     if (isVehicle) {
       if (!draft.vehicleType) return ['Vehicle Type Required', 'Select Motorcycle, Car, Three Wheeler, or Bicycle.'];
       if (!draft.makeModel.trim()) return ['Brand / Model Required', 'Please enter the vehicle brand and model.'];
-    }
-
-    if (availability.availableFrom && availability.availableUntil) {
-      const availError = validateAvailabilityRange(
-        fromDateKey(availability.availableFrom),
-        fromDateKey(availability.availableUntil)
-      );
-      if (availError) return ['Invalid Dates', availError];
     }
 
     return null;
@@ -619,9 +603,8 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
     if (uploadedUrls.length > 0) payload.images = uploadedUrls;
     const depositVal = parseSecurityDeposit(securityDeposit).value;
     if (depositVal !== null && depositAvailable) payload.securityDeposit = depositVal;
-    if (availability.availableFrom && availability.availableUntil) {
-      payload.availableFrom = availability.availableFrom;
-      payload.availableUntil = availability.availableUntil;
+    if (blockedDates.length > 0) {
+      payload.blockedDates = blockedDates;
     }
 
     submittingRef.current = true;
@@ -721,9 +704,6 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
     );
   }
 
-  const availLabel =
-    formatAvailability(availability.availableFrom, availability.availableUntil) ||
-    'All upcoming dates open';
   const descLen = draft.description?.length || 0;
   const priceNum = Number(draft.rentalPrice) || 0;
   const kmNum = Number(includedKmPerDay) || 0;
@@ -1297,19 +1277,30 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
             {!isEdit ? (
               <>
                 <View style={styles.sectionHeaderRow}>
-                  <Text style={styles.fieldLabel}>Available Rental Dates</Text>
-                  <TouchableOpacity onPress={() => setDatePickerVisible(true)}>
-                    <Text style={styles.linkText}>Edit Calendar</Text>
+                  <Text style={styles.fieldLabel}>Blocked / Unavailable Dates</Text>
+                  <TouchableOpacity onPress={() => setCalendarOpen((prev) => !prev)}>
+                    <Text style={styles.linkText}>{calendarOpen ? 'Hide Calendar' : 'Edit Calendar'}</Text>
                   </TouchableOpacity>
                 </View>
-                <TouchableOpacity
-                  style={styles.availSummaryBox}
-                  onPress={() => setDatePickerVisible(true)}
-                  activeOpacity={0.8}
-                >
-                  <Text style={styles.availSummaryText}>{availLabel}</Text>
-                  <Ionicons name="calendar-outline" size={18} color="#64748B" />
-                </TouchableOpacity>
+                {!calendarOpen ? (
+                  <TouchableOpacity
+                    style={styles.availSummaryBox}
+                    onPress={() => setCalendarOpen(true)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.availSummaryText}>
+                      {blockedDates.length === 0
+                        ? 'All upcoming dates open (0 blocked)'
+                        : `${blockedDates.length} ${blockedDates.length === 1 ? 'date' : 'dates'} blocked`}
+                    </Text>
+                    <Ionicons name="calendar-outline" size={18} color="#64748B" />
+                  </TouchableOpacity>
+                ) : (
+                  <ProviderBlockedDatesCalendar
+                    blockedDates={blockedDates}
+                    onChange={setBlockedDates}
+                  />
+                )}
               </>
             ) : null}
 
@@ -1417,22 +1408,6 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
           )}
         </View>
       </KeyboardAvoidingView>
-
-      {/* Availability Date Range Picker */}
-      {!isEdit ? (
-        <RentalDateRangeModal
-          visible={datePickerVisible}
-          title="Available Dates"
-          showTimes={false}
-          startDate={fromDateKey(availability.availableFrom)}
-          endDate={fromDateKey(availability.availableUntil)}
-          validatePeriod={validateAvailabilityRange}
-          onClose={() => setDatePickerVisible(false)}
-          onApply={(period) => {
-            setAvailability(availabilityFromPicker(period));
-          }}
-        />
-      ) : null}
 
       {/* Renter Preview Modal */}
       <Modal
