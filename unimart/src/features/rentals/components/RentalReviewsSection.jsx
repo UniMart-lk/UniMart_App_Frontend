@@ -1,257 +1,309 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { getRentalErrorMessage, getRentalReviews } from '../services/rentalService';
+import { formatProviderReview } from '../utils/providerReviews';
 import ReviewActions, { useEditableReviews } from '../../marketplace/components/ReviewActions';
-import { getStarIcons } from './RentalCard';
-import { formatRelativeTime, getInitials } from '../utils/rentalDetails';
+import ReviewAvatar from '../../marketplace/components/ReviewAvatar';
 
-// Reviews fetched for the screen, and how many show before "See All"
-const REVIEW_LIMIT = 20;
-const PREVIEW_COUNT = 2;
-
-/**
- * "Reviews (N)" on the rental details screen: published reviews of the listing's provider, newest first
- * (GET /api/rentals/:id/reviews). Two show at first; "See All" shows every loaded review.
- * @param {object} props
- * @param {number} props.rentalId
- */
-export default function RentalReviewsSection({ rentalId }) {
-  // { rentalId, status: 'ready', total, reviews } | { rentalId, status: 'error', message }; a different rental id
-  // means not loaded yet
+export default function RentalReviewsSection({ rentalId, provider, onChanged }) {
+  const router = useRouter();
   const [result, setResult] = useState(null);
-  const [expanded, setExpanded] = useState(false);
   const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     let active = true;
-    getRentalReviews(rentalId, REVIEW_LIMIT).then(
+    getRentalReviews(rentalId, 4).then(
       ({ total, reviews }) => {
-        if (active) setResult({ rentalId, attempt, status: 'ready', total, reviews });
+        if (active) setResult({ rentalId, total, reviews: reviews.map(formatProviderReview) });
       },
-      (error) => {
-        if (active) setResult({ rentalId, attempt, status: 'error', message: getRentalErrorMessage(error, 'Could not load reviews.') });
+      error => {
+        if (active) setResult({ rentalId, error: getRentalErrorMessage(error, 'Could not load reviews.') });
       }
     );
-    return () => {
-      active = false;
-    };
-  }, [rentalId, attempt]);
+    return () => { active = false; };
+  }, [rentalId, attempt]));
 
-  const retry = useCallback(() => setAttempt((value) => value + 1), []);
-
-  const current = result && result.rentalId === rentalId && result.attempt === attempt ? result : null;
-  const total = current?.status === 'ready' ? current.total : null;
-  const reviews = current?.status === 'ready' ? current.reviews : [];
-  const editable = useEditableReviews(current?.reviews);
-  const shown = expanded ? reviews : reviews.slice(0, PREVIEW_COUNT);
-
-  return (
-    <View>
-      <View style={styles.header}>
-        <Text style={styles.title} accessibilityRole="header">
-          {total === null ? 'Reviews' : `Reviews (${total})`}
-        </Text>
-        {reviews.length > PREVIEW_COUNT ? (
-          <TouchableOpacity onPress={() => setExpanded((value) => !value)} hitSlop={8} accessibilityRole="button">
-            <Text style={styles.link}>{expanded ? 'Show Less' : 'See All'}</Text>
-          </TouchableOpacity>
-        ) : null}
-      </View>
-
-      {!current ? (
-        <View style={styles.status}>
-          <ActivityIndicator size="small" color="#2563EB" />
-          <Text style={styles.statusText}>Loading reviews...</Text>
-        </View>
-      ) : null}
-
-      {current?.status === 'error' ? (
-        <View style={styles.status} accessibilityRole="alert">
-          <Text style={[styles.statusText, styles.errorText]}>{current.message}</Text>
-          <TouchableOpacity onPress={retry} hitSlop={8} accessibilityRole="button" accessibilityLabel="Retry loading reviews">
-            <Text style={styles.link}>Retry</Text>
-          </TouchableOpacity>
-        </View>
-      ) : null}
-
-      {current?.status === 'ready' && reviews.length === 0 ? (
-        <View style={styles.empty}>
-          <Ionicons name="chatbubble-ellipses-outline" size={28} color="#94A3B8" />
-          <Text style={styles.emptyTitle}>No reviews yet</Text>
-          <Text style={styles.emptyText}>Reviews from renters of this provider will appear here.</Text>
-        </View>
-      ) : null}
-
-      {shown.map((review) => (
-        <ReviewCard key={review.id} review={review} onChanged={editable[review.id] ? retry : null} />
-      ))}
-
-      {expanded && total !== null && total > reviews.length ? (
-        <Text style={styles.moreText}>{`Showing the ${reviews.length} most recent of ${total} reviews`}</Text>
-      ) : null}
-    </View>
+  const current = result?.rentalId === rentalId ? result : null;
+  const reviews = current?.reviews || [];
+  const editable = useEditableReviews(reviews);
+  const retry = () => setAttempt(value => value + 1);
+  const refresh = () => {
+    retry();
+    onChanged?.();
+  };
+  if (!current) return <ActivityIndicator color="#2563EB" />;
+  if (current.error) return (
+    <TouchableOpacity accessibilityRole="button" onPress={retry}>
+      <Text>{current.error} Tap to retry.</Text>
+    </TouchableOpacity>
   );
-}
 
-function ReviewCard({ review, onChanged }) {
-  const name = review?.reviewer?.name || 'UniMart user';
-  const isStudent = review?.reviewer?.userType === 'STUDENT';
-  const rating = Number(review?.rating);
-  const when = formatRelativeTime(review?.createdAt);
-  const comment = typeof review?.comment === 'string' ? review.comment.trim() : '';
+  const navigateToAllReviews = () => router.push({
+    pathname: '/rentalReviews',
+    params: { id: String(rentalId), providerName: provider?.displayName || '' },
+  });
+
+  const renderReviewStars = (score, size = 12) => {
+    const full = Math.floor(score);
+    const hasHalf = score % 1 >= 0.3;
+    const stars = [];
+
+    for (let i = 1; i <= 5; i++) {
+      if (i <= full) {
+        stars.push(
+          <Ionicons key={i} name="star" size={size} color="#F59E0B" style={{ marginRight: 2 }} />
+        );
+      } else if (i === full + 1 && hasHalf) {
+        stars.push(
+          <Ionicons key={i} name="star-half" size={size} color="#F59E0B" style={{ marginRight: 2 }} />
+        );
+      } else {
+        stars.push(
+          <Ionicons key={i} name="star-outline" size={size} color="#CBD5E1" style={{ marginRight: 2 }} />
+        );
+      }
+    }
+    return <View style={{ flexDirection: 'row', alignItems: 'center' }}>{stars}</View>;
+  };
 
   return (
-    <View
-      style={styles.card}
-      accessible
-      accessibilityLabel={`${name}${isStudent ? ', student' : ''}, ${Number.isFinite(rating) ? `${rating} out of 5 stars` : 'no rating'}${when ? `, ${when}` : ''}. ${comment}`}
-    >
-      <View style={styles.cardHeader}>
-        <View style={styles.avatar}>
-          <Text style={styles.avatarText}>{getInitials(name)}</Text>
-        </View>
-        <View style={styles.cardInfo}>
-          <View style={styles.nameRow}>
-            <Text style={styles.name} numberOfLines={1}>
-              {name}
-            </Text>
-            {isStudent ? (
-              <View style={styles.studentBadge}>
-                <Ionicons name="school" size={12} color="#FFFFFF" />
-              </View>
-            ) : null}
+    <>
+      {/* Provider Service Reviews Section */}
+      <View style={styles.reviewsSectionHeader}>
+        <View style={styles.reviewsTitleRow}>
+          <Text style={styles.sectionTitle}>Provider Reviews</Text>
+          <View style={styles.reviewsCountBadge}>
+            <Ionicons name="star" size={13} color="#F59E0B" />
+            <Text style={styles.reviewsRatingText}>{Number(provider?.overallRating || 0).toFixed(1)}</Text>
+            <Text style={styles.reviewsCountText}>({current.total} reviews)</Text>
           </View>
-          {when ? <Text style={styles.when}>{when}</Text> : null}
         </View>
+        {reviews.length > 0 && (
+          <TouchableOpacity
+            activeOpacity={0.7}
+            onPress={navigateToAllReviews}
+          >
+            <Text style={styles.viewAllReviewsLink}>View All</Text>
+          </TouchableOpacity>
+        )}
       </View>
-      <View style={styles.stars}>
-        {getStarIcons(rating).map((icon, index) => (
-          <Ionicons key={index} name={icon} size={16} color="#F59E0B" />
-        ))}
+
+      {/* Provider Reviews List */}
+      <View style={styles.reviewsListContainer}>
+        {reviews.length > 0 ? (
+          reviews.map((rev) => (
+            <View key={String(rev.id)} style={styles.reviewItemCard}>
+              <View style={styles.reviewItemHeader}>
+                <ReviewAvatar
+                  review={rev}
+                  style={styles.reviewItemAvatar}
+                  fallbackStyle={styles.reviewItemAvatarFallback}
+                  initialStyle={styles.reviewItemAvatarText}
+                />
+                <View style={styles.reviewItemMeta}>
+                  <View style={styles.reviewItemNameRow}>
+                    <Text style={styles.reviewItemName}>{rev.name}</Text>
+                    <Text style={styles.reviewItemDate}>{rev.date}</Text>
+                  </View>
+                  <View style={styles.reviewItemStarsRow}>
+                    {renderReviewStars(rev.rating)}
+                    {rev.verified && (
+                      <View style={styles.reviewVerifiedBadge}>
+                        <Ionicons name="checkmark-circle" size={11} color="#059669" />
+                        <Text style={styles.reviewVerifiedText}>Verified</Text>
+                      </View>
+                    )}
+                  </View>
+                </View>
+              </View>
+              <Text style={styles.reviewItemComment}>{rev.comment}</Text>
+              {editable[rev.id] && <ReviewActions review={rev} onChanged={refresh} />}
+            </View>
+          ))
+        ) : (
+          <Text style={{ color: '#64748B', fontSize: 13, paddingVertical: 8 }}>
+            No reviews for this provider yet.
+          </Text>
+        )}
       </View>
-      {comment ? <Text style={styles.comment}>{comment}</Text> : null}
-      {onChanged && <ReviewActions review={review} onChanged={onChanged} />}
-    </View>
+
+      {/* Read More Button under the last comment review */}
+      {reviews.length > 0 && (
+        <TouchableOpacity
+          style={styles.readMoreReviewsButton}
+          activeOpacity={0.8}
+          onPress={navigateToAllReviews}
+        >
+          <Text style={styles.readMoreReviewsButtonText}>
+            Read More Reviews ({current.total})
+          </Text>
+          <Ionicons name="arrow-forward" size={16} color="#2563EB" />
+        </TouchableOpacity>
+      )}
+    </>
   );
 }
 
 const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  title: {
+  sectionTitle: {
     fontSize: 18,
     fontWeight: '700',
     color: '#0F172A',
+    marginBottom: 12,
   },
-  link: {
+  reviewsSectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+
+  reviewsTitleRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+
+  reviewsCountBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 12,
+    gap: 4,
+  },
+
+  reviewsRatingText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#92400E',
+  },
+
+  reviewsCountText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#92400E',
+  },
+
+  viewAllReviewsLink: {
     fontSize: 14,
     fontWeight: '600',
     color: '#2563EB',
   },
-  status: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 8,
+
+  reviewsListContainer: {
+    gap: 12,
+    marginBottom: 14,
   },
-  statusText: {
-    fontSize: 13,
-    color: '#64748B',
-  },
-  errorText: {
-    flexShrink: 1,
-    color: '#B91C1C',
-  },
-  empty: {
-    alignItems: 'center',
-    paddingVertical: 18,
-    paddingHorizontal: 16,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
+
+  reviewItemCard: {
     backgroundColor: '#F8FAFC',
-  },
-  emptyTitle: {
-    marginTop: 6,
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#334155',
-  },
-  emptyText: {
-    marginTop: 4,
-    fontSize: 13,
-    color: '#64748B',
-    textAlign: 'center',
-  },
-  card: {
-    marginBottom: 12,
-    padding: 14,
     borderRadius: 12,
+    padding: 14,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
   },
-  cardHeader: {
+
+  reviewItemHeader: {
     flexDirection: 'row',
     alignItems: 'center',
+    marginBottom: 8,
   },
-  avatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+
+  reviewItemAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#E2E8F0',
+  },
+
+  reviewItemAvatarFallback: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#EEF2FF',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#E0E7FF',
-    marginRight: 10,
   },
-  avatarText: {
-    fontSize: 14,
+
+  reviewItemAvatarText: {
+    fontSize: 15,
     fontWeight: '700',
-    color: '#4338CA',
+    color: '#2563EB',
   },
-  cardInfo: {
+
+  reviewItemMeta: {
+    marginLeft: 10,
     flex: 1,
   },
-  nameRow: {
+
+  reviewItemNameRow: {
     flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
   },
-  name: {
-    flexShrink: 1,
-    fontSize: 15,
-    fontWeight: '600',
+
+  reviewItemName: {
+    fontSize: 14,
+    fontWeight: '700',
     color: '#0F172A',
   },
-  studentBadge: {
-    marginLeft: 6,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: 10,
-    backgroundColor: '#8B5CF6',
+
+  reviewItemDate: {
+    fontSize: 11,
+    color: '#94A3B8',
   },
-  when: {
-    marginTop: 1,
-    fontSize: 12,
-    color: '#64748B',
-  },
-  stars: {
+
+  reviewItemStarsRow: {
     flexDirection: 'row',
-    marginTop: 10,
+    alignItems: 'center',
+    marginTop: 2,
+    gap: 6,
   },
-  comment: {
-    marginTop: 8,
-    fontSize: 14,
-    lineHeight: 20,
+
+  reviewVerifiedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+
+  reviewVerifiedText: {
+    fontSize: 9,
+    fontWeight: '600',
+    color: '#059669',
+  },
+
+  reviewItemComment: {
+    fontSize: 13,
+    lineHeight: 19,
     color: '#334155',
   },
-  moreText: {
-    fontSize: 12,
-    color: '#64748B',
-    textAlign: 'center',
+
+  readMoreReviewsButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    paddingVertical: 12,
+    borderRadius: 10,
+    gap: 8,
+    marginTop: 4,
+    marginBottom: 6,
+  },
+
+  readMoreReviewsButtonText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#2563EB',
   },
 });
