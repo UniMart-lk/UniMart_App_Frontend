@@ -34,7 +34,7 @@ import { RequestFlow } from '../components/RequestFlow';
 import { apiRequest } from '../../../services/api';
 import BookRentalModal from '../components/BookRentalModal';
 import RentalImageCarousel from '../components/RentalImageCarousel';
-import RentalAvailabilityCalendar from '../components/RentalAvailabilityCalendar';
+import RentalDatesAndTimesPicker, { RENTAL_TIME_SLOTS as TIME_OPTIONS } from '../components/RentalDatesAndTimesPicker';
 import RentalProviderCard from '../components/RentalProviderCard';
 import RentalReviewsSection from '../components/RentalReviewsSection';
 import { getRentalDirectionsUrl } from '../utils/rentalDirections';
@@ -44,7 +44,6 @@ import { EMPTY_RANGE, countRangeDays } from '../utils/availabilityCalendar';
 import {
   estimateRentalTotal,
   formatLkr,
-  formatShortDateKey,
   getRentalHighlights,
   getRentalImageUrls,
   getSpecificationRows,
@@ -54,15 +53,6 @@ import { FUEL_POLICIES, parseRentalMeta } from '../utils/rentalSpecs';
 const IMAGE_HEIGHT = 300;
 const DESCRIPTION_PREVIEW_LINES = 4;
 const DESCRIPTION_PREVIEW_CHARACTERS = 180;
-
-const TIME_OPTIONS = [
-  { label: '08:00 AM', hour: 8, minute: 0 },
-  { label: '09:00 AM', hour: 9, minute: 0 },
-  { label: '10:00 AM', hour: 10, minute: 0 },
-  { label: '12:00 PM', hour: 12, minute: 0 },
-  { label: '02:00 PM', hour: 14, minute: 0 },
-  { label: '05:00 PM', hour: 17, minute: 0 },
-];
 
 function toText(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -764,49 +754,16 @@ export default function RentalDetailsScreen() {
               availabilityOffset.current = e.nativeEvent.layout.y;
             }}
           >
-            <View style={styles.sectionTitleRow}>
-              <Text style={styles.sectionTitle}>Select Rental Period</Text>
-              {rentalDays > 0 ? (
-                <View style={styles.durationBadge}>
-                  <Text style={styles.durationBadgeText}>
-                    {`${rentalDays} ${rentalDays === 1 ? 'Day' : 'Days'}`}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-
-            {/* Pickup / Return Summary + Time Pickers */}
-            <View style={styles.pickupReturnGrid}>
-              <View style={styles.dateSummaryBox}>
-                <Text style={styles.dateBoxLabel}>PICKUP</Text>
-                <Text style={styles.dateBoxValue}>
-                  {range.startKey ? formatShortDateKey(range.startKey) : 'Tap calendar'}
-                </Text>
-                <TouchableOpacity
-                  style={styles.timePillBtn}
-                  onPress={() => setPickupTimeIdx((i) => (i + 1) % TIME_OPTIONS.length)}
-                >
-                  <Ionicons name="time-outline" size={13} color="#475569" />
-                  <Text style={styles.timePillText}>{TIME_OPTIONS[pickupTimeIdx].label}</Text>
-                </TouchableOpacity>
-              </View>
-
-              <View style={styles.dateSummaryBox}>
-                <Text style={styles.dateBoxLabel}>RETURN</Text>
-                <Text style={styles.dateBoxValue}>
-                  {range.endKey ? formatShortDateKey(range.endKey) : 'Tap calendar'}
-                </Text>
-                <TouchableOpacity
-                  style={styles.timePillBtn}
-                  onPress={() => setReturnTimeIdx((i) => (i + 1) % TIME_OPTIONS.length)}
-                >
-                  <Ionicons name="time-outline" size={13} color="#475569" />
-                  <Text style={styles.timePillText}>{TIME_OPTIONS[returnTimeIdx].label}</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            <RentalAvailabilityCalendar key={rental.status + String(sentBooking?.id) + notificationRevision} rentalId={rental.id} range={range} onRangeChange={setRange} />
+            <RentalDatesAndTimesPicker
+              key={rental.status + String(sentBooking?.id) + notificationRevision}
+              rentalId={rental.id}
+              range={range}
+              onRangeChange={setRange}
+              pickupTimeIdx={pickupTimeIdx}
+              returnTimeIdx={returnTimeIdx}
+              onPickupTimeChange={setPickupTimeIdx}
+              onReturnTimeChange={setReturnTimeIdx}
+            />
 
             {/* Live Price Breakdown */}
             <View style={styles.breakdownCard}>
