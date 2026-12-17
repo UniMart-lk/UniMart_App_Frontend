@@ -1,5 +1,6 @@
+import Image from '../../../components/AppImage';
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Image } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import marketplaceService from '../../../services/marketplaceService';
@@ -39,7 +40,7 @@ export default function ProductCard({
          {/* Image & Badges */}
          <View style={styles.imageContainer}>
           <Image 
-             source={{ uri: item.images && item.images.length > 0 ? item.images[0] : 'https://via.placeholder.com/150' }} 
+             source={{ uri: item.primaryImageUrl || item.images?.[0] }} alternatives={item.images} 
              style={styles.image} 
            />
            

@@ -13,30 +13,33 @@ import {
   FlatList,
   ActivityIndicator,
 } from 'react-native';
-import React, { useState, useCallback } from 'react'
+import React, { useState, useCallback, useRef } from 'react'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
 import { Ionicons } from '@expo/vector-icons';
 
-import BottomNav from '../../../components/BottomNav';
 import ProductCard from '../components/ProductCard';
 import FilterModal from '../components/FilterModal'; // 👈 Import FilterModal
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import marketplaceService from '../../../services/marketplaceService';
 import authService from '../../../services/authService';
 
 const categories = ['All', 'Favourites', 'Electronics', 'Books', 'Furniture', 'Clothing', 'Sports'];
+const MAX_FILTER_PRICE = 100000000;
 
 export default function MarketplaceHomeScreen() {
   const router = useRouter();
+  const { newProductId: rawNewProductId } = useLocalSearchParams();
+  const newProductId = Array.isArray(rawNewProductId) ? rawNewProductId[0] : rawNewProductId;
+  const processedNewProductId = useRef(null);
 
   const [activeCategory, setActiveCategory] = useState('All');
-  const [activeTab, setActiveTab] = useState('marketplace');
   const [isProvider, setIsProvider] = useState(false);
   const [sortOption, setSortOption] = useState('Newest');
   const [isDropdownVisible, setIsDropdownVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [productsList, setProductsList] = useState([]);
+  const [loadingProducts, setLoadingProducts] = useState(true);
   const [productsError, setProductsError] = useState('');
   const [favoriteProducts, setFavoriteProducts] = useState([]);
   const [loadingFavorites, setLoadingFavorites] = useState(false);
@@ -48,7 +51,7 @@ export default function MarketplaceHomeScreen() {
   const [isFilterVisible, setIsFilterVisible] = useState(false);
   const [appliedFilters, setAppliedFilters] = useState({
     category: '',
-    maxPrice: 100000,
+    maxPrice: MAX_FILTER_PRICE,
     conditions: [],
     providerType: 'All',
     minRating: 0,
@@ -72,6 +75,8 @@ export default function MarketplaceHomeScreen() {
     try {
       if (isRefresh) {
         setRefreshing(true);
+      } else {
+        setLoadingProducts(true);
       }
       setProductsError('');
       const data = await marketplaceService.getProducts();
@@ -81,7 +86,7 @@ export default function MarketplaceHomeScreen() {
       setProductsError(err.message || 'Could not load products. Please try again.');
     } finally {
       if (isRefresh) setRefreshing(false);
-
+      else setLoadingProducts(false);
     }
   }, []);
 
@@ -115,12 +120,25 @@ export default function MarketplaceHomeScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      if (newProductId && processedNewProductId.current !== String(newProductId)) {
+        processedNewProductId.current = String(newProductId);
+        setActiveCategory('All');
+        setSortOption('Newest');
+        setSearchQuery('');
+        setAppliedFilters({
+          category: '',
+          maxPrice: MAX_FILTER_PRICE,
+          conditions: [],
+          providerType: 'All',
+          minRating: 0,
+        });
+      }
       checkUserRole();
       fetchLiveProducts();
       const onBackPress = () => true;
       const subscription = BackHandler.addEventListener('hardwareBackPress', onBackPress);
       return () => subscription.remove();
-    }, [checkUserRole, fetchLiveProducts])
+    }, [checkUserRole, fetchLiveProducts, newProductId])
   );
 
   useFocusEffect(
@@ -206,6 +224,8 @@ export default function MarketplaceHomeScreen() {
   };
 
   const displayProducts = getProcessedProducts();
+  const showLoader = displayProducts.length === 0 &&
+    (activeCategory === 'Favourites' ? loadingFavorites : loadingProducts);
   const favoriteProductIds = new Set(favoriteProducts.map((product) => String(product.id)));
 
   return (
@@ -271,7 +291,7 @@ export default function MarketplaceHomeScreen() {
 
       {/* Results & Sort */}
       <View style={styles.resultsAndSortContainer}>
-        <Text style={styles.result}>{displayProducts.length} results</Text>
+        <Text style={styles.result}>{showLoader ? '' : `${displayProducts.length} results`}</Text>
         <TouchableOpacity style={styles.sortbtn} onPress={() => setIsDropdownVisible(true)}>
           <Text style={styles.sortText}>Sort: {sortOption}</Text>
           <Ionicons name="caret-down" size={14} color="#2563EB" />
@@ -293,7 +313,7 @@ export default function MarketplaceHomeScreen() {
           numColumns={2}
           columnWrapperStyle={styles.row}
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={{ paddingBottom: 120 }}
+          contentContainerStyle={showLoader ? styles.loadingContainer : { paddingBottom: 120 }}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -307,9 +327,14 @@ export default function MarketplaceHomeScreen() {
             />
           }
           ListEmptyComponent={
-            <View style={styles.emptyState}>
-              {activeCategory === 'Favourites' && loadingFavorites ? (
-                <ActivityIndicator size="large" color="#2563EB" />
+            <View style={showLoader ? styles.loadingState : styles.emptyState}>
+              {showLoader ? (
+                <>
+                  <ActivityIndicator size="large" color="#2563EB" />
+                  <Text style={styles.loadingText} accessibilityLiveRegion="polite">
+                    {activeCategory === 'Favourites' ? 'Loading favourites...' : 'Loading products...'}
+                  </Text>
+                </>
               ) : (
                 <>
                   <Ionicons
@@ -357,8 +382,6 @@ export default function MarketplaceHomeScreen() {
         )}
       </View>
 
-      {/* 5. BOTTOM NAVIGATION */}
-      <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
 
       {/* --- SORT DROPDOWN MODAL --- */}
       <Modal
@@ -564,6 +587,20 @@ const styles = StyleSheet.create({
   row: {
     justifyContent: 'space-between',
     marginBottom: 15
+  },
+  loadingContainer: {
+    flexGrow: 1,
+    justifyContent: 'center',
+  },
+  loadingState: {
+    alignItems: 'center',
+    paddingHorizontal: 32,
+  },
+  loadingText: {
+    marginTop: 12,
+    fontSize: 14,
+    color: '#64748B',
+    textAlign: 'center',
   },
   emptyState: {
     alignItems: 'center',

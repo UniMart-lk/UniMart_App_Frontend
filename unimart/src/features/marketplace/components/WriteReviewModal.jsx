@@ -19,13 +19,15 @@ import marketplaceService from '../../../services/marketplaceService';
  */
 export default function WriteReviewModal({
   visible,
+  review,
   onClose,
+  submitRentalReview,
   productId,
   providerName,
   onSuccess,
 }) {
-  const [rating, setRating] = useState(5);
-  const [comment, setComment] = useState('');
+  const [rating, setRating] = useState(review?.rating ?? 5);
+  const [comment, setComment] = useState(review?.comment ?? '');
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async () => {
@@ -36,18 +38,20 @@ export default function WriteReviewModal({
 
     try {
       setSubmitting(true);
-      const result = await marketplaceService.submitProviderReview({
-        productId: Number(productId),
-        rating,
-        comment: comment.trim(),
-      });
+      const result = review
+        ? await marketplaceService.editReview(review.id, rating, comment.trim())
+        : submitRentalReview ? await submitRentalReview(rating, comment.trim())
+        : await marketplaceService.submitProviderReview({
+            productId: Number(productId), rating, comment: comment.trim(),
+          });
       setComment('');
       setRating(5);
       onClose();
       if (onSuccess) {
         onSuccess(result);
       }
-      Alert.alert('Thank You!', 'Your review for this provider has been published.');
+      if (review) Alert.alert('Review updated');
+      else Alert.alert('Thank You!', 'Your review is published. You can edit or remove it for one hour.');
     } catch (error) {
       Alert.alert('Review Failed', error.message || 'Could not submit your review.');
     } finally {
@@ -60,7 +64,7 @@ export default function WriteReviewModal({
       visible={visible}
       transparent
       animationType="fade"
-      onRequestClose={onClose}
+      onRequestClose={() => !submitting && onClose()}
     >
       <KeyboardAvoidingView
         style={styles.overlay}
@@ -68,15 +72,16 @@ export default function WriteReviewModal({
       >
         <View style={styles.card}>
           <View style={styles.header}>
-            <Text style={styles.title}>Rate Provider Service</Text>
+            <Text style={styles.title}>{review ? 'Edit Review' : 'Rate Provider Service'}</Text>
             <TouchableOpacity onPress={onClose} disabled={submitting} hitSlop={10}>
               <Ionicons name="close" size={22} color="#64748B" />
             </TouchableOpacity>
           </View>
 
           <Text style={styles.subtitle}>
-            How was your experience buying from{' '}
-            <Text style={styles.providerBold}>{providerName || 'this provider'}</Text>?
+            {review ? 'You can make changes for one hour after publishing.' : (
+              <>How was your experience {submitRentalReview ? 'renting from' : 'buying from'} <Text style={styles.providerBold}>{providerName || 'this provider'}</Text>?</>
+            )}
           </Text>
 
           <View style={styles.starsRow}>
@@ -125,7 +130,7 @@ export default function WriteReviewModal({
               {submitting ? (
                 <ActivityIndicator size="small" color="#FFFFFF" />
               ) : (
-                <Text style={styles.submitText}>Submit Review</Text>
+                <Text style={styles.submitText}>{review ? 'Save Changes' : 'Submit Review'}</Text>
               )}
             </TouchableOpacity>
           </View>

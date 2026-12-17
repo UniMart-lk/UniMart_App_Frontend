@@ -12,7 +12,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import BottomNav from '../../../components/BottomNav';
 import ProviderReviewCard from '../components/ProviderReviewCard';
 import providerService from '../../../services/providerService';
 
@@ -47,11 +46,11 @@ export default function ProviderDashboardScreen() {
     }, [loadDashboard])
   );
 
-  const stats = dashboard || { listingsCount: 0, rentalsCount: 0, rating: 0, totalReviews: 0, reviews: [] };
+  const stats = dashboard || { soldItemsCount: 0, rentalsCount: 0, rating: 0, totalReviews: 0, reviews: [] };
   const recentReviews = stats.reviews.slice(0, 5);
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
       <View style={styles.header}>
         <TouchableOpacity
@@ -86,7 +85,7 @@ export default function ProviderDashboardScreen() {
           <>
             {!!error && <Text style={styles.inlineError}>{error}</Text>}
             <View style={styles.statsRow}>
-              <StatCard icon="archive" value={stats.listingsCount} label="Listed Items" />
+              <StatCard icon="checkmark-done" value={stats.soldItemsCount} label="Items Sold" />
               <StatCard icon="car" value={stats.rentalsCount} label="Rentals" />
               <StatCard icon="star" value={Number(stats.rating || 0).toFixed(1)} label="Ratings" />
             </View>
@@ -145,7 +144,6 @@ export default function ProviderDashboardScreen() {
           </>
         )}
       </ScrollView>
-      <BottomNav activeTab="profile" />
     </SafeAreaView>
   );
 }

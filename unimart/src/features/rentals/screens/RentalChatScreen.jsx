@@ -1,3 +1,4 @@
+import Image from '../../../components/AppImage';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -14,7 +15,6 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { Image } from 'expo-image';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as SecureStore from 'expo-secure-store';
@@ -57,7 +57,7 @@ function Avatar({ name, url, size = 44 }) {
   const [failedUrl, setFailedUrl] = useState(null);
   const circle = { width: size, height: size, borderRadius: size / 2 };
   if (imageUrl !== null && failedUrl !== imageUrl) {
-    return <Image source={{ uri: imageUrl }} style={circle} contentFit="cover" onError={() => setFailedUrl(imageUrl)} />;
+    return <Image avatar source={{ uri: imageUrl }} style={circle} contentFit="cover" onError={() => setFailedUrl(imageUrl)} />;
   }
   return (
     <View style={[circle, styles.avatarFallback]}>
@@ -435,7 +435,7 @@ export default function RentalChatScreen() {
       <>
         <View style={styles.bookingStrip}>
           {showImage ? (
-            <Image source={{ uri: imageUrl }} style={styles.bookingThumb} contentFit="cover" onError={() => setFailedImage(imageUrl)} />
+            <Image rental source={{ uri: imageUrl }} style={styles.bookingThumb} contentFit="cover" onError={() => setFailedImage(imageUrl)} />
           ) : (
             <View style={[styles.bookingThumb, styles.thumbPlaceholder]}>
               <Ionicons name="image-outline" size={20} color="#94A3B8" />
@@ -548,7 +548,7 @@ export default function RentalChatScreen() {
   }
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.header}>

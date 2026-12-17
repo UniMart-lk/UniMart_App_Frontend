@@ -1,11 +1,11 @@
+import { useChat } from '../../chat/ChatContext';
+import Image from '../../../components/AppImage';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { Image } from 'expo-image';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import BottomNav from '@/components/BottomNav';
 import { getMyRentalRequests, getRentalErrorMessage } from '../services/rentalService';
 import { getValidImageUrl } from '../components/RentalCard';
 import { REQUEST_TABS, countRequestsByTab, filterRequests, getRequestStatusBadge, toRequestItem } from '../utils/rentalRequests';
@@ -35,12 +35,12 @@ const RequestCard = React.memo(function RequestCard({ request, onPress }) {
       </View>
       <View style={styles.cardBody}>
         {showImage ? (
-          <Image
+          <Image rental
             source={{ uri: imageUrl }}
             style={styles.thumb}
             contentFit="cover"
             cachePolicy="memory-disk"
-            transition={150}
+
             onError={() => setFailedUrl(imageUrl)}
           />
         ) : (
@@ -66,15 +66,19 @@ const RequestCard = React.memo(function RequestCard({ request, onPress }) {
  * Rejected, Completed, Cancelled). Opened from the blue button next to the rentals search bar.
  * Reloads each time the screen comes into view, and with pull to refresh.
  */
-export default function MyRentalRequestsScreen() {
+export default function MyRentalRequestsScreen({ embedded = false }) {
   const router = useRouter();
+  const { notificationRevision } = useChat();
   const [requests, setRequests] = useState([]);
   const [truncated, setTruncated] = useState(false);
   // 'loading' (first load) | 'ready' | 'error'
   const [status, setStatus] = useState('loading');
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [activeTab, setActiveTab] = useState('ALL');
+  const { tab, sentTab } = useLocalSearchParams();
+  const [buyerTab, setBuyerTab] = useState(tab === 'PENDING' ? 'PENDING' : 'ALL');
+  const activeTab = embedded ? REQUEST_TABS.find(option => option.key === sentTab)?.key || 'ALL' : buyerTab;
+  const setActiveTab = key => embedded ? router.setParams({ sentTab: key }) : setBuyerTab(key);
   const requestIdRef = useRef(0);
 
   const load = useCallback(async ({ pullToRefresh = false } = {}) => {
@@ -98,11 +102,13 @@ export default function MyRentalRequestsScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      // Refetch when the screen gains focus or a booking notification arrives.
       load();
       return () => {
         requestIdRef.current += 1;
       };
-    }, [load])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [load, notificationRevision])
   );
 
   const counts = useMemo(() => countRequestsByTab(requests), [requests]);
@@ -182,20 +188,8 @@ export default function MyRentalRequestsScreen() {
     );
   }
 
-  return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
-      <StatusBar style="dark" />
-
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.backButton} onPress={handleBack} hitSlop={8} accessibilityRole="button" accessibilityLabel="Go back">
-          <Ionicons name="arrow-back" size={24} color="#0F172A" />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle} accessibilityRole="header">
-          My Requests
-        </Text>
-        <View style={styles.backButton} />
-      </View>
-
+  const content = (
+    <>
       <View style={styles.tabsBar}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
           {REQUEST_TABS.map((tab) => {
@@ -217,8 +211,26 @@ export default function MyRentalRequestsScreen() {
       </View>
 
       <View style={styles.body}>{body}</View>
+    </>
+  );
+  if (embedded) return content;
 
-      <BottomNav activeTab="rentals" />
+  return (
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+      <StatusBar style="dark" />
+
+      <View style={styles.header}>
+        <TouchableOpacity style={styles.backButton} onPress={handleBack} hitSlop={8} accessibilityRole="button" accessibilityLabel="Go back">
+          <Ionicons name="arrow-back" size={24} color="#0F172A" />
+        </TouchableOpacity>
+        <Text style={styles.headerTitle} accessibilityRole="header">
+          My Requests
+        </Text>
+        <View style={styles.backButton} />
+      </View>
+
+      {content}
+
     </SafeAreaView>
   );
 }

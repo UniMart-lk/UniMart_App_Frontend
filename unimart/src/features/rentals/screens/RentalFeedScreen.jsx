@@ -1,3 +1,4 @@
+import { useChat } from '../../chat/ChatContext';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
@@ -16,7 +17,8 @@ import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { getCurrentProviderId, getRentalErrorMessage, searchRentals } from '../services/rentalService';
+import { getCurrentProviderId, getRentalErrorMessage, searchRentals, getListingRevision, getRentalFavoriteIds, setRentalFavorite } from '../services/rentalService';
+import { useFavorites } from '../../../components/FavoriteHeart';
 import RentalCard from '../components/RentalCard';
 import RentalSearchFilterModal from '../components/RentalSearchFilterModal';
 import RentalDateRangeModal from '../components/RentalDateRangeModal';
@@ -67,11 +69,17 @@ function fetchSearchPage(filters, sortKey, page) {
   );
 }
 
+const categoryChips = [
+  RENTAL_TYPE_TABS[0],
+  { value: 'FAVORITES', label: 'Favourites' },
+  ...RENTAL_TYPE_TABS.slice(1),
+];
+
 const resultLabel = (total) => (total === 1 ? '1 result' : `${total.toLocaleString('en-US')} results`);
 
 /**
  * Rental Home (Figma: Rental / 01 Rental Home (Buyer)): keyword search, type tabs, vehicle/equipment chips,
- * filters, search dates and sorting over GET /api/rentals/search. The map icons open Rentals Near You (RentalsNearbyScreen).
+ * filters, search dates and sorting over GET /api/rentals/search. The floating map button opens Rentals Near You (RentalsNearbyScreen).
  * A search runs when the renter submits the keyword or confirms a choice (tab, chip, sort, filters, dates),
  * never on every keystroke.
  */
@@ -80,6 +88,7 @@ export default function RentalFeedScreen() {
   const router = useRouter();
 
   // The search in use (dates as Date objects) and the keyword being typed (sent only on submit)
+  const { ids: favoriteIds, toggle: toggleFavorite } = useFavorites(getRentalFavoriteIds, setRentalFavorite);
   const [filters, setFilters] = useState(EMPTY_SEARCH_FILTERS);
   const [sortKey, setSortKey] = useState(DEFAULT_SORT_KEY);
   const [keywordInput, setKeywordInput] = useState('');
@@ -223,9 +232,15 @@ export default function RentalFeedScreen() {
     if (filters.q !== '') updateSearch({ q: '' });
   };
 
-  const selectTab = (type) => {
-    if (type === filters.type && !filters.vehicleType && !filters.equipmentType) return;
-    updateSearch({ type, vehicleType: null, equipmentType: null });
+  const selectCategory = (value) => {
+    const favoritesOnly = value === 'FAVORITES';
+    const type = favoritesOnly ? null : value;
+    if (favoritesOnly !== filters.favoritesOnly) {
+      setRentals([]);
+      setPagination(null);
+      hasResultsRef.current = false;
+    }
+    updateSearch({ type, favoritesOnly, vehicleType: null, equipmentType: null });
   };
 
   const toggleTypeChip = (field, value) => updateSearch({ [field]: filters[field] === value ? null : value });
@@ -342,9 +357,40 @@ export default function RentalFeedScreen() {
     [router]
   );
 
-  const renderItem = useCallback(({ item }) => <RentalCard item={item} onPress={openRentalDetails} />, [openRentalDetails]);
+  const latestSearch = useRef(null);
+  useEffect(() => {
+    latestSearch.current = { filters, sortKey };
+  }, [filters, sortKey]);
 
-  // The map icons open "Rentals Near You" (a full-screen map) with the current search, so the same filters apply there
+  const refreshFavorites = useCallback(() => {
+    const current = latestSearch.current;
+    if (current?.filters.favoritesOnly) runSearch(current.filters, current.sortKey);
+  }, [runSearch]);
+
+  const { notificationRevision } = useChat();
+  const lastRevision = useRef(getListingRevision() + ':' + notificationRevision);
+  useFocusEffect(useCallback(() => {
+    const current = latestSearch.current;
+    const revision = getListingRevision() + ':' + notificationRevision;
+    if (current && lastRevision.current !== revision) {
+      lastRevision.current = revision;
+      runSearch(current.filters, current.sortKey);
+    } else {
+      refreshFavorites();
+    }
+  }, [refreshFavorites, runSearch, notificationRevision]));
+
+  const handleFavorite = useCallback(async id => {
+    const saved = await toggleFavorite(id);
+    if (saved !== undefined) refreshFavorites();
+  }, [toggleFavorite, refreshFavorites]);
+
+  const renderItem = useCallback(({ item }) => (
+    <RentalCard item={item} onPress={openRentalDetails}
+      isFavorite={favoriteIds.has(String(item.id))} onToggleFavorite={handleFavorite} />
+  ), [openRentalDetails, favoriteIds, handleFavorite]);
+
+  // The floating map button opens "Rentals Near You" (a full-screen map) with the current search, so the same filters apply there
   const openNearbyMap = useCallback(() => {
     router.push({ pathname: '/rentalsNearby', params: { filters: JSON.stringify(filters) } });
   }, [router, filters]);
@@ -384,7 +430,7 @@ export default function RentalFeedScreen() {
       </Pressable>
     </View>
   ) : (
-    <Text style={styles.statusText}>No rentals available</Text>
+    <Text style={styles.statusText}>{filters.favoritesOnly ? 'No favourite rentals yet.' : 'No rentals available'}</Text>
   );
 
   let content;
@@ -420,6 +466,8 @@ export default function RentalFeedScreen() {
           data={rentals}
           keyExtractor={keyExtractor}
           renderItem={renderItem}
+          numColumns={2}
+          columnWrapperStyle={styles.gridRow}
           contentContainerStyle={[
             styles.listContent,
             // Room below the last card for the floating map button
@@ -431,8 +479,6 @@ export default function RentalFeedScreen() {
           // Rendering performance: keep ~5 screens of cards mounted and render new cards 5 at a time
           windowSize={5}
           maxToRenderPerBatch={5}
-          // First render: about 2-3 cards (~320 px each) fit below the search header, so 4 fills the screen with
-          // one spare instead of the default 10. FlatList never unmounts this first batch, so fewer also stays lighter.
           initialNumToRender={4}
           // Pull-to-refresh: search again from the first page with the same filters
           refreshing={refreshing}
@@ -470,22 +516,9 @@ export default function RentalFeedScreen() {
       <StatusBar style="dark" />
 
       <View style={styles.header}>
-        {/* Keeps the title centred between equal-width sides */}
-        <View style={styles.headerSide} />
         <Text style={styles.headerTitle} accessibilityRole="header">
           Rentals
         </Text>
-        <View style={[styles.headerSide, styles.headerSideRight]}>
-          <Pressable
-            style={({ pressed }) => [styles.headerIconButton, pressed && styles.headerIconButtonPressed]}
-            onPress={openNearbyMap}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel="Show rentals near you on a map"
-          >
-            <Ionicons name="map" size={22} color="#0F172A" />
-          </Pressable>
-        </View>
       </View>
 
       {/* Search bar with the filter icon inside (filters and rental dates), and the blue My Requests button */}
@@ -534,8 +567,7 @@ export default function RentalFeedScreen() {
         </Pressable>
       </View>
 
-      {/* Category tabs. They fit on one line normally; with a large Android font or display size on a narrow
-          phone they scroll sideways instead of pushing the last tab off screen */}
+      {/* Rental category chips */}
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -544,13 +576,13 @@ export default function RentalFeedScreen() {
         // A tab tap still works while the search keyboard is open, as it did before the scroll view
         keyboardShouldPersistTaps="handled"
       >
-        {RENTAL_TYPE_TABS.map((tab) => {
-          const selected = filters.type === tab.value;
+        {categoryChips.map((tab) => {
+          const selected = (filters.favoritesOnly ? 'FAVORITES' : filters.type) === tab.value;
           return (
             <Pressable
               key={tab.label}
               style={[styles.tab, selected && styles.tabActive]}
-              onPress={() => selectTab(tab.value)}
+              onPress={() => selectCategory(tab.value)}
               accessibilityRole="tab"
               accessibilityState={{ selected }}
             >
@@ -624,7 +656,7 @@ export default function RentalFeedScreen() {
 
       {content}
 
-      {/* Providers: "My Rentals" (inventory) and "Create rental" buttons. The map stays in the header. */}
+      {/* Providers: "My Rentals" (inventory) and "Create rental" buttons. */}
       {isProvider ? (
         <View style={styles.fabColumn} pointerEvents="box-none">
           <Pressable
@@ -633,7 +665,7 @@ export default function RentalFeedScreen() {
             accessibilityRole="button"
             accessibilityLabel="My rental listings and inventory"
           >
-            <Ionicons name="archive-outline" size={26} color="#FFFFFF" />
+            <Ionicons name="car" size={24} color="#FFFFFF" />
           </Pressable>
           <Pressable
             style={({ pressed }) => [styles.fabStacked, styles.fabSpacing, pressed && styles.fabPressed]}
@@ -717,34 +749,18 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingHorizontal: 15,
+    paddingVertical: 12,
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
   },
-  headerSide: {
-    width: 40,
-  },
-  headerSideRight: {
-    alignItems: 'flex-end',
-  },
   headerTitle: {
     flex: 1,
     textAlign: 'center',
-    fontSize: 18,
-    fontWeight: '700',
+    fontSize: 20,
+    fontWeight: 'bold',
     color: '#0F172A',
-  },
-  headerIconButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerIconButtonPressed: {
-    backgroundColor: '#F1F5F9',
   },
   fab: {
     position: 'absolute',
@@ -772,9 +788,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   fabStacked: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#2563EB',
@@ -785,7 +801,12 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   fabSpacing: {
-    marginTop: 18,
+    marginTop: 10,
+  },
+  gridRow: {
+    justifyContent: 'space-between',
+    marginHorizontal: 15,
+    marginBottom: 15,
   },
   listContent: {
     paddingTop: 4,
@@ -926,34 +947,22 @@ const styles = StyleSheet.create({
   // The scroll view carries the full-width underline; the row inside only holds the tabs
   // A ScrollView may shrink by default; without flexShrink 0 the long results list squashes these rows on Android
   tabScroll: {
+    marginHorizontal: 15,
+    marginTop: 10,
+    marginBottom: 15,
     flexGrow: 0,
     flexShrink: 0,
-    marginTop: 8,
-    backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
   },
-  tabRow: {
-    paddingHorizontal: 16,
-  },
+  tabRow: { gap: 8 },
   tab: {
-    paddingVertical: 10,
-    marginRight: 22,
-    borderBottomWidth: 2,
-    borderBottomColor: 'transparent',
+    paddingVertical: 6,
+    paddingHorizontal: 16,
+    borderRadius: 20,
+    backgroundColor: '#F1F5F9',
   },
-  tabActive: {
-    borderBottomColor: '#2563EB',
-  },
-  tabText: {
-    fontSize: 14,
-    fontWeight: '500',
-    color: '#64748B',
-  },
-  tabTextActive: {
-    color: '#2563EB',
-    fontWeight: '700',
-  },
+  tabActive: { backgroundColor: '#2563EB' },
+  tabText: { fontSize: 14, color: '#475569', fontWeight: '500' },
+  tabTextActive: { color: '#FFFFFF', fontWeight: '600' },
   chipScroll: {
     flexGrow: 0,
     flexShrink: 0,

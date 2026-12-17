@@ -7,6 +7,29 @@ import { apiRequest } from './api';
  * Handles communication with the backend marketplace endpoints
  */
 const marketplaceService = {
+  async getEditableReviews() {
+    const response = await apiRequest('/reviews/mine/editable', { method: 'GET' });
+    return response.data;
+  },
+
+  async editReview(id, rating, comment) {
+    return apiRequest(`/reviews/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ rating, comment }),
+    });
+  },
+
+  async removeReview(id) {
+    return apiRequest(`/reviews/${id}`, { method: 'DELETE' });
+  },
+
+  async reportProduct(id, reasonType, note) {
+    return apiRequest(`/marketplace/${id}/reports`, {
+      method: 'POST',
+      body: JSON.stringify({ reasonType, note }),
+    });
+  },
+
   /**
    * Fetch marketplace product feed with optional filters
    * @param {Object} params - { category, search, sort, maxPrice, conditions, minRating, providerType }
@@ -72,23 +95,9 @@ const marketplaceService = {
    * @returns {Promise<Array>}
    */
   async getCategories() {
-    try {
-      const response = await apiRequest('/marketplace/categories', { method: 'GET' });
-      if (Array.isArray(response?.data) && response.data.length > 0) {
-        return response.data;
-      }
-    } catch (error) {
-      console.warn('Failed to fetch categories from API:', error.message);
-    }
-
-    return [
-      { name: 'Books', slug: 'books' },
-      { name: 'Electronics', slug: 'electronics' },
-      { name: 'Furniture', slug: 'furniture' },
-      { name: 'Clothing', slug: 'clothing' },
-      { name: 'Stationery', slug: 'stationery' },
-      { name: 'Sports', slug: 'sports' },
-    ];
+    const response = await apiRequest('/marketplace/categories', { method: 'GET' });
+    if (!Array.isArray(response?.data)) throw new Error('Invalid category list.');
+    return response.data;
   },
 
   /**
@@ -99,6 +108,15 @@ const marketplaceService = {
   async createProduct(productData) {
     const response = await apiRequest('/marketplace', {
       method: 'POST',
+      body: JSON.stringify(productData),
+    });
+
+    return response?.data;
+  },
+
+  async updateProductDetails(id, productData) {
+    const response = await apiRequest(`/marketplace/${id}`, {
+      method: 'PATCH',
       body: JSON.stringify(productData),
     });
 
@@ -155,6 +173,12 @@ const marketplaceService = {
    * Fetch user's own product listings
    * @returns {Promise<Array>}
    */
+  async getPurchases() {
+    const response = await apiRequest('/marketplace/purchases', { method: 'GET' });
+    if (!Array.isArray(response?.data)) throw new Error('Invalid purchases response.');
+    return response.data;
+  },
+
   async getMyListings() {
     const response = await apiRequest('/marketplace/my-listings', { method: 'GET' });
     if (!Array.isArray(response?.data)) {

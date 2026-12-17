@@ -1,13 +1,30 @@
+import { buildChatRows } from './chatRows';
+import Image from '../../components/AppImage';
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import {View,Text,StyleSheet,FlatList,TouchableOpacity,TextInput,Image,KeyboardAvoidingView,Platform,Modal,Alert, ScrollView,} from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  FlatList,
+  TouchableOpacity,
+  TextInput,
+  KeyboardAvoidingView,
+  Platform,
+  Modal,
+  Alert,
+  ScrollView,
+  Linking,
+  RefreshControl,
+  ActivityIndicator,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { router, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { File } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useChat } from './ChatContext';
 import chatService from '../../services/chatService';
-import BottomNav from '../../components/BottomNav';
 
 const COLORS = {
   primary: '#2563EB',
@@ -50,20 +67,54 @@ function formatTime(isoString) {
 // -------------------------------------------------------------
 export function ConversationList() {
   const insets = useSafeAreaInsets();
-  const { conversations, createOrGetConversation, refreshConversations } = useChat();
+  const { conversations: chats, loading, refreshConversations, createOrGetConversation, clearConversations } = useChat();
+  const conversations = useMemo(() => chats.filter(chat => !chat.hidden), [chats]);
+  const [clearing, setClearing] = useState(false);
+
+  function confirmClear(chat) {
+    const title = chat ? 'Delete chat?' : 'Clear all chats?';
+    const description = chat
+      ? `Remove your chat with ${chat.name} from this device? The other person keeps their messages.`
+      : 'Remove all chats from this device, including chats outside the current filter? Other people keep their messages.';
+    const clear = async () => {
+      setClearing(true);
+      try {
+        await clearConversations(chat?.id ?? null);
+      } catch (error) {
+        Alert.alert('Could not clear messages', error.message);
+      } finally {
+        setClearing(false);
+      }
+    };
+    if (Platform.OS === 'web') {
+      if (window.confirm(description)) clear();
+      return;
+    }
+    Alert.alert(title, description, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: chat ? 'Delete' : 'Clear All', style: 'destructive', onPress: clear },
+    ]);
+  }
 
   const [activeTab, setActiveTab] = useState('All'); // 'All' | 'Sellers' | 'Admins'
   const [searchQuery, setSearchQuery] = useState('');
   const [isNewChatModalOpen, setIsNewChatModalOpen] = useState(false);
   const [newSellerName, setNewSellerName] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
-      refreshConversations().catch((error) => {
+      refreshConversations({ silent: conversations.length > 0 }).catch((error) => {
         console.warn('Could not load persisted conversations:', error.message);
       });
-    }, [refreshConversations])
+    }, [refreshConversations, conversations.length])
   );
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await refreshConversations({ silent: true });
+    setRefreshing(false);
+  };
 
   // Filter conversations
   const filteredConversations = useMemo(() => {
@@ -76,7 +127,7 @@ export function ConversationList() {
       if (searchQuery.trim()) {
         const query = searchQuery.toLowerCase().trim();
         const matchName = item.name.toLowerCase().includes(query);
-        const matchItem = item.item?.title.toLowerCase().includes(query);
+        const matchItem = item.item?.title?.toLowerCase().includes(query);
         const matchLastMsg = item.messages[item.messages.length - 1]?.text.toLowerCase().includes(query);
         return matchName || matchItem || matchLastMsg;
       }
@@ -88,20 +139,21 @@ export function ConversationList() {
     router.push({ pathname: '/chat/[id]', params: { id } });
   }
 
-  function handleStartAdminChat(topic) {
-    const id = createOrGetConversation({
+  async function handleStartAdminChat(topic) {
+    const id = await createOrGetConversation({
       name: `UniMart Support (${topic})`,
       role: 'admin',
       badge: 'Official Support',
       isVerified: true,
+      topic,
     });
     setIsNewChatModalOpen(false);
     handleOpenChat(id);
   }
 
-  function handleStartSellerChat() {
+  async function handleStartSellerChat() {
     if (!newSellerName.trim()) return;
-    const id = createOrGetConversation({
+    const id = await createOrGetConversation({
       name: newSellerName.trim(),
       role: 'seller',
       badge: 'Student Seller',
@@ -135,18 +187,16 @@ export function ConversationList() {
 
         <View style={styles.flex}>
           <Text style={styles.title}>Messages</Text>
-          <Text style={styles.subtitle}>
-            Chat with Campus Sellers & UniMart Admins
-          </Text>
         </View>
 
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel="Start new conversation"
-          style={styles.newChatIconButton}
-          onPress={() => setIsNewChatModalOpen(true)}
+          accessibilityLabel="Clear all chats"
+          style={[styles.clearAllButton, (!conversations.length || clearing) && { opacity: 0.45 }]}
+          disabled={!conversations.length || clearing}
+          onPress={() => confirmClear()}
         >
-          <Ionicons name="create-outline" size={22} color={COLORS.primary} />
+          <Text style={styles.clearAllText}>Clear All</Text>
         </TouchableOpacity>
       </View>
 
@@ -201,11 +251,27 @@ export function ConversationList() {
       </View>
 
       {/* 4. Conversations List */}
+      {loading && conversations.length === 0 ? (
+        <View style={[styles.flex, styles.centerEmpty]}>
+          <ActivityIndicator size="large" color={COLORS.primary} />
+          <Text style={[styles.emptySubtitle, { marginTop: 12, marginBottom: 0 }]}>
+            Loading your conversations...
+          </Text>
+        </View>
+      ) : (
       <FlatList
         data={filteredConversations}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            colors={[COLORS.primary]}
+            tintColor={COLORS.primary}
+          />
+        }
         ListEmptyComponent={
           <View style={styles.emptyContainer}>
             <View style={styles.emptyIconCircle}>
@@ -242,7 +308,7 @@ export function ConversationList() {
             >
               {/* Avatar + Status Indicator */}
               <View style={styles.avatarWrapper}>
-                <Image source={{ uri: item.avatar }} style={styles.avatarImage} />
+                <Image avatar source={{ uri: item.avatar }} style={styles.avatarImage} />
                 <View
                   style={[
                     styles.onlineDot,
@@ -327,12 +393,26 @@ export function ConversationList() {
                       <Text style={styles.unreadBadgeText}>{item.unreadCount}</Text>
                     </View>
                   )}
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete chat with ${item.name}`}
+                    disabled={clearing}
+                    style={styles.deleteChatButton}
+                    hitSlop={6}
+                    onPress={event => {
+                      event.stopPropagation();
+                      confirmClear(item);
+                    }}
+                  >
+                    <Ionicons name="trash-outline" size={18} color="#DC2626" />
+                  </TouchableOpacity>
                 </View>
               </View>
             </TouchableOpacity>
           );
         }}
       />
+      )}
 
       {/* 5. Start New Chat Modal */}
       <Modal
@@ -412,7 +492,6 @@ export function ConversationList() {
         </View>
       </Modal>
 
-      <BottomNav activeTab="messages" />
     </View>
   );
 }
@@ -422,24 +501,69 @@ export function ConversationList() {
 // -------------------------------------------------------------
 export function ChatScreen() {
   const { id } = useLocalSearchParams();
-  const { conversations, sendMessage, markAsRead, refreshConversation } = useChat();
+  const convId = Array.isArray(id) ? id[0] : id;
+  const {
+    conversations,
+    sendMessage,
+    markAsRead,
+    refreshConversation,
+    markProductSold,
+    setActiveConversationId,
+  } = useChat();
   const insets = useSafeAreaInsets();
 
-  const conversation = conversations.find((c) => c.id === id);
+  const conversation = conversations.find((c) => c.id === String(convId));
+  const rows = useMemo(() => buildChatRows(conversation?.messages ?? []), [conversation?.messages]);
   const [inputText, setInputText] = useState('');
+  const [pendingAttachment, setPendingAttachment] = useState(null);
+  const [sending, setSending] = useState(false);
   const [isSendingImage, setIsSendingImage] = useState(false);
   const flatListRef = useRef(null);
 
+  const [markingSold, setMarkingSold] = useState(false);
+  const salePending = useRef(false);
+  const product = conversation?.item;
+  const isSold = product?.status === 'sold';
+  const showSaleAction = product?.isOwner && product.listingType === 'marketplace' &&
+    (isSold || product.status === 'available') && /^[1-9]\d*$/.test(conversation?.partnerId);
+
+  async function handleMarkSold() {
+    if (!showSaleAction || isSold || salePending.current) return;
+    salePending.current = true;
+    setMarkingSold(true);
+    try {
+      await markProductSold(product.id, Number(conversation.partnerId));
+    } catch (error) {
+      Alert.alert('Update failed', error.message || 'Could not mark this product as sold.');
+      await refreshConversation(convId).catch(() => {});
+    } finally {
+      salePending.current = false;
+      setMarkingSold(false);
+    }
+  }
+
   const isAdmin = conversation?.role === 'admin';
 
-  useEffect(() => {
-    if (!/^\d+$/.test(String(id || ''))) return;
-    refreshConversation(id).catch((error) => {
-      if (error.status !== 404) {
-        console.warn('Could not load persisted conversation:', error.message);
+  // Track active conversation for real-time updates & load message history
+  useFocusEffect(
+    useCallback(() => {
+      if (!convId) return undefined;
+      const key = String(convId);
+      if (!/^[1-9]\d*$/.test(key) && !key.startsWith('local-')) return undefined;
+      setActiveConversationId(key);
+      // The conversation response includes its message history.
+      if (/^\d+$/.test(key)) {
+        refreshConversation(key).catch((error) => {
+          if (error?.status !== 404) {
+            console.warn('Could not load persisted conversation:', error?.message);
+          }
+        });
       }
-    });
-  }, [id, refreshConversation]);
+      return () => {
+        setActiveConversationId((prev) => (prev === key ? null : prev));
+      };
+    }, [convId, setActiveConversationId, refreshConversation])
+  );
 
   // Mark unread messages as read upon entering
   useEffect(() => {
@@ -449,12 +573,18 @@ export function ChatScreen() {
   }, [conversation, markAsRead]);
 
   async function handleSend() {
-    if (!inputText.trim() || !conversation) return;
+    if ((!inputText.trim() && !pendingAttachment) || !conversation || sending) return;
+    const textToSend = inputText;
+    const attachmentToSend = pendingAttachment;
+    setInputText('');
+    setPendingAttachment(null);
+    setSending(true);
     try {
-      await sendMessage(conversation.id, inputText);
-      setInputText('');
+      await sendMessage(conversation.id, textToSend, attachmentToSend);
     } catch (error) {
-      Alert.alert('Message not sent', error.message || 'Please try again.');
+      Alert.alert('Message not sent', error?.message || 'Please try again.');
+    } finally {
+      setSending(false);
     }
   }
 
@@ -520,6 +650,88 @@ export function ChatScreen() {
     ]);
   }
 
+  async function handleCallPartner() {
+    if (!conversation) return;
+    if (isAdmin) {
+      Alert.alert(
+        'UniMart Helpdesk',
+        'Support inquiries are handled directly in this chat or via support@unimart.lk.'
+      );
+      return;
+    }
+    const phone = conversation.phone?.trim();
+    if (!phone) {
+      Alert.alert(
+        'Phone Unavailable',
+        `${conversation.name} has not shared a phone number. Please message them here.`
+      );
+      return;
+    }
+    const telUrl = `tel:${phone.replace(/\s+/g, '')}`;
+    try {
+      await Linking.openURL(telUrl);
+    } catch {
+      Alert.alert('Call Unavailable', `Could not open dialer for ${phone}.`);
+    }
+  }
+
+  function handleViewItem() {
+    const item = conversation?.item;
+    if (!item?.id) {
+      Alert.alert('Listing Unavailable', 'No linked listing found for this conversation.');
+      return;
+    }
+    const isRental =
+      item.listingType === 'rental' ||
+      String(item.category || '').toLowerCase().includes('rental');
+    router.push({
+      pathname: isRental ? '/rentalDetails' : '/productDetails',
+      params: { id: item.id },
+    });
+  }
+
+  async function handlePickAttachment() {
+    try {
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/*,application/pdf';
+        input.onchange = () => {
+          const picked = input.files?.[0];
+          if (!picked) return;
+          const isImage = picked.type.startsWith('image/');
+          const objectUrl = URL.createObjectURL(picked);
+          setPendingAttachment({
+            uri: objectUrl,
+            type: isImage ? 'image' : 'file',
+            name: picked.name || 'Attachment',
+          });
+        };
+        input.click();
+        return;
+      }
+
+      const result = await File.pickFileAsync({
+        multipleFiles: false,
+        mimeTypes: ['image/*', 'application/pdf'],
+      });
+      if (result && !result.canceled && result.result) {
+        const pickedFile = result.result;
+        const mime = String(pickedFile.type || '').toLowerCase();
+        const name = pickedFile.name || 'Attachment';
+        const isImage =
+          mime.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(name);
+        setPendingAttachment({
+          uri: pickedFile.uri,
+          type: isImage ? 'image' : 'file',
+          name,
+        });
+      }
+    } catch (err) {
+      console.warn('Attachment pick cancelled or failed:', err?.message);
+    }
+  }
+
   // Quick inquiry chips based on role
   const quickChips = isAdmin
     ? [
@@ -550,7 +762,7 @@ export function ChatScreen() {
 
   return (
     <KeyboardAvoidingView
-      style={[styles.screen, { paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, 8) }]}
+      style={[styles.screen, { paddingTop: insets.top, paddingBottom: 8 }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
     >
@@ -568,7 +780,7 @@ export function ChatScreen() {
         </TouchableOpacity>
 
         {/* User / Admin Avatar & Info */}
-        <Image source={{ uri: conversation.avatar }} style={styles.chatHeaderAvatar} />
+        <Image avatar source={{ uri: conversation.avatar }} style={styles.chatHeaderAvatar} />
 
         <View style={styles.flex}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
@@ -604,18 +816,39 @@ export function ChatScreen() {
           </View>
         </View>
 
+        {/* Call / Action Icon */}
+        <TouchableOpacity
+          style={styles.headerActionBtn}
+          onPress={handleCallPartner}
+          accessibilityRole="button"
+          accessibilityLabel={isAdmin ? 'Support info' : `Call ${conversation.name}`}
+        >
+          <Ionicons
+            name={isAdmin ? 'shield-outline' : 'call-outline'}
+            size={20}
+            color={COLORS.primary}
+          />
+        </TouchableOpacity>
       </View>
 
       {/* 2. Item Banner (if chatting with a seller about a product or rental) */}
       {conversation.item && (
         <View style={styles.itemBanner}>
-          <Image source={{ uri: conversation.item.image }} style={styles.itemBannerImg} />
+          {conversation.item.image ? (
+            <Image rental={conversation.item.listingType === 'rental'} source={{ uri: conversation.item.image }} style={styles.itemBannerImg} />
+          ) : (
+            <View style={[styles.itemBannerImg, { alignItems: 'center', justifyContent: 'center' }]}>
+              <Ionicons name="pricetag-outline" size={20} color={COLORS.textMuted} />
+            </View>
+          )}
           <View style={styles.flex}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
               <View style={styles.categoryMiniPill}>
-                <Text style={styles.categoryMiniPillText}>{conversation.item.category}</Text>
+                <Text numberOfLines={1} style={styles.categoryMiniPillText}>{conversation.item.category}</Text>
               </View>
-              <Text style={styles.itemBannerPrice}>{conversation.item.price}</Text>
+              {conversation.item.price ? (
+                <Text style={styles.itemBannerPrice}>{conversation.item.price}</Text>
+              ) : null}
             </View>
             <Text style={styles.itemBannerTitle} numberOfLines={1}>
               {conversation.item.title}
@@ -630,31 +863,49 @@ export function ChatScreen() {
             )}
           </View>
 
-          <TouchableOpacity
-            style={styles.itemBannerAction}
-            onPress={() =>
-              router.push({
-                pathname: '/productDetails',
-                params: { id: conversation.item.id },
-              })
-            }
-            accessibilityRole="button"
-            accessibilityLabel={`View ${conversation.item.title} details`}
-          >
-            <Text style={styles.itemBannerActionText}>View</Text>
-          </TouchableOpacity>
+          <View style={styles.itemActions}>
+            <TouchableOpacity
+              style={styles.itemBannerAction}
+              onPress={handleViewItem}
+              accessibilityRole="button"
+              accessibilityLabel={`View ${conversation.item.title}`}
+            >
+              <Text style={styles.itemBannerActionText}>View</Text>
+            </TouchableOpacity>
+            {showSaleAction && (
+              <TouchableOpacity
+                style={[styles.saleAction, isSold && styles.saleDisabled]}
+                accessibilityRole="button"
+                disabled={isSold || markingSold}
+                accessibilityState={{ disabled: isSold || markingSold, busy: markingSold }}
+                onPress={handleMarkSold}
+                activeOpacity={0.7}
+              >
+                {markingSold && !isSold ? (
+                  <ActivityIndicator size="small" color="#059669" />
+                ) : (
+                  <Ionicons name="checkmark-done" size={14} color={isSold ? styles.soldText.color : styles.saleText.color} />
+                )}
+                <Text style={[styles.saleText, isSold && styles.soldText]}>{isSold ? 'Sold' : 'Mark as Sold'}</Text>
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
       )}
 
       {/* 3. Messages List */}
       <FlatList
         ref={flatListRef}
-        data={conversation.messages}
-        keyExtractor={(item) => item.id}
+        data={rows}
+        keyExtractor={(row) => row.key}
         contentContainerStyle={styles.messagesList}
         showsVerticalScrollIndicator={false}
         onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
-        renderItem={({ item }) => {
+        renderItem={({ item: row }) => {
+          if (row.type === 'day') {
+            return <Text accessibilityRole="header" style={styles.dayLabel}>{row.label}</Text>;
+          }
+          const item = row.message;
           const isMe = item.sender === 'user';
           const isSenderAdmin = item.sender === 'admin';
 
@@ -666,7 +917,7 @@ export function ChatScreen() {
               ]}
             >
               {!isMe && (
-                <Image
+                <Image avatar
                   source={{ uri: conversation.avatar }}
                   style={styles.messagePartnerAvatar}
                 />
@@ -690,14 +941,42 @@ export function ChatScreen() {
                   </View>
                 )}
 
+                {/* Attachment preview if present */}
                 {item.imageUrl ? (
                   <Image
                     source={{ uri: item.imageUrl }}
-                    style={styles.messageImage}
+                    style={styles.messageAttachmentImage}
                     resizeMode="cover"
                     accessibilityLabel="Image attachment"
                   />
-                ) : (
+                ) : item.attachment?.uri ? (
+                  item.attachment.type === 'image' ? (
+                    <Image
+                      source={{ uri: item.attachment.uri }}
+                      style={styles.messageAttachmentImage}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <View style={[styles.messageAttachmentFile, isMe && styles.messageAttachmentFileMe]}>
+                      <Ionicons
+                        name="document-text-outline"
+                        size={16}
+                        color={isMe ? '#FFFFFF' : COLORS.primary}
+                      />
+                      <Text
+                        style={[
+                          styles.messageAttachmentName,
+                          isMe && { color: '#FFFFFF' },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {item.attachment.name || 'Attachment'}
+                      </Text>
+                    </View>
+                  )
+                ) : null}
+
+                {item.text ? (
                   <Text
                     style={[
                       styles.messageText,
@@ -711,7 +990,7 @@ export function ChatScreen() {
                   >
                     {item.text}
                   </Text>
-                )}
+                ) : null}
 
                 <View style={styles.messageFooter}>
                   <Text
@@ -724,9 +1003,17 @@ export function ChatScreen() {
                   </Text>
                   {isMe && (
                     <Ionicons
-                      name={item.isRead ? 'checkmark-done' : 'checkmark'}
+                      name={
+                        item.status === 'failed'
+                          ? 'alert-circle-outline'
+                          : item.status === 'sending'
+                            ? 'time-outline'
+                            : item.isRead
+                              ? 'checkmark-done'
+                              : 'checkmark'
+                      }
                       size={13}
-                      color="#BFDBFE"
+                      color={item.status === 'failed' ? '#FCA5A5' : '#BFDBFE'}
                       style={{ marginLeft: 3 }}
                     />
                   )}
@@ -756,14 +1043,39 @@ export function ChatScreen() {
         </ScrollView>
       </View>
 
+      {/* Pending Attachment Preview */}
+      {pendingAttachment && (
+        <View style={styles.pendingAttachmentBar}>
+          {pendingAttachment.type === 'image' ? (
+            <Image
+              source={{ uri: pendingAttachment.uri }}
+              style={styles.pendingAttachmentThumb}
+            />
+          ) : (
+            <View style={styles.pendingAttachmentIcon}>
+              <Ionicons name="document-text-outline" size={20} color={COLORS.primary} />
+            </View>
+          )}
+          <Text style={styles.pendingAttachmentName} numberOfLines={1}>
+            {pendingAttachment.name}
+          </Text>
+          <TouchableOpacity
+            onPress={() => setPendingAttachment(null)}
+            accessibilityLabel="Remove attachment"
+          >
+            <Ionicons name="close-circle" size={20} color={COLORS.textMuted} />
+          </TouchableOpacity>
+        </View>
+      )}
+
       {/* 5. Message Input Composer */}
       <View style={styles.composerContainer}>
         <TouchableOpacity
           style={styles.composerAttachBtn}
-          onPress={showImageOptions}
+          onPress={conversation?.isPersistent ? showImageOptions : handlePickAttachment}
           disabled={isSendingImage}
           accessibilityRole="button"
-          accessibilityLabel={isSendingImage ? 'Sending image' : 'Send an image'}
+          accessibilityLabel={isSendingImage ? 'Sending image' : 'Attach photo or document'}
         >
           <Ionicons
             name={isSendingImage ? 'time-outline' : 'image-outline'}
@@ -774,7 +1086,16 @@ export function ChatScreen() {
 
         <TextInput style={styles.composerInput} placeholder={isAdmin ? 'Message UniMart Support...' : 'Message seller...'} placeholderTextColor={COLORS.textMuted} value={inputText} onChangeText={setInputText} multiline maxLength={1000}/>
 
-        <TouchableOpacity style={[styles.sendBtn, !inputText.trim() && styles.sendBtnDisabled]} disabled={!inputText.trim()} onPress={handleSend} accessibilityRole="button" accessibilityLabel="Send message">
+        <TouchableOpacity
+          style={[
+            styles.sendBtn,
+            (!inputText.trim() && !pendingAttachment) || sending ? styles.sendBtnDisabled : null,
+          ]}
+          disabled={(!inputText.trim() && !pendingAttachment) || sending}
+          onPress={handleSend}
+          accessibilityRole="button"
+          accessibilityLabel="Send message"
+        >
           <Ionicons name="send" size={18} color="#FFFFFF" />
         </TouchableOpacity>
       </View>
@@ -820,21 +1141,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.text,
   },
-  subtitle: {
-    fontSize: 12,
-    color: COLORS.textSecondary,
-    marginTop: 1,
-  },
-  newChatIconButton: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: COLORS.primaryLight,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.primaryBorder,
-  },
+  clearAllButton: { paddingHorizontal: 10, paddingVertical: 8 },
+  clearAllText: { color: COLORS.primary, fontSize: 13, fontWeight: '600' },
+  deleteChatButton: { padding: 5, marginLeft: 6 },
 
   // Search Bar
   searchBarContainer: {
@@ -1292,7 +1601,24 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: COLORS.textSecondary,
   },
+  itemActions: { flexDirection: 'row', gap: 5, alignItems: 'center' },
+  saleAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 5,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  saleText: { fontSize: 11, fontWeight: '600', color: '#059669' },
+  saleDisabled: { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1' },
+  soldText: { color: '#94A3B8' },
   itemBannerAction: {
+    alignItems: 'center',
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 6,
@@ -1307,6 +1633,17 @@ const styles = StyleSheet.create({
   },
 
   // Messages List
+  dayLabel: {
+    alignSelf: 'center',
+    marginVertical: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 14,
+    backgroundColor: '#EAF1FF',
+    color: '#425675',
+    fontSize: 12,
+    fontWeight: '600',
+  },
   messagesList: {
     paddingHorizontal: 14,
     paddingVertical: 14,
@@ -1460,5 +1797,61 @@ const styles = StyleSheet.create({
   },
   sendBtnDisabled: {
     opacity: 0.4,
+  },
+  messageAttachmentImage: {
+    width: 210,
+    height: 150,
+    borderRadius: 10,
+    marginBottom: 6,
+    backgroundColor: '#E2E8F0',
+  },
+  messageAttachmentFile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: COLORS.primaryLight,
+    marginBottom: 6,
+  },
+  messageAttachmentFileMe: {
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  messageAttachmentName: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.text,
+    maxWidth: 165,
+  },
+  pendingAttachmentBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    gap: 10,
+  },
+  pendingAttachmentThumb: {
+    width: 36,
+    height: 36,
+    borderRadius: 6,
+    backgroundColor: '#E2E8F0',
+  },
+  pendingAttachmentIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 6,
+    backgroundColor: COLORS.primaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingAttachmentName: {
+    flex: 1,
+    fontSize: 13,
+    color: COLORS.text,
+    fontWeight: '500',
   },
 });

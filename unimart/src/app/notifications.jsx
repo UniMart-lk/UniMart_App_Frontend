@@ -1,3 +1,6 @@
-import NotificationsScreen from '../features/home/screens/NotificationsScreen';
+import React from 'react';
+import NotificationsScreen from '@/features/auth_profile/screens/profile/NotificationsScreen';
 
-export default NotificationsScreen;
+export default function NotificationsRoute() {
+  return <NotificationsScreen />;
+}

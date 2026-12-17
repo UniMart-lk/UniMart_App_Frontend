@@ -1,10 +1,11 @@
+import { respondToBookingRequest } from '../services/rentalService';
+import Image from '../../../components/AppImage';
 import React, { useState, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   FlatList,
-  Image,
   TouchableOpacity,
   TextInput,
   Modal,
@@ -18,7 +19,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import BottomNav from '@/components/BottomNav';
 import { useChat } from '@/features/chat/ChatContext';
 import bookingService from '@/services/bookingService';
 
@@ -101,6 +101,7 @@ function normalizeProviderBooking(raw) {
 
   return {
     id: String(raw.id),
+    pickedUpAt: raw.pickedUpAt || null,
     rentalListingId: listing.id ?? raw.rentalListingId ?? null,
     bookingNumber: raw.bookingNumber || `UB-${raw.id}`,
     status: String(raw.status || 'PENDING').toUpperCase(),
@@ -125,6 +126,7 @@ function normalizeProviderBooking(raw) {
     cancellationReason: raw.cancellationReason || null,
     userDetailsPdfUrl: raw.userDetailsPdfUrl || null,
     renter: {
+      id: renterObj.id ?? renterObj.userId ?? raw.renterId ?? raw.userId ?? null,
       name: renterName,
       email: renterObj.email || '',
       phone: renterObj.contactNumber || renterProfile.contactNumber || '',
@@ -189,7 +191,7 @@ function getStatusMeta(status) {
 
 export default function ProviderBookingsScreen() {
   const router = useRouter();
-  const { createOrGetConversation } = useChat();
+  const { openBookingChat } = useChat();
 
   const [bookings, setBookings] = useState([]);
   const [activeTab, setActiveTab] = useState('All');
@@ -404,30 +406,25 @@ export default function ProviderBookingsScreen() {
     }
   };
 
-  const handleCompleteBooking = (booking) => {
+  const handleHandover = (booking) => {
     if (!booking || actionBookingId) return;
 
+    const pickup = !booking.pickedUpAt;
     Alert.alert(
-      'Mark Rental Completed',
-      `Confirm that "${booking.title}" has been returned by ${booking.renter.name} and any security deposit is settled?`,
+      pickup ? 'Confirm pickup' : 'Complete rental',
+      pickup ? 'Has ' + booking.renter.name + ' collected ' + booking.title + '?'
+        : 'Has the renter returned ' + booking.title + ' and settled the deposit?',
       [
-        { text: 'Not Yet', style: 'cancel' },
+        { text: 'Not yet', style: 'cancel' },
         {
-          text: 'Mark Completed',
+          text: pickup ? 'Pickup' : 'Complete',
           onPress: async () => {
             setActionBookingId(booking.id);
             try {
-              await bookingService.completeBooking(booking.id);
-              applyStatusUpdateLocally(booking.id, 'COMPLETED');
-              Alert.alert(
-                'Rental Completed',
-                `Booking #${booking.bookingNumber} has been marked as completed.`
-              );
+              const updated = await respondToBookingRequest(booking.id, pickup ? 'PICKUP' : 'COMPLETED');
+              applyStatusUpdateLocally(booking.id, updated.status, { pickedUpAt: updated.pickedUpAt });
             } catch (error) {
-              Alert.alert(
-                'Update Failed',
-                error?.message || 'Could not mark booking as completed. Please try again.'
-              );
+              Alert.alert('Update failed', error.message);
             } finally {
               setActionBookingId(null);
             }
@@ -437,26 +434,15 @@ export default function ProviderBookingsScreen() {
     );
   };
 
-  const handleChatWithRenter = (booking) => {
-    if (!booking) return;
-    if (selectedBooking) setSelectedBooking(null);
-
-    const convId = createOrGetConversation({
-      name: booking.renter.name,
-      role: 'seller',
-      badge: 'Student Renter',
-      isVerified: true,
-      avatar: booking.renter.avatar,
-      item: {
-        id: booking.rentalListingId || booking.id,
-        title: booking.title,
-        price: `LKR ${booking.totalPrice.toLocaleString()}`,
-        category: 'Rental',
-        image: booking.image,
-        location: booking.pickupLocation,
-      },
-    });
-    router.push({ pathname: '/chat/[id]', params: { id: convId } });
+  const handleChatWithRenter = async (booking) => {
+    if (!booking?.id) return;
+    try {
+      const id = await openBookingChat(booking.id);
+      setSelectedBooking(null);
+      router.push({ pathname: '/chat/[id]', params: { id } });
+    } catch (error) {
+      Alert.alert('Chat unavailable', error.message);
+    }
   };
 
   const handleCallRenter = async (phone) => {
@@ -517,7 +503,7 @@ export default function ProviderBookingsScreen() {
 
         {/* Body */}
         <View style={styles.cardBody}>
-          <Image source={{ uri: item.image }} style={styles.itemImage} />
+          <Image rental source={{ uri: item.image }} style={styles.itemImage} />
 
           <View style={styles.itemInfo}>
             <Text style={styles.itemTitle} numberOfLines={2}>
@@ -627,7 +613,7 @@ export default function ProviderBookingsScreen() {
           <View style={styles.decisionRow}>
             <TouchableOpacity
               style={[styles.completeBtn, isBusy && styles.actionBtnDisabled]}
-              onPress={() => handleCompleteBooking(item)}
+              onPress={() => handleHandover(item)}
               disabled={isBusy}
               activeOpacity={0.85}
             >
@@ -636,7 +622,7 @@ export default function ProviderBookingsScreen() {
               ) : (
                 <>
                   <Ionicons name="checkmark-done-circle-outline" size={17} color="#FFFFFF" />
-                  <Text style={styles.completeBtnText}>Mark as Completed</Text>
+                  <Text style={styles.completeBtnText}>{item.pickedUpAt ? 'Complete' : 'Pickup'}</Text>
                 </>
               )}
             </TouchableOpacity>
@@ -831,7 +817,6 @@ export default function ProviderBookingsScreen() {
         )}
       </View>
 
-      <BottomNav activeTab="rentals" />
 
       {/* Booking Details Modal */}
       <Modal
@@ -879,7 +864,7 @@ export default function ProviderBookingsScreen() {
 
                 {/* Listing Snapshot */}
                 <View style={styles.modalItemCard}>
-                  <Image source={{ uri: selectedBooking.image }} style={styles.modalItemImage} />
+                  <Image rental source={{ uri: selectedBooking.image }} style={styles.modalItemImage} />
                   <View style={styles.modalItemDetails}>
                     <Text style={styles.modalItemTitle}>{selectedBooking.title}</Text>
                     <Text style={styles.modalCategoryText}>
@@ -895,7 +880,7 @@ export default function ProviderBookingsScreen() {
                 <View style={styles.sectionBox}>
                   <Text style={styles.sectionBoxTitle}>Student Renter</Text>
                   <View style={styles.providerRow}>
-                    <Image
+                    <Image avatar
                       source={{ uri: selectedBooking.renter.avatar }}
                       style={styles.providerAvatar}
                     />
@@ -1006,10 +991,10 @@ export default function ProviderBookingsScreen() {
                 {selectedBooking.status === 'ACCEPTED' && (
                   <TouchableOpacity
                     style={styles.completeBtn}
-                    onPress={() => handleCompleteBooking(selectedBooking)}
+                    onPress={() => handleHandover(selectedBooking)}
                   >
                     <Ionicons name="checkmark-done-circle-outline" size={18} color="#FFFFFF" />
-                    <Text style={styles.completeBtnText}>Mark as Completed</Text>
+                    <Text style={styles.completeBtnText}>{selectedBooking.pickedUpAt ? 'Complete' : 'Pickup'}</Text>
                   </TouchableOpacity>
                 )}
               </ScrollView>

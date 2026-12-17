@@ -17,13 +17,14 @@ export const LISTING_STATUS_STYLES = {
 const PERIOD_WORDS = { HOURLY: 'hour', DAILY: 'day', WEEKLY: 'week', MONTHLY: 'month' };
 
 /**
- * PAUSED: the listing is switched off (not ACTIVE).
- * BOOKED: every usable unit is out on rent (status RENTED), or the listing has at most one available unit and
+ * PAUSED: the listing is inactive or suspended.
+ * BOOKED: the owner marked the listing booked, every usable unit is out on rent (status RENTED), or the listing has at most one available unit and
  *   an accepted booking covers this moment (bookings do not change a unit's status, so that unit is the one out).
  * AVAILABLE: at least one unit is available.
  * UNAVAILABLE: no unit can be rented (in maintenance or retired), shown under "All" only.
  */
 export function getListingStatus(listing) {
+  if (listing?.status === 'BOOKED') return 'BOOKED';
   if (!listing || listing.status !== 'ACTIVE') return 'PAUSED';
   const assets = Array.isArray(listing.assets) ? listing.assets : [];
   const available = assets.filter((asset) => asset?.status === 'AVAILABLE').length;

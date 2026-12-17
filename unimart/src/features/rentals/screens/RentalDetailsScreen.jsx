@@ -1,5 +1,17 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Platform, ActivityIndicator, Share } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  Alert,
+  Platform,
+  ActivityIndicator,
+  Share,
+
+} from 'react-native';
+import ListingReportModal, { listingStyles } from '../../../components/ListingReportModal';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -7,63 +19,61 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import { Ionicons } from '@expo/vector-icons';
 import {
+  reportRentalListing,
+  setListingAvailability,
   getCurrentProviderId,
   getLoadedRental,
   getRentalById,
   getRentalErrorMessage,
   parseRentalId,
 } from '../services/rentalService';
-import { formatRentalPrice, formatVehicleType, getRentalPriceParts, getValidImageUrl } from '../components/RentalCard';
+import bookingService from '../../../services/bookingService';
+import { formatVehicleType, getRentalPriceParts, getValidImageUrl } from '../components/RentalCard';
 import PickupAerialPreview from '../components/PickupAerialPreview';
-import RentalAssetSummary from '../components/RentalAssetSummary';
+import { RequestFlow } from '../components/RequestFlow';
+import { apiRequest } from '../../../services/api';
 import BookRentalModal from '../components/BookRentalModal';
 import RentalImageCarousel from '../components/RentalImageCarousel';
-import RentalAvailabilityCalendar from '../components/RentalAvailabilityCalendar';
+import RentalDatesAndTimesPicker, { RENTAL_TIME_SLOTS as TIME_OPTIONS } from '../components/RentalDatesAndTimesPicker';
 import RentalProviderCard from '../components/RentalProviderCard';
 import RentalReviewsSection from '../components/RentalReviewsSection';
 import { getRentalDirectionsUrl } from '../utils/rentalDirections';
+import { useChat } from '../../chat/ChatContext';
 import { getAvailableAssetCount, getTotalAssetCount } from '../utils/rentalAssets';
 import { EMPTY_RANGE, countRangeDays } from '../utils/availabilityCalendar';
 import {
   estimateRentalTotal,
   formatLkr,
-  formatShortDateKey,
   getRentalHighlights,
   getRentalImageUrls,
   getSpecificationRows,
 } from '../utils/rentalDetails';
-import { formatSecurityDeposit } from '../utils/rentalForm';
+import { FUEL_POLICIES, parseRentalMeta } from '../utils/rentalSpecs';
 
-const IMAGE_HEIGHT = 320;
+const IMAGE_HEIGHT = 300;
+const DESCRIPTION_PREVIEW_LINES = 4;
+const DESCRIPTION_PREVIEW_CHARACTERS = 180;
 
-// Trimmed text, or '' when the value is missing or not a string
 function toText(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-// Lines of a description shown before "Read More"
-const DESCRIPTION_PREVIEW_LINES = 4;
-// A description longer than this (or with more line breaks than preview lines) gets a "Read More" toggle.
-// Measured from the text, because a truncated Text only reports its visible lines.
-const DESCRIPTION_PREVIEW_CHARACTERS = 180;
+function buildDateTimeFromKey(dateKey, timeOption) {
+  if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return null;
+  const [y, m, d] = dateKey.split('-').map(Number);
+  return new Date(y, m - 1, d, timeOption?.hour ?? 9, timeOption?.minute ?? 0, 0, 0);
+}
 
-// Shown in place of the details when the rental cannot be displayed
 function RentalUnavailable({ title, message, onGoBack, onBrowseRentals, onRetry }) {
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
       <View style={styles.centered}>
         <Ionicons name="alert-circle-outline" size={48} color="#94A3B8" />
         <Text style={styles.errorTitle}>{title}</Text>
         <Text style={styles.errorText}>{message}</Text>
         {onRetry ? (
-          <TouchableOpacity
-            style={styles.goBackButton}
-            onPress={onRetry}
-            activeOpacity={0.85}
-            accessibilityRole="button"
-            accessibilityLabel="Try loading the rental again"
-          >
+          <TouchableOpacity style={styles.goBackButton} onPress={onRetry} activeOpacity={0.85}>
             <Text style={styles.goBackButtonText}>Try Again</Text>
           </TouchableOpacity>
         ) : null}
@@ -71,18 +81,10 @@ function RentalUnavailable({ title, message, onGoBack, onBrowseRentals, onRetry 
           style={onRetry ? styles.browseButton : styles.goBackButton}
           onPress={onGoBack}
           activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
         >
           <Text style={onRetry ? styles.browseButtonText : styles.goBackButtonText}>Go Back</Text>
         </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.browseButton}
-          onPress={onBrowseRentals}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityLabel="Browse rentals"
-        >
+        <TouchableOpacity style={styles.browseButton} onPress={onBrowseRentals} activeOpacity={0.85}>
           <Text style={styles.browseButtonText}>Browse Rentals</Text>
         </TouchableOpacity>
       </View>
@@ -90,71 +92,125 @@ function RentalUnavailable({ title, message, onGoBack, onBrowseRentals, onRetry 
   );
 }
 
-// One owner action button in the "Manage Listing" card
 function ManageButton({ icon, label, onPress }) {
   return (
-    <TouchableOpacity style={styles.manageButton} onPress={onPress} activeOpacity={0.8} accessibilityRole="button" accessibilityLabel={label}>
-      <Ionicons name={icon} size={18} color="#2563EB" style={styles.manageButtonIcon} />
+    <TouchableOpacity style={styles.manageButton} onPress={onPress} activeOpacity={0.8}>
+      <Ionicons name={icon} size={17} color="#2563EB" style={styles.manageButtonIcon} />
       <Text style={styles.manageButtonText}>{label}</Text>
     </TouchableOpacity>
   );
 }
 
-/**
- * Details of one rental listing, opened with /rentalDetails?id=<rental id>
- * A copy already loaded (feed, create, edit) is shown straight away; the current version, with description and
- * every physical asset, is fetched from GET /api/rentals/:id each time the screen comes into view, so it is up to
- * date after the owner edits the listing, its assets or its pickup location.
- */
 export default function RentalDetailsScreen() {
   const router = useRouter();
-  const { id: idParam } = useLocalSearchParams();
+  const params = useLocalSearchParams();
+  const { createRentalConversation, notificationRevision } = useChat();
+  const rentalId = parseRentalId(params?.id);
 
-  const rentalId = parseRentalId(idParam);
   const [rental, setRental] = useState(() => (rentalId === null ? null : getLoadedRental(rentalId)));
   const [loading, setLoading] = useState(rentalId !== null);
-  // { status, message } of the last failed request; null after a successful one
   const [loadError, setLoadError] = useState(null);
-  // Whether the logged-in provider owns this listing (decides the management buttons; the backend checks again)
-  const [isOwner, setIsOwner] = useState(false);
+  const [reportVisible, setReportVisible] = useState(false);
+  const [isStartingChat, setIsStartingChat] = useState(false);
+  const [isOwner, setIsOwner] = useState(null);
+  const [savingStatus, setSavingStatus] = useState(false);
   const [descriptionExpanded, setDescriptionExpanded] = useState(false);
-  // Rental period picked in the availability calendar: { startKey, endKey } date keys, both days included
   const [range, setRange] = useState(EMPTY_RANGE);
-  const scrollRef = useRef(null);
-  // Top of the Availability section inside the details container, for "Check Availability"
-  const availabilityOffset = useRef(0);
-  // Each request gets an id; only the latest one may update the screen
-  const requestIdRef = useRef(0);
+  const [pickupTimeIdx, setPickupTimeIdx] = useState(1);
+  const [returnTimeIdx, setReturnTimeIdx] = useState(5);
+  const [addonQuantities, setAddonQuantities] = useState({});
+  const [confirmModalVisible, setConfirmModalVisible] = useState(false);
+  const [hourlyModalVisible, setHourlyModalVisible] = useState(false);
+  const [providerRenter, setProviderRenter] = useState(false);
+  const [sentBooking, setSentBooking] = useState(null);
+  const [hourlySelection, setHourlySelection] = useState(null);
+  const checkingProfile = useRef(false);
+  const submittingRef = useRef(false);
+  const awaitingProfile = useRef(false);
+  const checkProfile = useCallback(async () => {
+    if (checkingProfile.current) return;
+    checkingProfile.current = true;
+    try {
+      const result = await apiRequest('/auth/me', { method: 'GET' });
+      if (!result?.data?.user?.userProfile?.isCompleted) {
+        awaitingProfile.current = true;
+        router.push({ pathname: '/editProfile', params: { rentalReturn: String(rentalId) } });
+        return;
+      }
+      setProviderRenter(Boolean(result.data.user.providerProfile?.id));
+      setSentBooking(null);
+      setConfirmModalVisible(true);
+    } catch (error) {
+      if (error.status === 401) router.push('/login');
+      else Alert.alert('Could not check profile', error.message);
+    } finally {
+      checkingProfile.current = false;
+    }
+  }, [rentalId, router]);
+  useEffect(() => {
+    if (params.profileSaved && awaitingProfile.current) {
+      awaitingProfile.current = false;
+      checkProfile();
+    }
+  }, [params.profileSaved, checkProfile]);
+  const [submittingBooking, setSubmittingBooking] = useState(false);
+  const [showLocationNote, setShowLocationNote] = useState(true);
 
-  // A different id in the route (e.g. a link to another rental) starts from that rental's loaded copy
-  const [shownRentalId, setShownRentalId] = useState(rentalId);
-  if (shownRentalId !== rentalId) {
-    setShownRentalId(rentalId);
+  const scrollRef = useRef(null);
+  const availabilityOffset = useRef(0);
+  const requestIdRef = useRef(0);
+  const statusRevision = useRef(0);
+  const previousRentalId = useRef(rentalId);
+
+  useEffect(() => {
+    if (previousRentalId.current === rentalId) return;
+    previousRentalId.current = rentalId;
+    requestIdRef.current += 1;
+    statusRevision.current += 1;
     setRental(rentalId === null ? null : getLoadedRental(rentalId));
+    setIsOwner(null);
+    setReportVisible(false);
+    setConfirmModalVisible(false);
+    setHourlyModalVisible(false);
     setLoadError(null);
+    setLoading(rentalId !== null);
     setRange(EMPTY_RANGE);
-  }
+    setAddonQuantities({});
+  }, [rentalId]);
 
   const loadRental = useCallback(async () => {
     if (rentalId === null) return;
     const requestId = ++requestIdRef.current;
+    const revision = statusRevision.current;
     setLoading(true);
     try {
-      const fresh = await getRentalById(rentalId);
+      const preview = getLoadedRental(rentalId);
+      const viewer = getCurrentProviderId().catch(() => null).then((providerId) => {
+        if (requestId === requestIdRef.current && preview?.provider?.id != null) {
+          setIsOwner((current) =>
+            current ?? (providerId !== null && preview.provider.id === providerId)
+          );
+        }
+        return providerId;
+      });
+      const [fresh, providerId] = await Promise.all([getRentalById(rentalId), viewer]);
       if (requestId !== requestIdRef.current) return;
-      setRental(fresh);
+      setIsOwner(Boolean(fresh?.isOwner || (providerId !== null && fresh.provider?.id === providerId)));
+      setRental((current) =>
+        revision === statusRevision.current || !current
+          ? fresh
+          : { ...fresh, status: current.status }
+      );
       setLoadError(null);
     } catch (error) {
       if (requestId !== requestIdRef.current) return;
-      if (error?.status === 404) {
-        // Removed or deactivated: a copy loaded earlier must not keep showing it as available
-        setRental(null);
-      }
-      setLoadError({ status: error?.status, message: getRentalErrorMessage(error, 'Could not load this rental.') });
+      if (error?.status === 404) setRental(null);
+      setLoadError({
+        status: error?.status ?? null,
+        message: getRentalErrorMessage(error, 'Could not load rental details.'),
+      });
     } finally {
-      if (requestId === requestIdRef.current) {
-        setLoading(false);
-      }
+      if (requestId === requestIdRef.current) setLoading(false);
     }
   }, [rentalId]);
 
@@ -162,63 +218,209 @@ export default function RentalDetailsScreen() {
     useCallback(() => {
       loadRental();
       return () => {
-        // Leaving the screen makes a request still in flight outdated
         requestIdRef.current += 1;
       };
-    }, [loadRental])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loadRental, notificationRevision])
   );
 
-  const providerId = rental?.provider?.id;
-  useEffect(() => {
-    let active = true;
-    getCurrentProviderId().then((currentProviderId) => {
-      if (active) setIsOwner(currentProviderId !== null && currentProviderId === providerId);
-    });
-    return () => {
-      active = false;
-    };
-  }, [providerId]);
-
-  const [isBookModalVisible, setIsBookModalVisible] = useState(false);
-  // True while a directions link is being opened, so rapid taps do not open Maps several times.
-  // A ref, not state: it changes synchronously and needs no re-render or loading UI.
   const isOpeningDirections = useRef(false);
-  // The note under the pickup map can be closed for as long as this screen is open
-  const [showLocationNote, setShowLocationNote] = useState(true);
+  const isEquipment = rental?.itemType === 'EQUIPMENT';
+  const rawSpecs = isEquipment ? rental?.equipment?.specifications : rental?.vehicle?.specifications;
+  const meta = useMemo(() => parseRentalMeta(rawSpecs, rental), [rawSpecs, rental]);
+
+  const effectiveDeposit = useMemo(() => {
+    const dep = rental?.securityDeposit ?? meta.securityDeposit;
+    return dep !== null && dep !== undefined && Number.isFinite(Number(dep)) && Number(dep) > 0
+      ? Number(dep)
+      : null;
+  }, [rental?.securityDeposit, meta.securityDeposit]);
+
+  const rentalDays = countRangeDays(range);
+  const isHourly = String(rental?.rentalPeriod || '').toUpperCase() === 'HOURLY';
+  const baseEstimate = !isHourly && rentalDays > 0 ? estimateRentalTotal(rental?.rentalPrice, rental?.rentalPeriod, rentalDays) : null;
+
+  const selectedAddonsList = useMemo(() => {
+    return (meta.paidAddons || [])
+      .map((addon) => {
+        const qty = addonQuantities[addon.id] || 0;
+        if (qty <= 0) return null;
+        return { ...addon, quantity: qty };
+      })
+      .filter(Boolean);
+  }, [meta.paidAddons, addonQuantities]);
+
+  const addonsPerDay = useMemo(
+    () => selectedAddonsList.reduce((sum, a) => sum + a.pricePerDay * a.quantity, 0),
+    [selectedAddonsList]
+  );
+  const addonsTotal = rentalDays > 0 ? Math.round(addonsPerDay * rentalDays * 100) / 100 : 0;
+  const estimatedTotal = baseEstimate ? Math.round((baseEstimate.total + addonsTotal) * 100) / 100 : null;
 
   const handleGoBack = () => {
-    if (router.canGoBack()) {
-      router.back();
-    } else {
-      // Opened directly (e.g. a link), so there is no screen to go back to
-      router.replace('/rentals');
+    if (router.canGoBack()) router.back();
+    else router.replace('/(tabs)/rentals');
+  };
+
+  const handleBrowseRentals = () => router.replace('/(tabs)/rentals');
+
+  const scrollToAvailability = () => {
+    scrollRef.current?.scrollTo({
+      y: Math.max(IMAGE_HEIGHT + availabilityOffset.current - 12, 0),
+      animated: true,
+    });
+  };
+
+  const handleStepAddon = (addon, delta) => {
+    setAddonQuantities((prev) => {
+      const current = prev[addon.id] || 0;
+      const next = Math.max(0, Math.min(addon.maxQty || 1, current + delta));
+      return { ...prev, [addon.id]: next };
+    });
+  };
+
+  const handleShare = async () => {
+    const { amount, period } = getRentalPriceParts(rental?.rentalPrice, rental?.rentalPeriod);
+    const link = Linking.createURL('/rentalDetails', { queryParams: { id: String(rental?.id) } });
+    try {
+      await Share.share({
+        message: `${toText(rental?.title) || 'Rental'} — ${amount}${period} on UniMart\n${link}`,
+      });
+    } catch (error) {
+      console.warn('Could not share rental:', error?.message);
+      Alert.alert('Could Not Share', 'Please try again.');
     }
   };
 
-  // Returns to the rentals list if it is already open underneath, otherwise opens it in place of this screen
-  const handleBrowseRentals = () => {
-    router.dismissTo('/rentals');
+  const handleGetDirections = async () => {
+    const directionsUrl = getRentalDirectionsUrl(rental);
+    if (!directionsUrl || isOpeningDirections.current) return;
+    isOpeningDirections.current = true;
+    try {
+      const supported = await Linking.canOpenURL(directionsUrl);
+      if (!supported) {
+        Alert.alert('Directions Unavailable', 'No map app is available on this device.');
+        return;
+      }
+      await Linking.openURL(directionsUrl);
+    } catch (error) {
+      console.warn('Could not open directions:', error?.message);
+      Alert.alert('Directions Unavailable', "We couldn't open Google Maps. Please try again later.");
+    } finally {
+      isOpeningDirections.current = false;
+    }
+  };
+
+  const handleChatWithProvider = async () => {
+    if (!canContact || isStartingChat) return;
+    setIsStartingChat(true);
+    try {
+      const convId = await createRentalConversation(rental.id);
+      router.push({ pathname: '/chat/[id]', params: { id: convId } });
+    } catch (error) {
+      Alert.alert(
+        error?.status === 401 || error?.message?.toLowerCase().includes('sign in')
+          ? 'Sign in required'
+          : 'Chat unavailable',
+        error?.message || 'Could not start a conversation with this provider.'
+      );
+    } finally {
+      setIsStartingChat(false);
+    }
+  };
+
+  const handleOpenRequestModal = () => {
+    if (!canRent) return;
+    if (isHourly) {
+      setHourlyModalVisible(true);
+      return;
+    }
+    if (!range.startKey || !range.endKey || rentalDays < 1) {
+      Alert.alert('Select Rental Dates', 'Please choose your pickup and return dates on the calendar below.', [
+        { text: 'Pick Dates', onPress: scrollToAvailability },
+      ]);
+      return;
+    }
+    if (meta.minDays && rentalDays < meta.minDays) {
+      Alert.alert(
+        'Minimum Duration',
+        `This rental requires at least ${meta.minDays} ${meta.minDays === 1 ? 'day' : 'days'}.`
+      );
+      return;
+    }
+    if (meta.maxDays && rentalDays > meta.maxDays) {
+      Alert.alert('Maximum Duration', `This rental allows at most ${meta.maxDays} days per booking.`);
+      return;
+    }
+    checkProfile();
+  };
+
+  const handleSubmitBooking = async (requestNote) => {
+    if (submittingRef.current) return;
+    const pickupOpt = TIME_OPTIONS[pickupTimeIdx] || TIME_OPTIONS[1];
+    const returnOpt = TIME_OPTIONS[returnTimeIdx] || TIME_OPTIONS[1];
+    let startDt = isHourly ? hourlySelection?.startDate : buildDateTimeFromKey(range.startKey, pickupOpt);
+    const endDt = isHourly ? hourlySelection?.endDate : buildDateTimeFromKey(range.endKey, returnOpt);
+
+    if (!startDt || !endDt) {
+      Alert.alert('Invalid Dates', 'Please re-select your rental dates.');
+      return;
+    }
+
+    // Ensure startDt is not in the past if booking for today
+    const now = new Date();
+    if (startDt.getTime() <= now.getTime()) {
+      startDt = new Date(now.getTime() + 5 * 60 * 1000);
+    }
+    if (endDt <= startDt) {
+      Alert.alert('Invalid return time', 'Choose a return time after the pickup time.');
+      return;
+    }
+    submittingRef.current = true;
+    setSubmittingBooking(true);
+    try {
+      const response = await bookingService.createBooking({
+        rentalListingId: rental.id, requestNote, calendarDays: !isHourly,
+        startDate: startDt.toISOString(),
+        endDate: endDt.toISOString(),
+        selectedAddons: isHourly ? [] : selectedAddonsList.map((a) => ({
+          id: a.id,
+          name: a.name,
+          quantity: a.quantity,
+        })),
+      });
+
+      setSentBooking(response.data.booking);
+      setHourlyModalVisible(false);
+      setRange(EMPTY_RANGE);
+      setAddonQuantities({});
+    } catch (error) {
+      Alert.alert('Request Failed', getRentalErrorMessage(error, 'Could not submit rental request.'));
+    } finally {
+      submittingRef.current = false;
+      setSubmittingBooking(false);
+    }
   };
 
   if (rentalId === null) {
     return (
       <RentalUnavailable
-        title="Invalid rental link"
-        message="This link does not point to a rental. Please choose a rental from the rentals list."
+        title="Invalid Rental"
+        message="This rental link is not valid."
         onGoBack={handleGoBack}
         onBrowseRentals={handleBrowseRentals}
       />
     );
   }
 
-  if (!rental) {
+  if (!rental || isOwner === null) {
     if (loading || !loadError) {
       return (
-        <SafeAreaView style={styles.safeArea}>
+        <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
           <StatusBar style="dark" />
           <View style={styles.centered}>
             <ActivityIndicator size="large" color="#2563EB" />
-            <Text style={styles.errorText}>Loading rental...</Text>
+            <Text style={styles.loadingText}>Loading rental details...</Text>
           </View>
         </SafeAreaView>
       );
@@ -235,8 +437,8 @@ export default function RentalDetailsScreen() {
     }
     return (
       <RentalUnavailable
-        title="Couldn't load rental"
-        message={loadError.message}
+        title="Rental Unavailable"
+        message={loadError?.message || 'This rental listing could not be found.'}
         onGoBack={handleGoBack}
         onBrowseRentals={handleBrowseRentals}
         onRetry={loadRental}
@@ -244,85 +446,86 @@ export default function RentalDetailsScreen() {
     );
   }
 
-  const title = toText(rental.title) || 'Untitled rental';
-  const price = formatRentalPrice(rental.rentalPrice, rental.rentalPeriod);
-  const priceParts = getRentalPriceParts(rental.rentalPrice, rental.rentalPeriod);
-  const depositLabel = formatSecurityDeposit(rental.securityDeposit);
-  const isEquipment = rental.itemType === 'EQUIPMENT';
-  // vehicle is null for equipment rentals and equipment for vehicles, so every read is optional
-  const vehicleType = formatVehicleType(rental.vehicle?.vehicleType);
-  const equipmentType = rental.equipment?.equipmentType ? formatVehicleType(rental.equipment.equipmentType) : null;
-  const typeLabel = isEquipment ? equipmentType : vehicleType;
-  // Vehicle listings keep their pickup location with the vehicle details, equipment listings with the equipment details
-  const pickupLocation = toText(rental.vehicle?.pickupLocationName) || toText(rental.equipment?.pickupLocationName);
+  const title = toText(rental.title) || 'Rental Item';
   const description = toText(rental.description);
+  const pickupLocation = isEquipment
+    ? toText(rental.equipment?.pickupLocationName)
+    : toText(rental.vehicle?.pickupLocationName);
   const categoryName = toText(rental.category?.name);
-  const isLongDescription =
-    description.length > DESCRIPTION_PREVIEW_CHARACTERS || description.split('\n').length > DESCRIPTION_PREVIEW_LINES;
-  // null when the rental has no valid pickup coordinates, which hides the View on Map link
-  const directionsUrl = getRentalDirectionsUrl(rental);
+  const typeLabel = isEquipment
+    ? formatVehicleType(rental.equipment?.equipmentType) || 'Equipment'
+    : formatVehicleType(rental.vehicle?.vehicleType) || 'Vehicle';
+
   const imageUrls = getRentalImageUrls(rental, getValidImageUrl);
+  const { amount: priceAmount, period: pricePeriod } = getRentalPriceParts(
+    rental.rentalPrice,
+    rental.rentalPeriod
+  );
+  const totalUnits = getTotalAssetCount(rental.assets);
+  const availableUnits = getAvailableAssetCount(rental.assets);
+  const highlights = getRentalHighlights(rental, { typeLabel, totalUnits });
+  const specRows = getSpecificationRows(rental, { typeLabel, categoryName, totalUnits });
+  const directionsUrl = getRentalDirectionsUrl(rental);
 
-  // Shown only when the rental has asset records, so availability is never made up
-  const totalAssets = Array.isArray(rental.assets) ? getTotalAssetCount(rental.assets) : 0;
-  const availableAssets = totalAssets > 0 ? getAvailableAssetCount(rental.assets) : 0;
+  const ratingNum = Number(rental.provider?.overallRating || 0);
+  const reviewCount = Number(rental.provider?.totalReviews || 0);
+  const hasReviews = reviewCount > 0 && ratingNum > 0;
 
-  // Tiles under the price and rows of the Specifications table: only values the listing actually has
-  const highlights = getRentalHighlights(rental, { typeLabel, totalUnits: totalAssets });
-  const specRows = getSpecificationRows(rental, { typeLabel, categoryName, totalUnits: totalAssets });
+  const isMotorcycle = !isEquipment && rental.vehicle?.vehicleType === 'MOTORCYCLE';
+  const hasFreeHelmet = (meta.freeItems || []).some((item) => /helmet/i.test(item));
+  const showNoHelmetWarning = isMotorcycle && !hasFreeHelmet;
 
-  // Rental period estimate from the days picked in the calendar
-  const rentalDays = countRangeDays(range);
-  const isHourly = String(rental.rentalPeriod || '').toUpperCase() === 'HOURLY';
-  const estimate = isHourly ? null : estimateRentalTotal(rental.rentalPrice, rental.rentalPeriod, rentalDays);
+  const fuelPolicyInfo = FUEL_POLICIES[meta.fuelPolicy] || FUEL_POLICIES.full_to_full;
+  const policyTitle = isEquipment ? 'Return Condition Policy' : fuelPolicyInfo.title;
+  const policyDesc = isEquipment
+    ? meta.returnRule || 'Please return the equipment clean, complete, and in good condition.'
+    : fuelPolicyInfo.help;
 
-  // Opens the Google Maps app when installed, otherwise Google Maps in the browser
-  const handleGetDirections = async () => {
-    if (!directionsUrl || isOpeningDirections.current) {
-      return;
-    }
+  const isLongDescription =
+    description.length > DESCRIPTION_PREVIEW_CHARACTERS ||
+    description.split(/\r?\n/).length > DESCRIPTION_PREVIEW_LINES;
+  const paused = rental.status === 'INACTIVE';
+  const booked = rental.status === 'BOOKED';
+  const canContact = isOwner === false && !paused;
+  const canRent = canContact && !booked;
+  const markAvailable = booked || paused;
 
-    isOpeningDirections.current = true;
+  const toggleAvailability = async () => {
+    if (!isOwner || savingStatus) return;
+    const requestId = requestIdRef.current;
+    setSavingStatus(true);
     try {
-      await Linking.openURL(directionsUrl);
+      const status = await setListingAvailability(rental.id, markAvailable);
+      if (requestId === requestIdRef.current) {
+        statusRevision.current++;
+        setRental(current => current && { ...current, status });
+      }
     } catch (error) {
-      console.warn('Could not open directions:', error?.message);
-      Alert.alert('Directions Unavailable', "We couldn't open Google Maps. Please try again later.");
+      Alert.alert('Could not update availability', getRentalErrorMessage(error, 'Please try again.'));
+      loadRental();
     } finally {
-      // Reset after success or failure, so the user can try again
-      isOpeningDirections.current = false;
+      setSavingStatus(false);
     }
-  };
-
-  // Shares the listing's title, price and a link that opens it in the app
-  const handleShare = async () => {
-    const link = Linking.createURL('/rentalDetails', { queryParams: { id: String(rental.id) } });
-    try {
-      await Share.share({ message: `${title}${price ? ` (${price})` : ''} on UniMart\n${link}` });
-    } catch (error) {
-      console.warn('Could not share rental:', error?.message);
-      Alert.alert('Could Not Share', 'Please try again.');
-    }
-  };
-
-  const scrollToAvailability = () => {
-    scrollRef.current?.scrollTo({ y: Math.max(IMAGE_HEIGHT + availabilityOffset.current - 12, 0), animated: true });
-  };
-
-  // "Start Date" starts a new period; "End Date" goes to the calendar to pick the end
-  const handlePickStart = () => {
-    setRange(EMPTY_RANGE);
-    scrollToAvailability();
   };
 
   const openOwnerRoute = (pathname) => router.push({ pathname, params: { id: String(rental.id) } });
+  const isAvailableNow = !paused && !booked && (totalUnits === 0 || availableUnits > 0);
+
+  const totalIncludedKm =
+    !isEquipment && meta.mileageLimitEnabled && meta.includedKmPerDay && rentalDays > 0
+      ? meta.includedKmPerDay * rentalDays
+      : null;
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['bottom', 'left', 'right']}>
+    <SafeAreaView style={styles.safeArea} edges={['left', 'right']}>
       <StatusBar style="light" />
 
-      <ScrollView ref={scrollRef} showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
-        {/* 1. PHOTOS */}
+      <ScrollView
+        ref={scrollRef}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.scrollContent}
+      >
+        {/* 1. Hero Image Gallery */}
         <View style={styles.imageSection}>
           <RentalImageCarousel
             imageUrls={imageUrls}
@@ -330,782 +533,884 @@ export default function RentalDetailsScreen() {
             height={IMAGE_HEIGHT}
             placeholderIcon={isEquipment ? 'cube-outline' : 'car-outline'}
           />
-
-          {/* Overlay top bar, below the status bar */}
-          <LinearGradient colors={['rgba(0,0,0,0.55)', 'transparent']} style={styles.gradientOverlay} pointerEvents="box-none">
-            <SafeAreaView edges={['top']} pointerEvents="box-none">
-              <View style={styles.overlayHeader} pointerEvents="box-none">
-                <TouchableOpacity
-                  style={styles.iconBtn}
-                  onPress={handleGoBack}
-                  activeOpacity={0.8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Go back"
-                >
-                  <Ionicons name="arrow-back" size={22} color="#FFFFFF" />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.iconBtn}
-                  onPress={handleShare}
-                  activeOpacity={0.8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Share this rental"
-                >
-                  <Ionicons name="share-social" size={20} color="#FFFFFF" />
-                </TouchableOpacity>
-              </View>
-            </SafeAreaView>
-          </LinearGradient>
+          <LinearGradient
+            colors={['rgba(15, 23, 42, 0.55)', 'transparent']}
+            style={styles.topGradient}
+            pointerEvents="none"
+          />
+          <SafeAreaView style={styles.topActions} edges={['top']} pointerEvents="box-none">
+            <TouchableOpacity style={styles.circleBtn} onPress={handleGoBack} accessibilityLabel="Back">
+              <Ionicons name="arrow-back" size={20} color="#0F172A" />
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.circleBtn} onPress={handleShare} accessibilityLabel="Share">
+              <Ionicons name="share-outline" size={20} color="#0F172A" />
+            </TouchableOpacity>
+          </SafeAreaView>
         </View>
 
-        {/* 2. RENTAL DETAILS */}
-        <View style={styles.detailsContainer}>
-          <Text style={styles.title}>{title}</Text>
-          {typeLabel ? <Text style={styles.category}>{typeLabel}</Text> : null}
-
-          {priceParts ? (
-            <View style={styles.priceRow} accessible accessibilityLabel={price}>
-              <View style={styles.pricePill}>
-                <Text style={styles.priceText}>{priceParts.amount}</Text>
+        <View style={styles.body}>
+          {/* 2. Title, Category, Rating & Availability */}
+          <View style={styles.headerRow}>
+            <View style={styles.headerLeft}>
+              <Text style={styles.categoryBadge}>{typeLabel.toUpperCase()}</Text>
+              <Text style={styles.title}>{title}</Text>
+              <View style={styles.metaRow}>
+                <Ionicons name="star" size={14} color="#F59E0B" />
+                <Text style={styles.ratingText}>
+                  {hasReviews ? `${ratingNum.toFixed(1)} (${reviewCount})` : 'New listing'}
+                </Text>
+                <Text style={styles.dotSep}>•</Text>
+                <Ionicons name="location-outline" size={14} color="#64748B" />
+                <Text style={styles.locationMetaText} numberOfLines={1}>
+                  {pickupLocation || 'Campus pickup'}
+                </Text>
               </View>
-              {priceParts.period ? <Text style={styles.pricePeriod}>/ {priceParts.period}</Text> : null}
             </View>
-          ) : (
-            <Text style={styles.priceUnavailable}>Price not available</Text>
-          )}
-          {depositLabel ? <Text style={styles.depositText}>{depositLabel}</Text> : null}
-
-          {totalAssets > 0 ? (
-            <View style={styles.availabilityRow}>
-              <View style={[styles.statusDot, availableAssets === 0 && styles.statusDotNone]} />
-              <Text style={styles.availabilityText}>
-                {availableAssets === 0 ? 'None available' : 'Available'}
-                <Text style={styles.availabilityDetail}>{` \u2022 ${availableAssets} of ${totalAssets} ${totalAssets === 1 ? 'unit' : 'units'}`}</Text>
+            <View style={[styles.availPill, !isAvailableNow && styles.unavailPill]}>
+              <View style={[styles.availDot, !isAvailableNow && styles.unavailDot]} />
+              <Text style={[styles.availPillText, !isAvailableNow && styles.unavailPillText]}>
+                {booked ? 'Booked' : paused ? 'Paused' : isAvailableNow ? 'Available' : 'Unavailable'}
               </Text>
             </View>
-          ) : null}
+          </View>
 
-          {loadError ? (
-            <View style={styles.refreshBanner} accessibilityRole="alert">
-              <Text style={styles.refreshBannerText}>{`Showing saved details. ${loadError.message}`}</Text>
-              <TouchableOpacity onPress={loadRental} hitSlop={8} accessibilityRole="button" accessibilityLabel="Retry loading the rental">
-                <Text style={styles.refreshBannerRetry}>Retry</Text>
-              </TouchableOpacity>
+          {/* 3. Clear Pricing & Mileage Strip */}
+          <View style={styles.pricingStrip}>
+            <View style={styles.priceTopRow}>
+              <View style={styles.priceRow}>
+                <Text style={styles.priceAmount}>{priceAmount}</Text>
+                <Text style={styles.pricePeriod}>{pricePeriod || ' / day'}</Text>
+              </View>
+              <Text style={styles.minMaxText}>
+                {`Min ${meta.minDays || 1} day · Max ${meta.maxDays || 30} days`}
+              </Text>
             </View>
-          ) : null}
+
+            <View style={styles.mileageGrid}>
+              {!isEquipment && meta.mileageLimitEnabled && meta.includedKmPerDay ? (
+                <>
+                  <View style={styles.mileageBox}>
+                    <View style={styles.mileageBoxLabelRow}>
+                      <Ionicons name="speedometer-outline" size={14} color="#2563EB" />
+                      <Text style={styles.mileageBoxLabel}>Included Distance</Text>
+                    </View>
+                    <Text style={styles.mileageBoxValue}>{`${meta.includedKmPerDay} km / day`}</Text>
+                  </View>
+                  <View style={styles.mileageBox}>
+                    <View style={styles.mileageBoxLabelRow}>
+                      <Ionicons name="add-circle-outline" size={14} color="#D97706" />
+                      <Text style={styles.mileageBoxLabel}>Extra Distance</Text>
+                    </View>
+                    <Text style={styles.mileageBoxValue}>
+                      {meta.extraKmRate !== null ? `${formatLkr(meta.extraKmRate)} / km` : 'Standard'}
+                    </Text>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <View style={styles.mileageBox}>
+                    <View style={styles.mileageBoxLabelRow}>
+                      <Ionicons name="infinite-outline" size={14} color="#2563EB" />
+                      <Text style={styles.mileageBoxLabel}>Usage Allowance</Text>
+                    </View>
+                    <Text style={styles.mileageBoxValue}>
+                      {isEquipment ? 'Standard Rental' : 'Unlimited km'}
+                    </Text>
+                  </View>
+                  <View style={styles.mileageBox}>
+                    <View style={styles.mileageBoxLabelRow}>
+                      <Ionicons name="shield-checkmark-outline" size={14} color="#059669" />
+                      <Text style={styles.mileageBoxLabel}>Refundable Deposit</Text>
+                    </View>
+                    <Text style={styles.mileageBoxValue}>
+                      {effectiveDeposit ? formatLkr(effectiveDeposit) : 'None'}
+                    </Text>
+                  </View>
+                </>
+              )}
+            </View>
+          </View>
 
           {isOwner ? (
             <View style={styles.manageCard}>
               <Text style={styles.manageTitle}>Manage Listing</Text>
-              <Text style={styles.manageSubtitle}>You own this listing. Changes are visible to renters straight away.</Text>
+              <Text style={styles.manageSubtitle}>
+                {booked
+                  ? 'Renters can see this listing but cannot request it until you mark it available.'
+                  : paused
+                  ? 'This listing is hidden from renters until you mark it available.'
+                  : 'You own this listing. Updates are live immediately.'}
+              </Text>
               <View style={styles.manageButtons}>
-                <ManageButton icon="create-outline" label="Edit Listing" onPress={() => openOwnerRoute('/editRental')} />
+
                 <ManageButton icon="cube-outline" label="Manage Assets" onPress={() => openOwnerRoute('/rentalAssets')} />
-                <ManageButton icon="calendar-outline" label="Availability Calendar" onPress={() => openOwnerRoute('/providerCalendar')} />
+                <ManageButton icon="calendar-outline" label="Availability" onPress={() => openOwnerRoute('/providerCalendar')} />
                 {rental.itemType === 'VEHICLE' ? (
-                  <ManageButton icon="location-outline" label="Change Pickup Location" onPress={() => openOwnerRoute('/editRentalLocation')} />
+                  <ManageButton icon="location-outline" label="Pickup Map" onPress={() => openOwnerRoute('/editRentalLocation')} />
                 ) : null}
               </View>
             </View>
           ) : null}
 
+          {/* 4. Quick Highlights */}
           {highlights.length > 0 ? (
-            <>
-              <View style={styles.divider} />
-              <View style={styles.highlightRow}>
-                {highlights.map((item) => (
-                  <View key={item.key} style={styles.highlight} accessible accessibilityLabel={`${item.label}: ${item.value}`}>
-                    <View style={styles.highlightIcon}>
-                      <Ionicons name={item.icon} size={20} color="#10B981" />
-                    </View>
-                    <Text style={styles.highlightLabel}>{item.label}</Text>
-                    <Text style={styles.highlightValue} numberOfLines={1}>
-                      {item.value}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            </>
-          ) : null}
-
-          <View style={styles.divider} />
-
-          {/* Specifications */}
-          <Text style={styles.sectionTitle}>Specifications</Text>
-          {specRows.length > 0 ? (
-            <View style={styles.detailsTable}>
-              {specRows.map((item, index) => (
-                <View key={`${item.label}-${index}`}>
-                  <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>{item.label}</Text>
-                    <Text style={styles.detailValue} numberOfLines={3}>
-                      {item.value}
-                    </Text>
-                  </View>
-                  {index < specRows.length - 1 ? <View style={styles.detailRowDivider} /> : null}
+            <View style={styles.highlightsGrid}>
+              {highlights.map((item) => (
+                <View key={item.key} style={styles.highlightTile}>
+                  <Ionicons name={item.icon} size={18} color="#10B981" />
+                  <Text style={styles.highlightLabel}>{item.label}</Text>
+                  <Text style={styles.highlightValue} numberOfLines={1}>
+                    {item.value}
+                  </Text>
                 </View>
               ))}
             </View>
-          ) : (
-            <Text style={styles.detailValueMissing}>No specifications provided</Text>
-          )}
-
-          {/* Physical assets from GET /api/rentals/:id: counts by status plus every asset; nothing until assets load */}
-          <RentalAssetSummary assets={rental.assets} style={styles.assetSummary} showAssetList />
-
-          {description ? (
-            <>
-              <View style={styles.divider} />
-              <Text style={styles.sectionTitle}>Description</Text>
-              <Text
-                style={styles.descriptionText}
-                numberOfLines={descriptionExpanded ? undefined : DESCRIPTION_PREVIEW_LINES}
-              >
-                {description}
-              </Text>
-              {isLongDescription ? (
-                <TouchableOpacity
-                  onPress={() => setDescriptionExpanded((expanded) => !expanded)}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.readMoreText}>{descriptionExpanded ? 'Show Less' : 'Read More'}</Text>
-                </TouchableOpacity>
-              ) : null}
-            </>
           ) : null}
 
-          <View style={styles.divider} />
+          {/* 5. Included for Free & Optional Add-ons */}
+          {meta.freeItems?.length > 0 || showNoHelmetWarning || meta.paidAddons?.length > 0 ? (
+            <View style={styles.sectionBlock}>
+              <View style={styles.sectionTitleRow}>
+                <Text style={styles.sectionTitle}>Included & Optional Add-ons</Text>
+                <Text style={styles.sectionSubNote}>Per rental day</Text>
+              </View>
 
-          {/* Rental period: an estimate from the days picked in the calendar below */}
-          <Text style={styles.sectionTitle}>Rental Period</Text>
-          <View style={styles.dateRow}>
-            <DateBox label="Start Date" value={formatShortDateKey(range.startKey)} onPress={handlePickStart} />
-            <DateBox label="End Date" value={formatShortDateKey(range.endKey)} onPress={scrollToAvailability} />
-          </View>
-          <View style={styles.durationRow}>
-            <Text style={styles.durationText}>
-              {`Duration: ${rentalDays > 0 ? `${rentalDays} ${rentalDays === 1 ? 'day' : 'days'}` : '\u2014'}`}
-            </Text>
-            {range.startKey ? (
-              <TouchableOpacity onPress={() => setRange(EMPTY_RANGE)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Clear the rental dates">
-                <Text style={styles.clearText}>Clear</Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-          {isHourly ? (
-            <Text style={styles.periodNote}>This rental is priced by the hour. You choose the hours when you request to rent.</Text>
-          ) : (
-            <>
-              <Text style={styles.totalText}>{`Total: ${estimate ? formatLkr(estimate.total) : 'LKR \u2014'}`}</Text>
-              {estimate && estimate.unitLabel !== 'day' && estimate.unitLabel !== 'days' ? (
-                <Text style={styles.periodNote}>{`${estimate.units} ${estimate.unitLabel} at ${price}`}</Text>
+              {meta.freeItems?.map((item, idx) => (
+                <View key={`free-${idx}`} style={styles.freeItemCard}>
+                  <View style={styles.freeItemLeft}>
+                    <Ionicons name="checkmark-circle" size={18} color="#059669" />
+                    <Text style={styles.freeItemText}>{item}</Text>
+                  </View>
+                  <View style={styles.freeBadge}>
+                    <Text style={styles.freeBadgeText}>FREE</Text>
+                  </View>
+                </View>
+              ))}
+
+              {showNoHelmetWarning ? (
+                <View style={styles.noHelmetBanner}>
+                  <Ionicons name="warning-outline" size={16} color="#B45309" />
+                  <Text style={styles.noHelmetText}>
+                    No free helmets included — add optional helmets below if needed.
+                  </Text>
+                </View>
               ) : null}
-              <Text style={styles.periodNote}>Estimate only. You confirm the dates and pickup time when you request to rent.</Text>
-            </>
-          )}
 
-          <View style={styles.divider} />
-
-          {/* Availability calendar */}
-          <View onLayout={(event) => (availabilityOffset.current = event.nativeEvent.layout.y)}>
-            <Text style={styles.sectionTitle}>Availability</Text>
-            <RentalAvailabilityCalendar rentalId={rental.id} range={range} onRangeChange={setRange} />
-          </View>
-
-          <View style={styles.divider} />
-
-          {/* Pickup location */}
-          <Text style={styles.sectionTitle}>Pickup Location</Text>
-          {/* Aerial photo with a pin; equipment rentals have vehicle: null, so it shows its "unavailable" message */}
-          <PickupAerialPreview
-            latitude={rental.vehicle?.latitude}
-            longitude={rental.vehicle?.longitude}
-            locationName={pickupLocation}
-            onPress={directionsUrl ? handleGetDirections : undefined}
-          />
-          <View style={styles.locationRow}>
-            <Ionicons name="location-sharp" size={18} color="#64748B" style={styles.locationIcon} />
-            {pickupLocation ? (
-              <Text style={styles.locationText}>{pickupLocation}</Text>
-            ) : (
-              <Text style={styles.locationMissing}>Pickup location not provided</Text>
-            )}
-            {directionsUrl ? (
-              <TouchableOpacity
-                style={styles.directionsLink}
-                onPress={handleGetDirections}
-                activeOpacity={0.7}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel={pickupLocation ? `View ${pickupLocation} on Google Maps` : 'View the pickup location on Google Maps'}
-                accessibilityHint="Opens directions in Google Maps"
-              >
-                <Text style={styles.directionsLinkText}>View on Map</Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-          {showLocationNote ? (
-            <View style={styles.locationNote}>
-              <Ionicons name="information-circle" size={18} color="#2563EB" style={styles.locationNoteIcon} />
-              <Text style={styles.locationNoteText}>
-                This is the provider-specified location. Real-time GPS tracking is not available.
-              </Text>
-              <TouchableOpacity
-                onPress={() => setShowLocationNote(false)}
-                hitSlop={10}
-                accessibilityRole="button"
-                accessibilityLabel="Dismiss location note"
-              >
-                <Ionicons name="close" size={18} color="#64748B" />
-              </TouchableOpacity>
+              {meta.paidAddons?.length > 0 ? (
+                <View style={styles.addonsWrap}>
+                  <Text style={styles.optionalExtrasLabel}>OPTIONAL EXTRAS</Text>
+                  {meta.paidAddons.map((addon) => {
+                    const qty = addonQuantities[addon.id] || 0;
+                    return (
+                      <View key={addon.id} style={styles.addonCard}>
+                        <View style={styles.flex}>
+                          <Text style={styles.addonName}>{addon.name}</Text>
+                          <Text style={styles.addonPrice}>
+                            {`+${formatLkr(addon.pricePerDay)} / day · Max ${addon.maxQty}`}
+                          </Text>
+                        </View>
+                        <View style={styles.stepper}>
+                          <TouchableOpacity
+                            style={[styles.stepperBtn, qty === 0 && styles.stepperBtnDisabled]}
+                            onPress={() => handleStepAddon(addon, -1)}
+                            disabled={qty === 0}
+                          >
+                            <Ionicons name="remove" size={16} color={qty === 0 ? '#CBD5E1' : '#0F172A'} />
+                          </TouchableOpacity>
+                          <Text style={styles.stepperQty}>{qty}</Text>
+                          <TouchableOpacity
+                            style={[styles.stepperBtn, qty >= addon.maxQty && styles.stepperBtnDisabled]}
+                            onPress={() => handleStepAddon(addon, 1)}
+                            disabled={qty >= addon.maxQty}
+                          >
+                            <Ionicons name="add" size={16} color={qty >= addon.maxQty ? '#CBD5E1' : '#2563EB'} />
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
             </View>
           ) : null}
 
+          {/* 6. Fuel / Return Policy Callout */}
+          <View style={styles.sectionBlock}>
+            <View style={styles.policyCard}>
+              <View style={styles.policyIconBox}>
+                <Ionicons name={isEquipment ? 'shield-checkmark-outline' : 'flame-outline'} size={20} color="#B45309" />
+              </View>
+              <View style={styles.flex}>
+                <Text style={styles.policyTitle}>{policyTitle}</Text>
+                <Text style={styles.policyDesc}>{policyDesc}</Text>
+              </View>
+            </View>
+          </View>
+
+          {/* 7. Unified Rental Period & Availability */}
+          <View
+            style={styles.sectionBlock}
+            onLayout={(e) => {
+              availabilityOffset.current = e.nativeEvent.layout.y;
+            }}
+          >
+            <RentalDatesAndTimesPicker
+              key={rental.status + String(sentBooking?.id) + notificationRevision}
+              rentalId={rental.id}
+              range={range}
+              onRangeChange={setRange}
+              pickupTimeIdx={pickupTimeIdx}
+              returnTimeIdx={returnTimeIdx}
+              onPickupTimeChange={setPickupTimeIdx}
+              onReturnTimeChange={setReturnTimeIdx}
+              minDays={meta.minDays || 1}
+              maxDays={meta.maxDays || null}
+            />
+
+            {/* Live Price Breakdown */}
+            <View style={styles.breakdownCard}>
+              <View style={styles.breakdownRow}>
+                <Text style={styles.breakdownLabel}>
+                  {rentalDays > 0
+                    ? `${priceAmount} × ${rentalDays} ${rentalDays === 1 ? 'day' : 'days'}`
+                    : 'Base daily rate'}
+                </Text>
+                <Text style={styles.breakdownVal}>
+                  {baseEstimate ? formatLkr(baseEstimate.total) : priceAmount}
+                </Text>
+              </View>
+
+              {addonsTotal > 0 ? (
+                <View style={styles.breakdownRow}>
+                  <Text style={styles.breakdownLabel}>Optional add-ons</Text>
+                  <Text style={styles.breakdownVal}>{formatLkr(addonsTotal)}</Text>
+                </View>
+              ) : null}
+
+              {totalIncludedKm ? (
+                <View style={styles.breakdownRow}>
+                  <Text style={styles.breakdownLabel}>Included distance allowance</Text>
+                  <Text style={styles.breakdownVal}>{`${totalIncludedKm} km total`}</Text>
+                </View>
+              ) : null}
+
+              <View style={styles.breakdownRow}>
+                <Text style={styles.breakdownLabel}>Refundable deposit (at pickup)</Text>
+                <Text style={styles.breakdownVal}>
+                  {effectiveDeposit ? formatLkr(effectiveDeposit) : 'None'}
+                </Text>
+              </View>
+
+              <View style={styles.breakdownTotalRow}>
+                <Text style={styles.breakdownTotalLabel}>Estimated Total</Text>
+                <Text style={styles.breakdownTotalVal}>
+                  {estimatedTotal !== null ? formatLkr(estimatedTotal) : 'Select dates'}
+                </Text>
+              </View>
+            </View>
+
+            {canRent && isAvailableNow ? (
+              <TouchableOpacity
+                style={styles.rentalRequestInlineBtn}
+                onPress={handleOpenRequestModal}
+                accessibilityRole="button"
+                accessibilityLabel="Send a rent request"
+                activeOpacity={0.85}
+              >
+                <Ionicons name="paper-plane-outline" size={18} color="#FFFFFF" />
+                <Text style={styles.rentalRequestInlineText}>Send a rent request</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          {/* 8. Specifications & Description */}
+          <View style={styles.sectionBlock}>
+            <Text style={styles.sectionTitle}>Specifications</Text>
+            {specRows.length > 0 ? (
+              <View style={styles.specsTable}>
+                {specRows.map((row, idx) => (
+                  <View
+                    key={`${row.label}-${idx}`}
+                    style={[styles.specRow, idx === specRows.length - 1 && styles.specRowLast]}
+                  >
+                    <Text style={styles.specLabel}>{row.label}</Text>
+                    <Text style={styles.specValue}>{row.value}</Text>
+                  </View>
+                ))}
+              </View>
+            ) : (
+              <Text style={styles.emptyMuted}>No specifications provided</Text>
+            )}
+
+            {description ? (
+              <View style={styles.descWrap}>
+                <Text style={styles.sectionTitle}>Description</Text>
+                <Text
+                  style={styles.descriptionText}
+                  numberOfLines={descriptionExpanded ? undefined : DESCRIPTION_PREVIEW_LINES}
+                >
+                  {description}
+                </Text>
+                {isLongDescription ? (
+                  <TouchableOpacity onPress={() => setDescriptionExpanded((e) => !e)}>
+                    <Text style={styles.readMoreText}>{descriptionExpanded ? 'Show Less' : 'Read More'}</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+
+          {/* 9. Pickup Location */}
+          <View style={styles.sectionBlock}>
+            <View style={styles.sectionTitleRow}>
+              <Text style={styles.sectionTitle}>Pickup Location</Text>
+              {directionsUrl ? (
+                <TouchableOpacity onPress={handleGetDirections}>
+                  <Text style={styles.viewMapLink}>View on Map</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            <PickupAerialPreview
+              latitude={rental.vehicle?.latitude}
+              longitude={rental.vehicle?.longitude}
+              locationName={pickupLocation}
+              onPress={directionsUrl ? handleGetDirections : undefined}
+            />
+            {showLocationNote ? (
+              <View style={styles.locationNote}>
+                <Ionicons name="information-circle" size={16} color="#2563EB" />
+                <Text style={styles.locationNoteText}>
+                  Exact pickup landmark is shared once the provider accepts your request.
+                </Text>
+                <TouchableOpacity onPress={() => setShowLocationNote(false)}>
+                  <Ionicons name="close" size={16} color="#64748B" />
+                </TouchableOpacity>
+              </View>
+            ) : null}
+          </View>
+
+          {/* 10. Reviews */}
+          {!paused ? <View style={styles.sectionBlock}>
+            <RentalReviewsSection rentalId={rental.id} provider={rental.provider} onChanged={loadRental} />
+          </View> : null}
+
+          {/* 11. Provider Card */}
           {rental.provider ? (
-            <>
-              <View style={styles.divider} />
-              <RentalProviderCard provider={rental.provider} />
-            </>
+            <View style={styles.sectionBlock}>
+              <RentalProviderCard
+                provider={rental.provider}
+                onViewProfile={
+                  rental.provider.id
+                    ? () =>
+                        router.push({
+                          pathname: '/providerProfile',
+                          params: { id: String(rental.provider.id), source: 'rentals' },
+                        })
+                    : undefined
+                }
+              />
+            </View>
           ) : null}
-
-          <View style={styles.divider} />
-
-          <RentalReviewsSection rentalId={rental.id} />
         </View>
       </ScrollView>
 
-      {/* 3. FIXED BOTTOM BAR */}
-      <View style={styles.bottomBar}>
-        <TouchableOpacity
-          style={[styles.bottomButton, styles.checkButton]}
-          onPress={scrollToAvailability}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityLabel="Check availability"
-          accessibilityHint="Scrolls to the availability calendar"
-        >
-          <Text style={styles.checkButtonText}>Check Availability</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.bottomButton, styles.requestButton]}
-          onPress={() => setIsBookModalVisible(true)}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityLabel="Request to rent"
-        >
-          <Text style={styles.requestButtonText}>Request to Rent</Text>
-        </TouchableOpacity>
-      </View>
+      {/* Sticky actions for the owner and rental visitors */}
+      {isOwner ? (
+        <View style={listingStyles.bottomBar}>
+          <TouchableOpacity
+            style={[listingStyles.ownerActionBtn, savingStatus && listingStyles.ownerActionBtnDisabled]}
+            accessibilityRole="button"
+            disabled={savingStatus}
+            onPress={toggleAvailability}
+          >
+            <Ionicons name={markAvailable ? 'checkmark-circle-outline' : 'calendar-outline'} size={20} color="#FFFFFF" />
+            <Text style={styles.ownerActionLabel} numberOfLines={1} adjustsFontSizeToFit>
+              {savingStatus ? 'Saving...' : markAvailable ? 'Mark as Available' : 'Mark as Booked'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={listingStyles.ownerActionBtn}
+            accessibilityRole="button"
+            disabled={savingStatus}
+            onPress={() => openOwnerRoute('/editRental')}
+          >
+            <Ionicons name="create-outline" size={20} color="#FFFFFF" />
+            <Text style={styles.ownerActionLabel} numberOfLines={1} adjustsFontSizeToFit>Edit Details</Text>
+          </TouchableOpacity>
+        </View>
+      ) : canContact ? (
+        <View style={listingStyles.bottomBar}>
+          <TouchableOpacity
+            style={[listingStyles.chatBtn, isStartingChat && styles.chatButtonDisabled]}
+            onPress={handleChatWithProvider}
+            disabled={isStartingChat}
+            accessibilityRole="button"
+            accessibilityLabel="Chat with seller"
+            activeOpacity={0.85}
+          >
+            <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" style={styles.chatButtonIcon} />
+            <Text style={listingStyles.chatBtnText}>
+              {isStartingChat ? 'Opening chat...' : 'Chat with Seller'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={listingStyles.reportBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Report rental"
+            onPress={() => setReportVisible(true)}
+          >
+            <Ionicons name="flag-outline" size={20} color="#2563EB" />
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
-      {/* 4. BOOK RENTAL MODAL */}
-      <BookRentalModal
-        visible={isBookModalVisible}
-        onClose={() => setIsBookModalVisible(false)}
-        rental={rental}
-      />
+      {canContact && reportVisible ? (
+        <ListingReportModal
+          key={rental.id}
+          title="Report rental"
+          subtitle="Choose a reason and add an optional note for the admin."
+          onClose={() => setReportVisible(false)}
+          onSubmit={(reason, note) => reportRentalListing(rental.id, reason, note)}
+        />
+      ) : null}
+
+      {confirmModalVisible && <RequestFlow
+        visible providerRenter={providerRenter} booking={sentBooking} rental={rental}
+        duration={isHourly ? hourlySelection?.durationLabel : rentalDays + (rentalDays === 1 ? ' day' : ' days')}
+        dates={isHourly ? hourlySelection?.startDate.toLocaleString() + ' - ' + hourlySelection?.endDate.toLocaleString()
+          : range.startKey + ' ' + TIME_OPTIONS[pickupTimeIdx].label + ' - ' + range.endKey + ' ' + TIME_OPTIONS[returnTimeIdx].label}
+        total={isHourly ? hourlySelection?.subtotal : estimatedTotal}
+        policy={policyTitle} busy={submittingBooking} onSubmit={handleSubmitBooking}
+        onClose={() => { setConfirmModalVisible(false); if (sentBooking) loadRental(); }} router={router}
+      />}
+
+      {/* Fallback Hourly Booking Modal for legacy HOURLY listings */}
+      {isHourly ? (
+        <BookRentalModal
+          visible={hourlyModalVisible}
+          onClose={() => setHourlyModalVisible(false)}
+          rental={rental}
+          onConfirmRange={(selection) => {
+            setHourlySelection(selection);
+            setHourlyModalVisible(false);
+            checkProfile();
+          }}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }
 
-// Start / End box of the Rental Period section
-function DateBox({ label, value, onPress }) {
-  return (
-    <View style={styles.dateBoxColumn}>
-      <Text style={styles.dateLabel}>{label}</Text>
-      <TouchableOpacity
-        style={styles.dateBox}
-        onPress={onPress}
-        activeOpacity={0.8}
-        accessibilityRole="button"
-        accessibilityLabel={`${label}: ${value || 'not selected'}`}
-        accessibilityHint="Pick the day in the availability calendar"
-      >
-        <Ionicons name="calendar-outline" size={20} color="#64748B" />
-        <Text style={[styles.dateValue, !value && styles.datePlaceholder]} numberOfLines={1}>
-          {value || 'Select'}
-        </Text>
-      </TouchableOpacity>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-  },
-  // Room for the fixed bottom bar
-  scrollContent: {
-    paddingBottom: 110,
-  },
+  safeArea: { flex: 1, backgroundColor: '#FFFFFF' },
+  flex: { flex: 1 },
+  centered: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, gap: 10 },
+  loadingText: { fontSize: 14, color: '#64748B', fontWeight: '500' },
+  errorTitle: { fontSize: 18, fontWeight: '700', color: '#0F172A' },
+  errorText: { fontSize: 13, color: '#64748B', textAlign: 'center' },
+  goBackButton: { backgroundColor: '#2563EB', paddingHorizontal: 22, paddingVertical: 11, borderRadius: 12 },
+  goBackButtonText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+  browseButton: { paddingHorizontal: 18, paddingVertical: 9 },
+  browseButtonText: { color: '#2563EB', fontWeight: '600', fontSize: 13 },
 
-  // --- IMAGE STYLES ---
-  imageSection: {
-    width: '100%',
-    height: IMAGE_HEIGHT,
-    position: 'relative',
-    backgroundColor: '#E2E8F0',
-  },
-  gradientOverlay: {
+  scrollContent: { paddingBottom: 20 },
+  imageSection: { position: 'relative' },
+  topGradient: { position: 'absolute', top: 0, left: 0, right: 0, height: 100 },
+  topActions: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
-    paddingTop: 15,
-    paddingBottom: 40,
-    zIndex: 10,
-  },
-  overlayHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    paddingHorizontal: 15,
+    paddingHorizontal: 16,
+    paddingTop: 8,
   },
-  iconBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+  circleBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255,255,255,0.92)',
     alignItems: 'center',
     justifyContent: 'center',
+    ...Platform.select({
+      ios: { shadowColor: '#000', shadowOpacity: 0.15, shadowRadius: 6, shadowOffset: { width: 0, height: 2 } },
+      android: { elevation: 4 },
+    }),
   },
 
-  // --- DETAILS STYLES ---
-  detailsContainer: {
-    padding: 20,
-  },
-  title: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#0F172A',
-  },
-  category: {
-    marginTop: 2,
-    fontSize: 12,
-    color: '#64748B',
-  },
-  priceRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 10,
-  },
-  // Green price tag from the design
-  pricePill: {
-    backgroundColor: '#10B981',
-    borderRadius: 4,
-    paddingVertical: 2,
-    paddingHorizontal: 8,
-  },
-  priceText: {
-    fontSize: 24,
+  body: { paddingHorizontal: 16, paddingTop: 16 },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
+  headerLeft: { flex: 1 },
+  categoryBadge: {
+    alignSelf: 'flex-start',
+    fontSize: 10,
     fontWeight: '800',
-    color: '#052E16',
+    color: '#1D4ED8',
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    overflow: 'hidden',
+    marginBottom: 6,
   },
-  pricePeriod: {
-    marginLeft: 8,
-    fontSize: 15,
-    color: '#64748B',
-  },
-  depositText: {
-    marginTop: 6,
-    fontSize: 13,
-    color: '#475569',
-  },
-  priceUnavailable: {
-    marginTop: 10,
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#64748B',
-  },
-  availabilityRow: {
+  title: { fontSize: 20, fontWeight: '800', color: '#0F172A', lineHeight: 26 },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6 },
+  ratingText: { fontSize: 12, fontWeight: '700', color: '#334155' },
+  dotSep: { color: '#CBD5E1', marginHorizontal: 2 },
+  locationMetaText: { fontSize: 12, color: '#64748B', flex: 1 },
+  availPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 10,
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
   },
-  // Same green as "Available" in RentalAssetSummary; grey when nothing is available
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    marginRight: 6,
-    backgroundColor: '#16A34A',
-  },
-  statusDotNone: {
-    backgroundColor: '#94A3B8',
-  },
-  availabilityText: {
-    fontSize: 15,
-    fontWeight: '500',
-    color: '#0F172A',
-  },
-  availabilityDetail: {
-    fontWeight: '400',
-    color: '#475569',
-  },
-  highlightRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-  },
-  highlight: {
-    flex: 1,
-    alignItems: 'center',
-    paddingHorizontal: 4,
-  },
-  highlightIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#D1FAE5',
-  },
-  highlightLabel: {
-    marginTop: 6,
-    fontSize: 12,
-    color: '#64748B',
-  },
-  highlightValue: {
-    marginTop: 2,
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#0F172A',
-  },
-  divider: {
-    height: 1,
-    backgroundColor: '#E2E8F0',
-    marginVertical: 14,
-  },
-  // Draws the same line as divider above the summary, so the line only exists when the summary is shown
-  assetSummary: {
+  unavailPill: { backgroundColor: '#FEF2F2', borderColor: '#FECACA' },
+  availDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#10B981' },
+  unavailDot: { backgroundColor: '#EF4444' },
+  availPillText: { fontSize: 11, fontWeight: '700', color: '#047857' },
+  unavailPillText: { color: '#B91C1C' },
+
+  pricingStrip: {
     marginTop: 14,
-    paddingTop: 14,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  priceTopRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
+  priceRow: { flexDirection: 'row', alignItems: 'baseline' },
+  priceAmount: { fontSize: 24, fontWeight: '800', color: '#0F172A' },
+  pricePeriod: { fontSize: 12, fontWeight: '500', color: '#64748B' },
+  minMaxText: { fontSize: 11, fontWeight: '600', color: '#64748B' },
+  mileageGrid: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 12,
+    paddingTop: 12,
     borderTopWidth: 1,
     borderTopColor: '#E2E8F0',
   },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#0F172A',
-    marginBottom: 12,
-  },
-  detailsTable: {
-    marginTop: 4,
-  },
-  detailRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 12,
-  },
-  detailLabel: {
-    fontSize: 15,
-    color: '#64748B',
-    fontWeight: '400',
-    marginRight: 16,
-  },
-  detailValue: {
-    flexShrink: 1,
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#0F172A',
-    textAlign: 'right',
-  },
-  detailValueMissing: {
-    fontSize: 15,
-    color: '#94A3B8',
-  },
-  detailRowDivider: {
-    height: 1,
-    backgroundColor: '#F1F5F9',
-  },
-
-  // --- LOCATION STYLES ---
-  locationRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 12,
-  },
-  locationIcon: {
-    marginRight: 6,
-  },
-  locationText: {
+  mileageBox: {
     flex: 1,
-    fontSize: 15,
-    fontWeight: '500',
-    color: '#0F172A',
-  },
-  locationMissing: {
-    flex: 1,
-    fontSize: 15,
-    color: '#64748B',
-  },
-  // At the end of the location row; the name shrinks and wraps first
-  directionsLink: {
-    minHeight: 44,
-    justifyContent: 'center',
-    marginLeft: 12,
-  },
-  directionsLinkText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#2563EB',
-  },
-  locationNote: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    marginTop: 8,
-    padding: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#BFDBFE',
-    backgroundColor: '#EFF6FF',
-  },
-  locationNoteIcon: {
-    marginRight: 8,
-  },
-  locationNoteText: {
-    flex: 1,
-    marginRight: 8,
-    fontSize: 13,
-    lineHeight: 18,
-    color: '#1E3A8A',
-  },
-
-  // --- ERROR STATE STYLES ---
-  centered: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 32,
-  },
-  errorTitle: {
-    marginTop: 12,
-    fontSize: 17,
-    fontWeight: '700',
-    color: '#0F172A',
-    textAlign: 'center',
-  },
-  errorText: {
-    marginTop: 8,
-    fontSize: 14,
-    color: '#64748B',
-    textAlign: 'center',
-  },
-  // Same minimum width as browseButton, so the stacked buttons line up
-  goBackButton: {
-    minWidth: 180,
-    alignItems: 'center',
-    marginTop: 20,
-    backgroundColor: '#2563EB',
-    borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 32,
-  },
-  goBackButtonText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-  browseButton: {
-    minWidth: 180,
-    alignItems: 'center',
-    marginTop: 12,
-    borderWidth: 1.5,
-    borderColor: '#2563EB',
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 32,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
-  browseButtonText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#2563EB',
-  },
+  mileageBoxLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  mileageBoxLabel: { fontSize: 11, fontWeight: '600', color: '#64748B' },
+  mileageBoxValue: { fontSize: 13, fontWeight: '700', color: '#0F172A', marginTop: 3 },
 
-  // --- LOADED DATA / OWNER STYLES ---
-  refreshBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 12,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    backgroundColor: '#FEF2F2',
-  },
-  refreshBannerText: {
-    flex: 1,
-    marginRight: 8,
-    fontSize: 13,
-    color: '#B91C1C',
-  },
-  refreshBannerRetry: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#2563EB',
-  },
   manageCard: {
-    marginTop: 16,
+    marginTop: 14,
     padding: 14,
-    borderRadius: 12,
+    borderRadius: 14,
+    backgroundColor: '#EFF6FF',
     borderWidth: 1,
     borderColor: '#BFDBFE',
-    backgroundColor: '#EFF6FF',
   },
-  manageTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  manageSubtitle: {
-    marginTop: 2,
-    fontSize: 13,
-    color: '#475569',
-  },
-  manageButtons: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 12,
-  },
+  manageTitle: { fontSize: 14, fontWeight: '700', color: '#1E3A8A' },
+  manageSubtitle: { fontSize: 12, color: '#3B82F6', marginTop: 2, marginBottom: 10 },
+  manageButtons: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   manageButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 40,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    borderColor: '#2563EB',
     backgroundColor: '#FFFFFF',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#DBEAFE',
   },
-  manageButtonIcon: {
-    marginRight: 6,
-  },
-  manageButtonText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#2563EB',
-  },
-  descriptionText: {
-    fontSize: 15,
-    lineHeight: 22,
-    color: '#475569',
-  },
-  readMoreText: {
-    marginTop: 6,
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#2563EB',
-  },
-  // --- RENTAL PERIOD STYLES ---
-  dateRow: {
+  manageButtonIcon: { marginRight: 5 },
+  manageButtonText: { fontSize: 12, fontWeight: '600', color: '#1D4ED8' },
+
+  highlightsGrid: {
     flexDirection: 'row',
-    gap: 12,
+    gap: 8,
+    marginTop: 14,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
   },
-  dateBoxColumn: {
+  highlightTile: {
     flex: 1,
+    alignItems: 'center',
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 3,
   },
-  dateLabel: {
-    marginBottom: 6,
-    fontSize: 14,
-    fontWeight: '500',
-    color: '#0F172A',
+  highlightLabel: { fontSize: 10, color: '#64748B', fontWeight: '600' },
+  highlightValue: { fontSize: 12, color: '#0F172A', fontWeight: '700' },
+
+  sectionBlock: {
+    paddingVertical: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
   },
-  dateBox: {
+  sectionTitleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
+  sectionTitle: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
+  sectionSubNote: { fontSize: 11, color: '#64748B', fontWeight: '500' },
+
+  freeItemCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    marginBottom: 8,
+  },
+  freeItemLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
+  freeItemText: { fontSize: 13, fontWeight: '600', color: '#064E3B' },
+  freeBadge: {
+    backgroundColor: '#059669',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  freeBadgeText: { fontSize: 10, fontWeight: '800', color: '#FFFFFF' },
+
+  noHelmetBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    minHeight: 48,
-    paddingHorizontal: 12,
-    borderRadius: 8,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    marginBottom: 8,
+  },
+  noHelmetText: { flex: 1, fontSize: 12, color: '#92400E', fontWeight: '500' },
+
+  addonsWrap: { marginTop: 6, gap: 8 },
+  optionalExtrasLabel: { fontSize: 11, fontWeight: '700', color: '#64748B', letterSpacing: 0.6 },
+  addonCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 12,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: '#E2E8F0',
     backgroundColor: '#FFFFFF',
   },
-  dateValue: {
-    flexShrink: 1,
-    fontSize: 15,
-    fontWeight: '500',
-    color: '#0F172A',
-  },
-  datePlaceholder: {
-    fontWeight: '400',
-    color: '#64748B',
-  },
-  durationRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 12,
-  },
-  durationText: {
-    fontSize: 13,
-    color: '#64748B',
-  },
-  clearText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#2563EB',
-  },
-  totalText: {
-    marginTop: 8,
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#2563EB',
-  },
-  periodNote: {
-    marginTop: 6,
-    fontSize: 12,
-    lineHeight: 17,
-    color: '#64748B',
-  },
-
-  // --- FIXED BOTTOM BOOKING BAR STYLES ---
-  bottomBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: Platform.OS === 'ios' ? 28 : 14,
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: -4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 12,
-    elevation: 8,
-  },
-  bottomButton: {
-    flex: 1,
-    minHeight: 52,
+  addonName: { fontSize: 13, fontWeight: '700', color: '#0F172A' },
+  addonPrice: { fontSize: 11, color: '#64748B', marginTop: 2 },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  stepperBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 8,
+    backgroundColor: '#F8FAFC',
+  },
+  stepperBtnDisabled: { borderColor: '#E2E8F0', backgroundColor: '#F8FAFC' },
+  stepperQty: { fontSize: 14, fontWeight: '700', color: '#0F172A', minWidth: 16, textAlign: 'center' },
+
+  policyCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  policyIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#FEF3C7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  policyTitle: { fontSize: 13, fontWeight: '700', color: '#78350F' },
+  policyDesc: { fontSize: 12, color: '#92400E', marginTop: 2, lineHeight: 17 },
+
+  durationBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: '#EFF6FF',
+  },
+  durationBadgeText: { fontSize: 12, fontWeight: '700', color: '#1D4ED8' },
+
+  pickupReturnGrid: { flexDirection: 'row', gap: 10, marginBottom: 12 },
+  dateSummaryBox: {
+    flex: 1,
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  dateBoxLabel: { fontSize: 10, fontWeight: '700', color: '#64748B', letterSpacing: 0.5 },
+  dateBoxValue: { fontSize: 13, fontWeight: '700', color: '#0F172A', marginTop: 2 },
+  timePillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 6,
     paddingHorizontal: 8,
-  },
-  checkButton: {
-    marginRight: 12,
-    borderWidth: 1.5,
-    borderColor: '#2563EB',
+    paddingVertical: 5,
+    borderRadius: 8,
     backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignSelf: 'flex-start',
   },
-  checkButtonText: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#2563EB',
+  timePillText: { fontSize: 11, fontWeight: '600', color: '#334155' },
+
+  breakdownCard: {
+    marginTop: 12,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 8,
   },
-  requestButton: {
+  breakdownRow: { flexDirection: 'row', justifyContent: 'space-between' },
+  breakdownLabel: { fontSize: 12, color: '#475569' },
+  breakdownVal: { fontSize: 12, fontWeight: '600', color: '#0F172A' },
+  breakdownTotalRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    marginTop: 2,
+  },
+  breakdownTotalLabel: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
+  breakdownTotalVal: { fontSize: 16, fontWeight: '800', color: '#2563EB' },
+
+  specsTable: {
+    marginTop: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    overflow: 'hidden',
+  },
+  specRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+    gap: 12,
+  },
+  specRowLast: { borderBottomWidth: 0 },
+  specLabel: { fontSize: 12, color: '#64748B', fontWeight: '500' },
+  specValue: { fontSize: 12, color: '#0F172A', fontWeight: '700', flex: 1, textAlign: 'right' },
+  emptyMuted: { fontSize: 12, color: '#94A3B8', marginTop: 4 },
+  descWrap: { marginTop: 16 },
+  descriptionText: { fontSize: 13, color: '#475569', lineHeight: 20, marginTop: 6 },
+  readMoreText: { fontSize: 12, fontWeight: '700', color: '#2563EB', marginTop: 6 },
+
+  viewMapLink: { fontSize: 12, fontWeight: '700', color: '#2563EB' },
+  locationNote: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 10,
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#DBEAFE',
+  },
+  locationNoteText: { flex: 1, fontSize: 11, color: '#1E3A8A', lineHeight: 16 },
+
+  ownerActionLabel: { ...listingStyles.chatBtnText, flexShrink: 1, textAlign: 'center' },
+  rentalRequestInlineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 14,
+    paddingVertical: 13,
+    borderRadius: 12,
     backgroundColor: '#2563EB',
   },
-  requestButtonText: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#FFFFFF',
+  rentalRequestInlineText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  chatButtonDisabled: { opacity: 0.7 },
+  chatButtonIcon: { marginRight: 8 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
   },
+  modalSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 18,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  modalTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A' },
+  modalCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalRows: { paddingVertical: 12, gap: 10 },
+  modalRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
+  modalRowLabel: { fontSize: 12, color: '#64748B' },
+  modalRowValue: { fontSize: 12, fontWeight: '700', color: '#0F172A', flex: 1, textAlign: 'right' },
+  modalTotalRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+  },
+  modalTotalLabel: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
+  modalTotalValue: { fontSize: 17, fontWeight: '800', color: '#2563EB' },
+
+  agreeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+  },
+  agreeText: { flex: 1, fontSize: 12, color: '#334155', lineHeight: 17 },
+  confirmSubmitBtn: {
+    marginTop: 6,
+    backgroundColor: '#2563EB',
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  confirmSubmitText: { fontSize: 14, fontWeight: '700', color: '#FFFFFF' },
+  disabledBtn: { opacity: 0.5 },
 });

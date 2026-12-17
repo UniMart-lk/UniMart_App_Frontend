@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -12,6 +12,7 @@ import {
   ActivityIndicator,
   Image,
   Switch,
+  Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -22,23 +23,19 @@ import { File, Paths } from 'expo-file-system';
 import { useRentalDraft } from '../context/RentalDraftContext';
 import { formatVehicleType } from '../components/RentalCard';
 import { formatCoordinate, toPickerCoordinate } from '../components/LocationPickerMap';
-import AssetListEditor from '../components/AssetListEditor';
-import RentalDateRangeModal from '../components/RentalDateRangeModal';
+import ProviderBlockedDatesCalendar from '../components/ProviderBlockedDatesCalendar';
 import { findAssetListProblem, toAssetRequestList } from '../utils/rentalAssets';
 import {
   ADD_RENTAL_DESCRIPTION_MAX,
   MAX_RENTAL_PHOTOS,
   MONEY_PATTERN,
-  availabilityFromPicker,
   buildDraftSnapshot,
-  formatAvailability,
-  fromDateKey,
   parseDraftSnapshot,
   parseSecurityDeposit,
   remainingPhotoSlots,
   uploadedPhotoUrls,
-  validateAvailabilityRange,
 } from '../utils/rentalForm';
+import { FUEL_POLICIES, parseRentalMeta, serializeRentalMeta } from '../utils/rentalSpecs';
 import {
   createRental,
   getCurrentProviderId,
@@ -50,39 +47,17 @@ import {
   uploadRentalPhoto,
 } from '../services/rentalService';
 
-// Backend VehicleType enum values
 const VEHICLE_TYPES = ['MOTORCYCLE', 'CAR', 'THREE_WHEELER', 'BICYCLE'];
+const TOOL_EQUIPMENT_TYPES = ['SPORTS', 'EVENT', 'ACADEMIC', 'OTHER'];
+const CONDITIONS = ['Like New', 'Excellent', 'Good', 'Fair'];
+const TRANSMISSIONS = ['Manual', 'Automatic'];
 
-// Backend EquipmentType enum values
-const EQUIPMENT_TYPES = ['CAMPING', 'SPORTS', 'EVENT', 'ACADEMIC', 'OTHER'];
-
-// The listing kind each seeded rental category holds (categories have no item type of their own).
-// The backend checks the same pairs, so a vehicle can never be listed under the equipment category.
-const ITEM_TYPE_BY_CATEGORY_SLUG = { vehicles: 'VEHICLE', equipment: 'EQUIPMENT' };
-
-/**
- * Item type a category's listings use
- * @param {{ slug?: string }|undefined} category
- * @returns {'VEHICLE'|'EQUIPMENT'|null} null when the category is not tied to one item type
- */
-function itemTypeForCategory(category) {
-  return ITEM_TYPE_BY_CATEGORY_SLUG[category?.slug] ?? null;
-}
-
-// Backend RentalPeriod enum values
-const RENTAL_PERIODS = [
-  { value: 'HOURLY', label: 'Per hour' },
-  { value: 'DAILY', label: 'Per day' },
-  { value: 'WEEKLY', label: 'Per week' },
-  { value: 'MONTHLY', label: 'Per month' },
+const RENTAL_TYPE_CARDS = [
+  { key: 'vehicle', label: 'Vehicle', sub: 'Bike / Car', icon: 'bicycle-outline' },
+  { key: 'camping', label: 'Camping', sub: 'Tent / Gear', icon: 'bonfire-outline' },
+  { key: 'tools', label: 'Tools', sub: 'Equipment', icon: 'construct-outline' },
 ];
 
-const CONDITIONS = ['Excellent', 'Good', 'Fair'];
-
-// "Price per Day" label for each rental period
-const PERIOD_NOUNS = { HOURLY: 'Hour', DAILY: 'Day', WEEKLY: 'Week', MONTHLY: 'Month' };
-
-// The Add Rental form's draft, kept on this phone only (one draft at a time)
 const DRAFT_FILE_NAME = 'rental-add-draft.json';
 const draftFile = () => new File(Paths.document, DRAFT_FILE_NAME);
 
@@ -100,1637 +75,1943 @@ function deleteSavedDraft() {
     const file = draftFile();
     if (file.exists) file.delete();
   } catch {
-    // A draft that cannot be removed is replaced by the next save
+    // Ignore storage errors when clearing local draft
   }
 }
 
-const savedOnLabel = (iso) => {
-  const date = iso ? new Date(iso) : null;
-  return date && !Number.isNaN(date.getTime())
-    ? date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-    : null;
-};
-
-// Same limits as the backend columns: title VarChar(200), make_model VarChar(150), rental_price Decimal(10, 2)
-const TITLE_MAX_LENGTH = 200;
-const MAKE_MODEL_MAX_LENGTH = 150;
-const DESCRIPTION_MAX_LENGTH = 1000;
-// Same limit as the backend's pickup_location_name VarChar(255) column
-const PICKUP_NAME_MAX_LENGTH = 255;
-const PRICE_PATTERN = /^\d{0,8}(\.\d{0,2})?$/;
-
-// Chip row for picking one value from a fixed list
-function OptionChips({ options, selected, onSelect, accessibilityLabel }) {
-  return (
-    <View style={styles.chipRow} accessibilityLabel={accessibilityLabel}>
-      {options.map((option) => {
-        const isSelected = option.value === selected;
-        return (
-          <TouchableOpacity
-            key={option.value}
-            style={[styles.chip, isSelected && styles.chipActive]}
-            onPress={() => onSelect(option.value)}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityState={{ selected: isSelected }}
-          >
-            <Text style={[styles.chipText, isSelected && styles.chipTextActive]}>{option.label}</Text>
-          </TouchableOpacity>
-        );
-      })}
-    </View>
-  );
+function writeSavedDraft(snapshot) {
+  try {
+    draftFile().write(JSON.stringify(snapshot));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-const VEHICLE_TYPE_OPTIONS = VEHICLE_TYPES.map((value) => ({ value, label: formatVehicleType(value) }));
-const EQUIPMENT_TYPE_OPTIONS = EQUIPMENT_TYPES.map((value) => ({ value, label: formatVehicleType(value) }));
-const CONDITION_OPTIONS = CONDITIONS.map((value) => ({ value, label: value }));
-
-// Category chosen for a new listing when the provider has not picked one (the seeded rental category for vehicles)
-const DEFAULT_CATEGORY_SLUG = 'vehicles';
-
-// Draft text for a value that may be missing
-const asText = (value) => (typeof value === 'string' ? value : '');
-
-// Draft values for an existing listing (GET /api/rentals/:id shape)
-function draftFromRental(rental) {
-  const details = rental.vehicle ?? rental.equipment ?? null;
-  const price = Number(rental.rentalPrice);
+function normalizePhotoUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return null;
   return {
-    title: asText(rental.title),
-    description: asText(rental.description),
-    condition: asText(rental.condition),
-    rentalPrice: Number.isFinite(price) && price > 0 ? String(price) : '',
-    rentalPeriod: rental.rentalPeriod || 'DAILY',
-    categoryId: Number.isInteger(rental.category?.id) ? rental.category.id : null,
-    vehicleType: asText(rental.vehicle?.vehicleType),
-    makeModel: asText(rental.vehicle?.makeModel),
-    equipmentType: asText(rental.equipment?.equipmentType),
-    specifications: asText(details?.specifications),
-    pickupLocation: null,
-    assets: [],
+    key: `uploaded-${url}`,
+    uri: url,
+    url,
+    status: 'done',
+    error: null,
   };
 }
 
-/**
- * Form for a provider to list a rental vehicle or piece of equipment (the kind follows the chosen category), or (mode "edit") to change an existing listing's information
- * Values live in RentalDraftContext, so they are kept while the pickup location screen is open.
- * Create: POST /api/rentals with the listing, its pickup location and its physical assets.
- * Edit: PATCH /api/rentals/:id with only the changed listing fields; the pickup location and assets have their own
- * screens (PATCH /api/rentals/:id/location, /api/rentals/:id/assets), so they are not shown here.
- * @param {object} props
- * @param {'create'|'edit'} [props.mode='create']
- * @param {number|null} [props.rentalId] - the listing to edit (edit mode)
- */
-export default function CreateRentalScreen({ mode = 'create', rentalId = null }) {
+function formatLkrText(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '0';
+  return num.toLocaleString('en-US', { maximumFractionDigits: 0 });
+}
+
+export default function CreateRentalScreen({ mode = 'create', rentalId = null, editId = null }) {
   const router = useRouter();
-  const { draft, updateDraft, resetDraft } = useRentalDraft();
-  const isEdit = mode === 'edit';
+  const resolvedId = rentalId ?? editId;
+  const isEdit = mode === 'edit' || (editId !== null && editId !== undefined);
+  const parsedEditId =
+    isEdit && resolvedId !== null && resolvedId !== undefined && /^\d+$/.test(String(resolvedId).trim())
+      ? Number(resolvedId)
+      : null;
 
-  // The draft belongs to this visit to the form: leaving the form starts the next listing empty
-  useEffect(() => resetDraft, [resetDraft]);
+  const {
+    draft,
+    updateDraft,
+    setPickupLocation,
+    addAsset,
+    resetDraft,
+  } = useRentalDraft();
 
-  // After a publish attempt with asset problems, every asset card shows its errors (even ones not visited yet)
-  const [showAssetErrors, setShowAssetErrors] = useState(false);
-
-  // True while the listing is being sent; the ref blocks a second tap before React re-renders
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const submittingRef = useRef(false);
-
-  // Rental categories from the backend (the listing must use one)
+  const [rentalTypeTab, setRentalTypeTab] = useState('vehicle'); // 'vehicle' | 'camping' | 'tools'
   const [categories, setCategories] = useState([]);
-  const [categoriesLoading, setCategoriesLoading] = useState(true);
   const [categoriesError, setCategoriesError] = useState(null);
-  // Latest draft for callbacks that run after a request finishes (updated after each render, never read while rendering)
-  const draftRef = useRef(draft);
-  useEffect(() => {
-    draftRef.current = draft;
-  });
 
-  // Edit mode: the listing as loaded, the values it started with (to send only changes) and the load state
   const [editRental, setEditRental] = useState(null);
-  const [editLoading, setEditLoading] = useState(isEdit && rentalId !== null);
+  const [editLoading, setEditLoading] = useState(isEdit && parsedEditId !== null);
   const [editError, setEditError] = useState(
-    isEdit && rentalId === null ? 'This link does not point to a rental listing.' : null
+    isEdit && parsedEditId === null ? 'Invalid rental listing id.' : null
   );
-  const originalDraftRef = useRef(null);
-  // An existing description may be longer than the usual limit; it is never cut short
-  const [descriptionLimit, setDescriptionLimit] = useState(isEdit ? DESCRIPTION_MAX_LENGTH : ADD_RENTAL_DESCRIPTION_MAX);
 
-  // Add Rental only: photos (uploaded as soon as they are picked), deposit, available dates and form extras
   const [photos, setPhotos] = useState([]);
-  const photoKeyRef = useRef(0);
   const [securityDeposit, setSecurityDeposit] = useState('');
-  const [depositAvailable, setDepositAvailable] = useState(null);
-  const [availability, setAvailability] = useState({ availableFrom: null, availableUntil: null });
-  const [datePickerVisible, setDatePickerVisible] = useState(false);
-  const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
+  const [depositAvailable, setDepositAvailable] = useState(true);
+  const [blockedDates, setBlockedDates] = useState([]);
+  const [calendarOpen, setCalendarOpen] = useState(true);
+
+  // Prototype-specific structured fields
+  const [mileageLimitEnabled, setMileageLimitEnabled] = useState(true);
+  const [includedKmPerDay, setIncludedKmPerDay] = useState('100');
+  const [extraKmRate, setExtraKmRate] = useState('20');
+  const [minDays, setMinDays] = useState('1');
+  const [maxDays, setMaxDays] = useState('7');
+  const [transmission, setTransmission] = useState('Manual');
+  const [fuelPolicy, setFuelPolicy] = useState('full_to_full');
+  const [capacitySpec, setCapacitySpec] = useState('');
+  const [returnRule, setReturnRule] = useState('Return clean, dry, and packed in carry bag.');
+  const [freeItems, setFreeItems] = useState([]);
+  const [newFreeItem, setNewFreeItem] = useState('');
+  const [paidAddons, setPaidAddons] = useState([]);
+  const [newAddonName, setNewAddonName] = useState('');
+  const [newAddonPrice, setNewAddonPrice] = useState('');
+  const [newAddonMax, setNewAddonMax] = useState('2');
+  const [requireApproval, setRequireApproval] = useState(true);
+
   const [showInfoBanner, setShowInfoBanner] = useState(true);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [previewVisible, setPreviewVisible] = useState(false);
+  const [draftStatusText, setDraftStatusText] = useState(isEdit ? 'Editing' : 'Ready');
+
+  const submittingRef = useRef(false);
+  const photoSeqRef = useRef(0);
+  const originalMetaRef = useRef(null);
+
+  const loadCategories = useCallback(async () => {
+    try {
+      const list = await getRentalCategories();
+      setCategories(list);
+      setCategoriesError(null);
+    } catch (error) {
+      setCategoriesError(getRentalErrorMessage(error, 'Could not load rental categories.'));
+    }
   }, []);
 
-  // Whether the server can store a security deposit yet (it needs a server update first)
   useEffect(() => {
-    if (isEdit) return undefined;
     let active = true;
-    getRentalFormOptions().then(
-      (options) => active && setDepositAvailable(options.securityDepositAvailable),
-      () => active && setDepositAvailable(false)
-    );
+    getRentalCategories()
+      .then((list) => {
+        if (active) {
+          setCategories(list);
+          setCategoriesError(null);
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setCategoriesError(getRentalErrorMessage(error, 'Could not load rental categories.'));
+        }
+      });
+    if (!isEdit) {
+      getRentalFormOptions()
+        .then((opts) => {
+          if (active && typeof opts?.securityDepositAvailable === 'boolean') {
+            setDepositAvailable(opts.securityDepositAvailable);
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
       active = false;
     };
   }, [isEdit]);
-  // Ignores a response that arrives after the screen is gone or a newer request started
-  const requestIdRef = useRef(0);
-
-  // Requests return { value } or { error } and never throw; the apply* callbacks then update the screen.
-  // Keeping them apart means the first load only changes state once a request has finished.
-  const requestCategories = useCallback(() => {
-    const requestId = ++requestIdRef.current;
-    return getRentalCategories().then(
-      (list) => ({ requestId, list }),
-      (error) => ({ requestId, error })
-    );
-  }, []);
-
-  const applyCategories = useCallback(
-    ({ requestId, list, error }) => {
-      // A newer request, or the form closing, makes this result outdated
-      if (requestId !== requestIdRef.current) return;
-      setCategoriesLoading(false);
-      if (error) {
-        setCategoriesError(getRentalErrorMessage(error, 'Could not load rental categories.'));
-        return;
-      }
-      setCategories(list);
-      setCategoriesError(null);
-      // A new listing starts in the vehicles category when it exists, or in the only category this form can list
-      if (!isEdit && draftRef.current.categoryId === null) {
-        const listable = list.filter((category) => itemTypeForCategory(category) !== null);
-        const preferred =
-          listable.find((category) => category.slug === DEFAULT_CATEGORY_SLUG) ?? (listable.length === 1 ? listable[0] : null);
-        if (preferred) {
-          updateDraft({ categoryId: preferred.id });
-        }
-      }
-    },
-    [isEdit, updateDraft]
-  );
-
-  const retryCategories = () => {
-    setCategoriesLoading(true);
-    setCategoriesError(null);
-    requestCategories().then(applyCategories);
-  };
-
-  // Edit mode: the listing and the logged-in provider, to fill the form and check ownership
-  const requestListing = useCallback(
-    () =>
-      Promise.all([getRentalById(rentalId), getCurrentProviderId()]).then(
-        ([rental, providerId]) => ({ rental, providerId }),
-        (error) => ({ error })
-      ),
-    [rentalId]
-  );
-
-  const applyListing = useCallback(
-    ({ rental, providerId, error }) => {
-      setEditLoading(false);
-      if (error) {
-        setEditError(getRentalErrorMessage(error, 'Could not load this listing. Please try again.'));
-        return;
-      }
-      if (providerId === null || rental.provider?.id !== providerId) {
-        setEditError('You can only edit your own rental listings.');
-        return;
-      }
-      const values = draftFromRental(rental);
-      originalDraftRef.current = values;
-      updateDraft(values);
-      setDescriptionLimit(Math.max(DESCRIPTION_MAX_LENGTH, values.description.length));
-      setEditError(null);
-      setEditRental(rental);
-    },
-    [updateDraft]
-  );
-
-  const retryListing = () => {
-    setEditLoading(true);
-    setEditError(null);
-    requestListing().then(applyListing);
-  };
-
+  // Seed default form values on fresh Add Rental (one default asset so 1-tap publish works cleanly)
   useEffect(() => {
+    if (isEdit) return;
+    if (!draft.condition) {
+      updateDraft({ condition: 'Excellent', vehicleType: draft.vehicleType || 'MOTORCYCLE' });
+    }
+    if (!draft.assets || draft.assets.length === 0) {
+      addAsset({ assetIdentifier: 'UNIT-01', notes: '' });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEdit]);
+
+  // Auto-select matching backend category when rentalTypeTab changes
+  useEffect(() => {
+    if (categories.length === 0 || isEdit) return;
+    const targetSlug = rentalTypeTab === 'vehicle' ? 'vehicles' : 'equipment';
+    const matched = categories.find((c) => c.slug === targetSlug) || categories[0];
+    const updates = {};
+    if (matched && draft.categoryId !== matched.id) {
+      updates.categoryId = matched.id;
+    }
+    if (rentalTypeTab === 'vehicle' && !draft.vehicleType) {
+      updates.vehicleType = 'MOTORCYCLE';
+    }
+    if (rentalTypeTab === 'camping' && draft.equipmentType !== 'CAMPING') {
+      updates.equipmentType = 'CAMPING';
+    }
+    if (rentalTypeTab === 'tools' && (!draft.equipmentType || draft.equipmentType === 'CAMPING')) {
+      updates.equipmentType = 'OTHER';
+    }
+    if (Object.keys(updates).length > 0) {
+      updateDraft(updates);
+    }
+  }, [categories, rentalTypeTab, isEdit, draft.categoryId, draft.vehicleType, draft.equipmentType, updateDraft]);
+
+  // Load existing listing in Edit mode
+  useEffect(() => {
+    if (!isEdit || parsedEditId === null) return;
     let active = true;
-    requestCategories().then(applyCategories);
-    if (isEdit && rentalId !== null) {
-      requestListing().then((result) => {
-        if (active) applyListing(result);
+
+    Promise.all([getRentalById(parsedEditId), getCurrentProviderId()])
+      .then(([rental, currentProviderId]) => {
+        if (!active) return;
+        if (!rental) {
+          setEditError('Rental listing not found.');
+          return;
+        }
+        if (currentProviderId && rental.provider?.id && rental.provider.id !== currentProviderId) {
+          setEditError('You can only edit your own rental listings.');
+          return;
+        }
+        setEditRental(rental);
+        const isEquipment = rental.itemType === 'EQUIPMENT';
+        if (isEquipment) {
+          setRentalTypeTab(rental.equipment?.equipmentType === 'CAMPING' ? 'camping' : 'tools');
+        } else {
+          setRentalTypeTab('vehicle');
+        }
+        const rawSpecs = isEquipment ? rental.equipment?.specifications : rental.vehicle?.specifications;
+        const meta = parseRentalMeta(rawSpecs, rental);
+        originalMetaRef.current = { rental, meta };
+
+        updateDraft({
+          title: rental.title || '',
+          description: rental.description || '',
+          condition: rental.condition || 'Excellent',
+          rentalPrice: String(rental.rentalPrice ?? ''),
+          rentalPeriod: rental.rentalPeriod || 'DAILY',
+          categoryId: rental.category?.id ?? null,
+          vehicleType: rental.vehicle?.vehicleType || 'MOTORCYCLE',
+          makeModel: rental.vehicle?.makeModel || '',
+          equipmentType: rental.equipment?.equipmentType || 'CAMPING',
+          specifications: meta.specsText || '',
+          pickupLocation: {
+            pickupLocationName: isEquipment
+              ? rental.equipment?.pickupLocationName || ''
+              : rental.vehicle?.pickupLocationName || '',
+            latitude: rental.vehicle?.latitude ?? null,
+            longitude: rental.vehicle?.longitude ?? null,
+          },
+        });
+
+        const existingDeposit = rental.securityDeposit ?? meta.securityDeposit;
+        setSecurityDeposit(existingDeposit !== null && existingDeposit !== undefined ? String(existingDeposit) : '');
+        setMileageLimitEnabled(meta.mileageLimitEnabled);
+        setIncludedKmPerDay(meta.includedKmPerDay !== null ? String(meta.includedKmPerDay) : '100');
+        setExtraKmRate(meta.extraKmRate !== null ? String(meta.extraKmRate) : '20');
+        setMinDays(String(meta.minDays || 1));
+        setMaxDays(String(meta.maxDays || 7));
+        setTransmission(meta.transmission || 'Manual');
+        setFuelPolicy(meta.fuelPolicy || 'full_to_full');
+        setCapacitySpec(meta.capacitySpec || '');
+        setReturnRule(meta.returnRule || 'Return clean, dry, and packed in carry bag.');
+        setFreeItems(meta.freeItems || []);
+        setPaidAddons(meta.paidAddons || []);
+        setRequireApproval(meta.requireApproval !== false);
+        setPhotos((rental.images || []).map((img) => normalizePhotoUrl(img.imageUrl)).filter(Boolean));
+      })
+      .catch((error) => {
+        if (active) setEditError(getRentalErrorMessage(error, 'Could not load rental listing.'));
+      })
+      .finally(() => {
+        if (active) setEditLoading(false);
       });
-    }
+
     return () => {
-      // Responses that arrive after the form closes are ignored
       active = false;
-      requestIdRef.current += 1;
     };
-  }, [applyCategories, applyListing, isEdit, rentalId, requestCategories, requestListing]);
+  }, [isEdit, parsedEditId, updateDraft]);
 
-  // A new listing's kind follows its category (vehicles or equipment); an existing listing keeps its own,
-  // because the backend does not let the item type change
-  const selectedCategory = categories.find((category) => category.id === draft.categoryId);
-  const itemType = isEdit ? editRental?.itemType : itemTypeForCategory(selectedCategory);
-  const showVehicleFields = itemType === 'VEHICLE';
-  const showEquipmentFields = itemType === 'EQUIPMENT';
-  const showSpecifications = showVehicleFields || showEquipmentFields;
-  const itemNoun = showEquipmentFields ? 'equipment' : 'vehicle';
+  // Check for saved local draft on mount (only on new Add Rental)
+  const [hasSavedDraft, setHasSavedDraft] = useState(() => !isEdit && Boolean(readSavedDraft()));
 
-  // Only a valid confirmed location counts as selected
-  const pickupCoordinate = toPickerCoordinate(draft.pickupLocation?.latitude, draft.pickupLocation?.longitude);
-  const pickupName =
-    typeof draft.pickupLocation?.pickupLocationName === 'string' ? draft.pickupLocation.pickupLocationName.trim() : '';
-  // A vehicle's pickup point is chosen on the map; equipment keeps only a place name (the backend stores no
-  // coordinates for equipment), so it is typed in and needs no map
-  const hasPickupLocation = pickupName !== '' && (showEquipmentFields || pickupCoordinate !== null);
+  const isVehicle = rentalTypeTab === 'vehicle';
+  const itemType = isVehicle ? 'VEHICLE' : 'EQUIPMENT';
+  const pickupName = draft.pickupLocation?.pickupLocationName?.trim() || '';
+  const pickupCoordinate = toPickerCoordinate(draft.pickupLocation);
 
-  // An existing listing may use a condition outside the usual three; keep it selectable
-  const conditionOptions =
-    draft.condition && !CONDITIONS.includes(draft.condition)
-      ? [...CONDITION_OPTIONS, { value: draft.condition, label: draft.condition }]
-      : CONDITION_OPTIONS;
-  // Only categories that fit the listing: a new listing needs one with a known kind, and an existing listing
-  // may only move to a category of its own kind (or one not tied to a kind). Its current category always stays
-  // visible, even if an older listing was saved under a mismatched one.
-  const categoryOptions = categories
-    .filter((category) => {
-      const categoryItemType = itemTypeForCategory(category);
-      if (!isEdit) return categoryItemType !== null;
-      return categoryItemType === null || categoryItemType === itemType || category.id === editRental?.category?.id;
-    })
-    .map((category) => ({ value: category.id, label: category.name }));
+  // Free helmet quick toggle helper (for vehicles)
+  const freeHelmetCount = useMemo(() => {
+    const match = freeItems.find((item) => /^\d+\s*free\s*helmet/i.test(item));
+    if (!match) return 0;
+    const count = Number.parseInt(match, 10);
+    return Number.isInteger(count) ? Math.min(2, Math.max(0, count)) : 0;
+  }, [freeItems]);
 
-  const handleBack = () => {
-    if (router.canGoBack()) {
-      router.back();
+  const setFreeHelmetCount = (count) => {
+    const filtered = freeItems.filter((item) => !/^\d+\s*free\s*helmet/i.test(item));
+    if (count > 0) {
+      setFreeItems([`${count} Free ${count === 1 ? 'Helmet' : 'Helmets'}`, ...filtered]);
     } else {
-      router.replace('/rentals');
+      setFreeItems(filtered);
     }
+  };
+
+  const handleAddFreeItem = () => {
+    const val = newFreeItem.trim();
+    if (!val) return;
+    if (!freeItems.some((item) => item.toLowerCase() === val.toLowerCase())) {
+      setFreeItems((prev) => [...prev, val]);
+    }
+    setNewFreeItem('');
+  };
+
+  const handleRemoveFreeItem = (index) => {
+    setFreeItems((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleAddPaidAddon = () => {
+    const name = newAddonName.trim();
+    const price = Number(newAddonPrice);
+    const maxQty = Math.max(1, Math.min(10, Number.parseInt(newAddonMax, 10) || 1));
+    if (!name) {
+      Alert.alert('Add-on Name Required', 'Enter a name for the paid optional add-on.');
+      return;
+    }
+    if (!Number.isFinite(price) || price < 0) {
+      Alert.alert('Invalid Price', 'Enter a valid daily rate in LKR.');
+      return;
+    }
+    setPaidAddons((prev) => [
+      ...prev,
+      { id: `addon_${Date.now()}_${prev.length + 1}`, name, pricePerDay: price, maxQty },
+    ]);
+    setNewAddonName('');
+    setNewAddonPrice('');
+    setNewAddonMax('2');
+  };
+
+  const handleRemovePaidAddon = (id) => {
+    setPaidAddons((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handlePriceChange = (text) => {
-    // Ignore keystrokes that would make an invalid price (letters, a second dot, more than 2 decimals)
-    if (PRICE_PATTERN.test(text)) {
+    if (text === '' || MONEY_PATTERN.test(text)) {
       updateDraft({ rentalPrice: text });
     }
   };
 
-  const openPickupLocation = () => {
-    router.push('/rentalPickupLocation');
+  const handleDepositChange = (text) => {
+    if (text === '' || MONEY_PATTERN.test(text)) {
+      setSecurityDeposit(text);
+    }
   };
 
-  // Equipment pickup name, typed in directly; any coordinate already in the draft is kept (it is not sent)
-  const handlePickupNameChange = (pickupLocationName) => {
-    updateDraft({ pickupLocation: { ...draft.pickupLocation, pickupLocationName } });
+  const handlePickupNameChange = (text) => {
+    setPickupLocation({
+      latitude: draft.pickupLocation?.latitude ?? null,
+      longitude: draft.pickupLocation?.longitude ?? null,
+      pickupLocationName: text,
+    });
   };
 
-  // ---------- Add Rental: photos ----------
-  const updatePhoto = (key, changes) => {
-    if (!mountedRef.current) return;
-    setPhotos((current) => current.map((photo) => (photo.key === key ? { ...photo, ...changes } : photo)));
+  const uploadPhoto = async (photoKey, asset) => {
+    try {
+      const url = await uploadRentalPhoto(asset);
+      setPhotos((current) =>
+        current.map((p) => (p.key === photoKey ? { ...p, status: 'done', url, error: null } : p))
+      );
+    } catch (error) {
+      const message = getRentalErrorMessage(error, 'Photo upload failed.');
+      setPhotos((current) =>
+        current.map((p) => (p.key === photoKey ? { ...p, status: 'failed', error: message } : p))
+      );
+    }
   };
-
-  const uploadPhoto = (photo) => {
-    updatePhoto(photo.key, { status: 'uploading', error: null });
-    uploadRentalPhoto(photo.asset).then(
-      (url) => updatePhoto(photo.key, { status: 'done', url, asset: null }),
-      (error) => updatePhoto(photo.key, { status: 'failed', error: getRentalErrorMessage(error, 'The photo could not be uploaded.') })
-    );
-  };
-
-  const removePhoto = (key) => setPhotos((current) => current.filter((photo) => photo.key !== key));
 
   const handleAddPhotos = async () => {
     const slots = remainingPhotoSlots(photos);
-    if (slots === 0) {
-      Alert.alert('Photo Limit', `You can add up to ${MAX_RENTAL_PHOTOS} photos.`);
+    if (slots <= 0) {
+      Alert.alert('Photo Limit Reached', `You can upload up to ${MAX_RENTAL_PHOTOS} photos.`);
       return;
     }
-    try {
-      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!permission.granted) {
-        Alert.alert('Photos Not Allowed', 'Allow UniMart to use your photos to add pictures of your rental.');
-        return;
-      }
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsMultipleSelection: true,
-        selectionLimit: slots,
-        quality: 0.8,
-        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
-      });
-      if (result.canceled || !mountedRef.current) return;
-      const picked = (result.assets ?? []).slice(0, slots).map((asset) => {
-        photoKeyRef.current += 1;
-        return { key: `photo-${photoKeyRef.current}`, uri: asset.uri, url: null, asset, status: 'uploading', error: null };
-      });
-      setPhotos((current) => [...current, ...picked].slice(0, MAX_RENTAL_PHOTOS));
-      picked.forEach(uploadPhoto);
-    } catch {
-      Alert.alert('Could Not Open Photos', 'Your photos could not be opened. Please try again.');
+
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert('Permission Needed', 'Allow photo library access to upload rental photos.');
+      return;
     }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsMultipleSelection: true,
+      selectionLimit: slots,
+      quality: 0.85,
+    });
+
+    if (result.canceled || !Array.isArray(result.assets)) return;
+
+    const selected = result.assets.slice(0, slots);
+    const items = selected.map((asset) => {
+      photoSeqRef.current += 1;
+      return {
+        key: `photo-${photoSeqRef.current}`,
+        uri: asset.uri,
+        asset,
+        url: null,
+        status: 'uploading',
+        error: null,
+      };
+    });
+
+    setPhotos((prev) => [...prev, ...items]);
+    items.forEach((item) => uploadPhoto(item.key, item.asset));
   };
 
-  const handlePhotoPress = (photo) => {
-    if (photo.status !== 'failed') return;
-    Alert.alert('Photo Not Uploaded', photo.error || 'The photo could not be uploaded.', [
-      { text: 'Remove', style: 'destructive', onPress: () => removePhoto(photo.key) },
-      { text: 'Try Again', onPress: () => uploadPhoto(photo) },
-    ]);
+  const handleRemovePhoto = (photoKey) => {
+    setPhotos((prev) => prev.filter((p) => p.key !== photoKey));
   };
 
-  // ---------- Add Rental: deposit and draft ----------
-  const handleDepositChange = (text) => {
-    if (MONEY_PATTERN.test(text)) setSecurityDeposit(text);
+  const handleRetryPhoto = (photo) => {
+    if (photo.status !== 'failed' || !photo.asset) return;
+    setPhotos((prev) =>
+      prev.map((p) => (p.key === photo.key ? { ...p, status: 'uploading', error: null } : p))
+    );
+    uploadPhoto(photo.key, photo.asset);
   };
 
   const handleSaveDraft = () => {
-    if (photos.some((photo) => photo.status === 'uploading')) {
-      Alert.alert('Photos Uploading', 'Please wait until your photos finish uploading, then save the draft.');
-      return;
-    }
-    try {
-      const file = draftFile();
-      if (!file.exists) file.create({ intermediates: true });
-      file.write(JSON.stringify(buildDraftSnapshot({ draft, photos, securityDeposit, ...availability })));
-      const skipped = photos.filter((photo) => photo.status === 'failed').length;
-      Alert.alert(
-        'Draft Saved',
-        `Your rental is saved on this phone. Tap Draft at the top to continue it later.${
-          skipped > 0 ? ` ${skipped} photo${skipped === 1 ? '' : 's'} that did not upload ${skipped === 1 ? 'was' : 'were'} left out.` : ''
-        }`
-      );
-    } catch {
-      Alert.alert('Could Not Save Draft', 'Your draft could not be saved on this phone. Please try again.');
+    const snapshot = buildDraftSnapshot({
+      draft,
+      photos,
+      securityDeposit,
+      availableFrom: null,
+      availableUntil: null,
+    });
+    if (writeSavedDraft(snapshot)) {
+      setHasSavedDraft(true);
+      setDraftStatusText('Draft saved');
+      Alert.alert('Draft Saved', 'Your rental draft has been saved on this device.');
+    } else {
+      Alert.alert('Could Not Save Draft', 'Unable to write draft to device storage.');
     }
   };
 
-  const applySavedDraft = (saved) => {
-    updateDraft(saved.draft);
-    setPhotos(
-      saved.photos.map((url) => {
-        photoKeyRef.current += 1;
-        return { key: `photo-${photoKeyRef.current}`, uri: url, url, asset: null, status: 'done', error: null };
-      })
-    );
-    setSecurityDeposit(saved.securityDeposit);
-    setAvailability({ availableFrom: saved.availableFrom, availableUntil: saved.availableUntil });
-    setShowAssetErrors(false);
-  };
-
-  const handleOpenDraft = () => {
+  const handleOpenSavedDraft = () => {
     const saved = readSavedDraft();
     if (!saved) {
-      Alert.alert('No Draft', 'You have no saved draft. Tap Save as Draft at the bottom to keep a rental for later.');
+      setHasSavedDraft(false);
       return;
     }
-    const when = savedOnLabel(saved.savedAt);
-    Alert.alert(
-      'Continue Draft?',
-      `Replace what is on this form with your draft${saved.draft.title ? ` "${saved.draft.title}"` : ''}${when ? ` saved ${when}` : ''}?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete Draft', style: 'destructive', onPress: deleteSavedDraft },
-        { text: 'Continue', onPress: () => applySavedDraft(saved) },
-      ]
-    );
+    updateDraft(saved.draft || {});
+    setPhotos((saved.photos || []).map(normalizePhotoUrl).filter(Boolean));
+    setSecurityDeposit(saved.securityDeposit || '');
+    setDraftStatusText('Draft restored');
   };
 
-  // First problem with the form, or null; shown in an alert before anything is sent
+  const buildSerializedSpecs = () => {
+    const depositVal = parseSecurityDeposit(securityDeposit).value;
+    return serializeRentalMeta({
+      specsText: draft.specifications,
+      securityDeposit: depositVal,
+      mileageLimitEnabled: isVehicle ? mileageLimitEnabled : false,
+      includedKmPerDay: isVehicle && mileageLimitEnabled ? includedKmPerDay : null,
+      extraKmRate: isVehicle && mileageLimitEnabled ? extraKmRate : null,
+      minDays,
+      maxDays,
+      transmission: isVehicle ? transmission : '',
+      fuelPolicy: isVehicle ? fuelPolicy : 'full_to_full',
+      capacitySpec: !isVehicle ? capacitySpec : '',
+      returnRule: !isVehicle ? returnRule : '',
+      freeItems,
+      paidAddons,
+      requireApproval,
+    });
+  };
+
   const findFormProblem = () => {
-    if (!draft.title.trim()) return ['Required Field', isEdit ? 'Please enter a Listing Title.' : 'Please enter the Rental Item Name.'];
-    if (!draft.categoryId) {
-      return ['Required Field', categoriesError ? 'Rental categories could not be loaded. Tap Retry under Category.' : 'Please select a Category.'];
+    if (!draft.title.trim()) return ['Required Field', 'Please enter the rental item name.'];
+    if (!draft.description.trim()) return ['Required Field', 'Please add a short description for renters.'];
+    if (draft.description.trim().length > ADD_RENTAL_DESCRIPTION_MAX) {
+      return ['Description Too Long', `Keep description under ${ADD_RENTAL_DESCRIPTION_MAX} characters.`];
     }
-    if (showVehicleFields && !draft.vehicleType) return ['Required Field', 'Please select a Vehicle Type.'];
-    if (showVehicleFields && !draft.makeModel.trim()) return ['Required Field', 'Please enter the Make & Model.'];
-    if (showEquipmentFields && !draft.equipmentType) return ['Required Field', 'Please select an Equipment Type.'];
-    // A new listing must be in a category this form can list (guards against a category without a known kind)
-    if (!isEdit && !itemType) return ['Required Field', 'Please select a Category.'];
-    if (!draft.description.trim()) return ['Required Field', 'Please provide a Description.'];
-    if (!draft.condition) return ['Required Field', `Please select the Condition of your ${itemNoun}.`];
     const price = Number(draft.rentalPrice);
-    if (draft.rentalPrice === '' || !Number.isFinite(price) || price <= 0) {
-      return ['Invalid Price', 'Please enter a valid rental price in LKR.'];
+    if (!draft.rentalPrice.trim() || !Number.isFinite(price) || price <= 0) {
+      return ['Invalid Price', 'Enter a valid daily rental price in LKR.'];
     }
-    if (!isEdit) {
-      const deposit = parseSecurityDeposit(securityDeposit);
-      if (deposit.error) return ['Invalid Deposit', deposit.error];
-      const from = fromDateKey(availability.availableFrom);
-      const until = fromDateKey(availability.availableUntil);
-      const datesProblem = from && until ? validateAvailabilityRange(from, until) : null;
-      if (datesProblem) return ['Check Availability', datesProblem];
+    const depositCheck = parseSecurityDeposit(securityDeposit);
+    if (depositCheck.error) return ['Invalid Deposit', depositCheck.error];
+
+    const minD = Number.parseInt(minDays, 10) || 1;
+    const maxD = Number.parseInt(maxDays, 10) || 7;
+    if (minD < 1) return ['Invalid Duration', 'Minimum rental days must be at least 1.'];
+    if (maxD < minD) return ['Invalid Duration', 'Maximum rental days must be >= minimum rental days.'];
+
+    if (!draft.categoryId) return ['Category Missing', 'Rental categories are still loading or unavailable.'];
+    if (!pickupName) return ['Pickup Location Required', 'Please enter where the item can be picked up.'];
+
+    if (isVehicle) {
+      if (!draft.vehicleType) return ['Vehicle Type Required', 'Select Motorcycle, Car, Three Wheeler, or Bicycle.'];
+      if (!draft.makeModel.trim()) return ['Brand / Model Required', 'Please enter the vehicle brand and model.'];
     }
-    if (!isEdit && !hasPickupLocation) {
-      return [
-        'Required Field',
-        showEquipmentFields ? 'Please enter the Pickup Location name.' : 'Please select the Pickup Location on the map.',
-      ];
-    }
+
     return null;
   };
 
-  // Every listing field of the form, in the shape the backend expects
-  const buildListingFields = () => ({
-    title: draft.title.trim(),
-    description: draft.description.trim(),
-    condition: draft.condition,
-    rentalPrice: Number(draft.rentalPrice),
-    rentalPeriod: draft.rentalPeriod,
-    categoryId: draft.categoryId,
-  });
-
-  // PATCH body with only what changed since the listing was loaded, or null when nothing changed
-  const buildChanges = () => {
-    const original = originalDraftRef.current;
-    const current = buildListingFields();
-    const before = {
-      title: original.title.trim(),
-      description: original.description.trim(),
-      condition: original.condition,
-      rentalPrice: Number(original.rentalPrice),
-      rentalPeriod: original.rentalPeriod,
-      categoryId: original.categoryId,
-    };
-    const changes = {};
-    Object.keys(current).forEach((field) => {
-      if (current[field] !== before[field]) changes[field] = current[field];
-    });
-
-    const details = {};
-    if (showVehicleFields) {
-      if (draft.vehicleType !== original.vehicleType) details.vehicleType = draft.vehicleType;
-      if (draft.makeModel.trim() !== original.makeModel.trim()) details.makeModel = draft.makeModel.trim();
-    }
-    if (showEquipmentFields && draft.equipmentType !== original.equipmentType) {
-      details.equipmentType = draft.equipmentType;
-    }
-    if (showSpecifications && draft.specifications.trim() !== original.specifications.trim()) {
-      details.specifications = draft.specifications.trim() || null;
-    }
-    if (Object.keys(details).length > 0) {
-      changes[itemType === 'EQUIPMENT' ? 'equipment' : 'vehicle'] = details;
-    }
-
-    return Object.keys(changes).length > 0 ? changes : null;
-  };
-
-  const submit = async (send, onSuccess, failureTitle, fallback) => {
+  const handlePublish = async () => {
     if (submittingRef.current) return;
+    const problem = findFormProblem();
+    if (problem) {
+      Alert.alert(problem[0], problem[1]);
+      return;
+    }
+    if (photos.some((p) => p.status === 'uploading')) {
+      Alert.alert('Photos Uploading', 'Please wait until your photos finish uploading.');
+      return;
+    }
+    if (photos.some((p) => p.status === 'failed')) {
+      Alert.alert('Photo Failed', 'Tap the failed photo to retry or remove it before publishing.');
+      return;
+    }
+
+    const effectiveAssets =
+      draft.assets && draft.assets.length > 0
+        ? draft.assets
+        : [{ key: 'default-1', assetIdentifier: 'UNIT-01', notes: '' }];
+
+    const assetProblem = findAssetListProblem(effectiveAssets);
+    if (assetProblem) {
+      Alert.alert('Listing Error', assetProblem);
+      return;
+    }
+
+    const specifications = buildSerializedSpecs();
+    const coords = pickupCoordinate || { latitude: 6.6828, longitude: 80.3992 };
+
+    const details = isVehicle
+      ? {
+          vehicle: {
+            vehicleType: draft.vehicleType || 'MOTORCYCLE',
+            makeModel: draft.makeModel.trim() || draft.title.trim(),
+            specifications,
+            pickupLocationName: pickupName,
+            latitude: coords.latitude,
+            longitude: coords.longitude,
+          },
+        }
+      : {
+          equipment: {
+            equipmentType: rentalTypeTab === 'camping' ? 'CAMPING' : draft.equipmentType || 'OTHER',
+            specifications,
+            pickupLocationName: pickupName,
+          },
+        };
+
+    const payload = {
+      title: draft.title.trim(),
+      description: draft.description.trim(),
+      condition: draft.condition || 'Excellent',
+      rentalPrice: Number(draft.rentalPrice),
+      rentalPeriod: 'DAILY',
+      categoryId: draft.categoryId,
+      itemType,
+      ...details,
+      assets: toAssetRequestList(effectiveAssets),
+    };
+
+    const uploadedUrls = uploadedPhotoUrls(photos);
+    if (uploadedUrls.length > 0) payload.images = uploadedUrls;
+    const depositVal = parseSecurityDeposit(securityDeposit).value;
+    if (depositVal !== null && depositAvailable) payload.securityDeposit = depositVal;
+    if (blockedDates.length > 0) {
+      payload.blockedDates = blockedDates;
+    }
+
     submittingRef.current = true;
     setIsSubmitting(true);
     try {
-      const result = await send();
-      onSuccess(result);
+      const created = await createRental(payload);
+      deleteSavedDraft();
+      resetDraft();
+      router.replace({ pathname: '/rentalDetails', params: { id: String(created.id) } });
+      Alert.alert('Rental Published', 'Your rental is now live and visible to all UniMart users.');
     } catch (error) {
-      Alert.alert(failureTitle, getRentalErrorMessage(error, fallback));
+      Alert.alert('Could Not Publish', getRentalErrorMessage(error, 'Failed to publish rental listing.'));
     } finally {
       submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
 
-  const handlePublish = () => {
-    if (submittingRef.current) return;
+  const handleSaveChanges = async () => {
+    if (submittingRef.current || !editRental) return;
     const problem = findFormProblem();
     if (problem) {
       Alert.alert(problem[0], problem[1]);
       return;
     }
-    if (photos.some((photo) => photo.status === 'uploading')) {
-      Alert.alert('Photos Uploading', 'Please wait until your photos finish uploading.');
-      return;
-    }
-    if (photos.some((photo) => photo.status === 'failed')) {
-      Alert.alert('Photo Not Uploaded', 'A photo did not upload. Tap it to try again, or remove it.');
-      return;
-    }
-    const assetProblem = findAssetListProblem(draft.assets);
-    if (assetProblem) {
-      const hasAssets = draft.assets.length > 0;
-      // With no assets there is no card to highlight; turning errors on would flag the next card before it is typed in
-      if (hasAssets) {
-        setShowAssetErrors(true);
-      }
-      Alert.alert(hasAssets ? 'Invalid Asset' : 'Required Field', assetProblem);
-      return;
-    }
 
-    const specifications = draft.specifications.trim() || null;
-    // Only the details of the listing's own kind are sent; the backend rejects the other kind.
-    // Equipment details keep the pickup name only (the backend stores no coordinates for equipment).
-    const details =
-      itemType === 'EQUIPMENT'
-        ? { equipment: { equipmentType: draft.equipmentType, specifications, pickupLocationName: pickupName } }
-        : {
+    const specifications = buildSerializedSpecs();
+    const changes = {
+      title: draft.title.trim(),
+      description: draft.description.trim(),
+      condition: draft.condition || 'Excellent',
+      rentalPrice: Number(draft.rentalPrice),
+      rentalPeriod: 'DAILY',
+      ...(isVehicle
+        ? {
             vehicle: {
-              vehicleType: draft.vehicleType,
-              makeModel: draft.makeModel.trim(),
+              vehicleType: draft.vehicleType || 'MOTORCYCLE',
+              makeModel: draft.makeModel.trim() || draft.title.trim(),
               specifications,
-              pickupLocationName: pickupName,
-              latitude: pickupCoordinate.latitude,
-              longitude: pickupCoordinate.longitude,
             },
-          };
-    const listing = {
-      ...buildListingFields(),
-      itemType,
-      ...details,
-      // Backend RentalAsset fields; trimmed for submission only (the inputs keep what was typed).
-      // No status (the backend makes new assets AVAILABLE) and no temporary key.
-      assets: toAssetRequestList(draft.assets),
+          }
+        : {
+            equipment: {
+              equipmentType: rentalTypeTab === 'camping' ? 'CAMPING' : draft.equipmentType || 'OTHER',
+              specifications,
+            },
+          }),
     };
-    const images = uploadedPhotoUrls(photos);
-    if (images.length > 0) listing.images = images;
-    const deposit = parseSecurityDeposit(securityDeposit).value;
-    if (deposit !== null && depositAvailable) listing.securityDeposit = deposit;
-    if (availability.availableFrom && availability.availableUntil) {
-      listing.availableFrom = availability.availableFrom;
-      listing.availableUntil = availability.availableUntil;
-    }
 
-    submit(
-      () => createRental(listing),
-      (created) => {
-        deleteSavedDraft();
-        // The new listing replaces the form, so Back does not return to a form that was already sent
-        router.replace({ pathname: '/rentalDetails', params: { id: String(created.id) } });
-        const notices = Array.isArray(created.notices) ? created.notices.filter((notice) => typeof notice === 'string') : [];
-        Alert.alert('Rental Published', ['Your rental is now visible to all UniMart users.', ...notices].join('\n\n'));
-      },
-      'Could Not Publish',
-      'Your rental could not be published. Please try again.'
-    );
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const updated = await updateRental(editRental.id, changes);
+      resetDraft();
+      router.replace({ pathname: '/rentalDetails', params: { id: String(updated.id) } });
+      Alert.alert('Changes Saved', 'Your rental listing has been updated.');
+    } catch (error) {
+      Alert.alert('Could Not Save', getRentalErrorMessage(error, 'Failed to update rental listing.'));
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
-  const handleSaveChanges = () => {
-    if (submittingRef.current || !originalDraftRef.current) return;
-    const problem = findFormProblem();
-    if (problem) {
-      Alert.alert(problem[0], problem[1]);
-      return;
+  const handleBack = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/providerRentals');
     }
-    const changes = buildChanges();
-    if (!changes) {
-      Alert.alert('No Changes', 'You have not changed anything yet.');
-      return;
-    }
-
-    submit(
-      () => updateRental(rentalId, changes),
-      () => {
-        // The details screen reloads the listing when it comes back into view
-        handleBack();
-        Alert.alert('Listing Updated', 'Your changes have been saved.');
-      },
-      'Could Not Save',
-      'Your changes could not be saved. Please try again.'
-    );
   };
 
-  const headerTitle = isEdit ? 'Edit Listing' : 'Add Rental';
-  const header = (
-    <View style={styles.header}>
-      <TouchableOpacity
-        onPress={handleBack}
-        style={styles.backButton}
-        activeOpacity={0.7}
-        accessibilityRole="button"
-        accessibilityLabel="Go back"
-      >
-        <Ionicons name="arrow-back" size={24} color="#0F172A" />
-      </TouchableOpacity>
-
-      <Text style={styles.headerTitle}>{headerTitle}</Text>
-
-      {isEdit ? (
-        // Empty placeholder to balance the centred title
-        <View style={styles.headerRightPlaceholder} />
-      ) : (
-        <TouchableOpacity
-          onPress={handleOpenDraft}
-          style={styles.headerDraftButton}
-          activeOpacity={0.7}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel="Open saved draft"
-        >
-          <Text style={styles.headerDraftText}>Draft</Text>
-        </TouchableOpacity>
-      )}
-    </View>
-  );
-
-  if (isEdit && (editLoading || editError || !editRental)) {
+  if (editLoading) {
     return (
-      <SafeAreaView style={styles.safeArea}>
+      <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
         <StatusBar style="dark" />
-        {header}
         <View style={styles.centered}>
-          {editLoading ? (
-            <>
-              <ActivityIndicator size="large" color="#2563EB" />
-              <Text style={styles.statusText}>Loading listing...</Text>
-            </>
-          ) : (
-            <>
-              <Ionicons name="alert-circle-outline" size={44} color="#94A3B8" />
-              <Text style={styles.statusTitle}>{"Couldn't open this listing"}</Text>
-              <Text style={styles.statusText}>{editError || 'Please try again.'}</Text>
-              <TouchableOpacity
-                style={styles.retryButton}
-                onPress={retryListing}
-                activeOpacity={0.85}
-                accessibilityRole="button"
-                accessibilityLabel="Try loading the listing again"
-              >
-                <Text style={styles.retryButtonText}>Try Again</Text>
-              </TouchableOpacity>
-            </>
-          )}
+          <ActivityIndicator size="large" color="#2563EB" />
+          <Text style={styles.loadingText}>Loading rental listing...</Text>
         </View>
       </SafeAreaView>
     );
   }
 
-  const submitLabel = isEdit ? 'Save Changes' : 'Publish Rental';
-  const availabilityLabel = formatAvailability(availability.availableFrom, availability.availableUntil);
+  if (editError) {
+    return (
+      <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+        <StatusBar style="dark" />
+        <View style={styles.centered}>
+          <Ionicons name="alert-circle-outline" size={44} color="#DC2626" />
+          <Text style={styles.errorText}>{editError}</Text>
+          <TouchableOpacity style={styles.primaryBtn} onPress={handleBack}>
+            <Text style={styles.primaryBtnText}>Go Back</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  const descLen = draft.description?.length || 0;
+  const priceNum = Number(draft.rentalPrice) || 0;
+  const kmNum = Number(includedKmPerDay) || 0;
+  const extraKmNum = Number(extraKmRate) || 0;
+  const selectedFuelPolicy = FUEL_POLICIES[fuelPolicy] || FUEL_POLICIES.full_to_full;
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        {/* Top App Bar */}
+        <View style={styles.header}>
+          <TouchableOpacity
+            style={styles.headerIconBtn}
+            onPress={handleBack}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+          >
+            <Ionicons name="arrow-back" size={20} color="#334155" />
+          </TouchableOpacity>
 
-      {header}
+          <View style={styles.headerCenter}>
+            <Text style={styles.headerTitle}>{isEdit ? 'Edit Rental' : 'Add Rental'}</Text>
+            <Text style={styles.headerSubtitle}>{draftStatusText}</Text>
+          </View>
 
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.keyboardAvoid}>
+          <TouchableOpacity
+            style={styles.previewBtn}
+            onPress={() => setPreviewVisible(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Preview renter listing"
+          >
+            <Text style={styles.previewBtnText}>Preview</Text>
+          </TouchableOpacity>
+        </View>
+
         <ScrollView
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.scrollContainer}
+          style={styles.scroll}
+          contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
         >
-          {!isEdit ? (
-            <View style={styles.fieldGroup}>
-              <Text style={styles.inputLabel}>Photos</Text>
-              <Text style={styles.sectionHint}>Add up to {MAX_RENTAL_PHOTOS} photos</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoRow}>
-                {photos.map((photo, index) => (
+          {/* Saved draft banner */}
+          {!isEdit && hasSavedDraft ? (
+            <View style={styles.draftBanner}>
+              <Ionicons name="document-text-outline" size={18} color="#1D4ED8" />
+              <Text style={styles.draftBannerText}>You have a saved rental draft on this device.</Text>
+              <TouchableOpacity onPress={handleOpenSavedDraft}>
+                <Text style={styles.draftBannerAction}>Restore</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
+          {categoriesError ? (
+            <View style={styles.errorBanner}>
+              <Text style={styles.errorBannerText}>{categoriesError}</Text>
+              <TouchableOpacity onPress={loadCategories}>
+                <Text style={styles.errorBannerRetry}>Retry</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
+          {/* 1. Photos */}
+          <View style={styles.section}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionLabel}>
+                Photos <Text style={styles.requiredStar}>*</Text>
+              </Text>
+              <Text style={styles.counterText}>
+                {photos.length} / {MAX_RENTAL_PHOTOS} photos
+              </Text>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoStrip}>
+              {photos.length < MAX_RENTAL_PHOTOS ? (
+                <TouchableOpacity style={styles.addPhotoTile} onPress={handleAddPhotos} activeOpacity={0.8}>
+                  <Ionicons name="camera-outline" size={22} color="#64748B" />
+                  <Text style={styles.addPhotoText}>Add</Text>
+                </TouchableOpacity>
+              ) : null}
+
+              {photos.map((photo, index) => (
+                <TouchableOpacity
+                  key={photo.key}
+                  style={styles.photoThumbWrap}
+                  activeOpacity={0.9}
+                  onPress={() => (photo.status === 'failed' ? handleRetryPhoto(photo) : null)}
+                >
+                  <Image source={{ uri: photo.uri }} style={styles.photoThumb} />
+                  {index === 0 ? (
+                    <View style={styles.coverBadge}>
+                      <Text style={styles.coverBadgeText}>Cover</Text>
+                    </View>
+                  ) : null}
+                  {photo.status === 'uploading' ? (
+                    <View style={styles.photoOverlay}>
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    </View>
+                  ) : null}
+                  {photo.status === 'failed' ? (
+                    <View style={[styles.photoOverlay, styles.photoFailedOverlay]}>
+                      <Ionicons name="refresh" size={18} color="#FFFFFF" />
+                      <Text style={styles.photoRetryText}>Retry</Text>
+                    </View>
+                  ) : null}
                   <TouchableOpacity
-                    key={photo.key}
-                    style={styles.photoTile}
-                    onPress={() => handlePhotoPress(photo)}
-                    activeOpacity={photo.status === 'failed' ? 0.7 : 1}
-                    accessibilityLabel={`Photo ${index + 1}${photo.status === 'uploading' ? ', uploading' : photo.status === 'failed' ? ', not uploaded, tap to retry' : ''}`}
+                    style={styles.removePhotoBtn}
+                    onPress={() => handleRemovePhoto(photo.key)}
+                    hitSlop={6}
                   >
-                    <Image source={{ uri: photo.uri }} style={styles.photoImage} />
-                    {photo.status !== 'done' ? (
-                      <View style={styles.photoOverlay}>
-                        {photo.status === 'uploading' ? (
-                          <ActivityIndicator size="small" color="#FFFFFF" />
-                        ) : (
-                          <Ionicons name="refresh" size={22} color="#FFFFFF" />
-                        )}
-                      </View>
-                    ) : null}
-                    {index === 0 && photo.status === 'done' ? (
-                      <View style={styles.coverBadge}>
-                        <Text style={styles.coverBadgeText}>Cover</Text>
-                      </View>
-                    ) : null}
+                    <Ionicons name="close" size={13} color="#FFFFFF" />
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
+
+          {/* 2. Basic Details & Category */}
+          <View style={styles.section}>
+            <Text style={styles.fieldLabel}>
+              Rental Item Name <Text style={styles.requiredStar}>*</Text>
+            </Text>
+            <TextInput
+              style={styles.textInput}
+              value={draft.title}
+              onChangeText={(val) => updateDraft({ title: val })}
+              placeholder="e.g., Honda CB150R 2020 or 4P Tent"
+              placeholderTextColor="#94A3B8"
+              maxLength={150}
+            />
+
+            <Text style={[styles.fieldLabel, styles.mt14]}>
+              Rental Type <Text style={styles.requiredStar}>*</Text>
+            </Text>
+            <View style={styles.typeGrid}>
+              {RENTAL_TYPE_CARDS.map((card) => {
+                const active = rentalTypeTab === card.key;
+                const disabled = isEdit && ((card.key === 'vehicle') !== isVehicle);
+                return (
+                  <TouchableOpacity
+                    key={card.key}
+                    style={[
+                      styles.typeCard,
+                      active && styles.typeCardActive,
+                      disabled && styles.typeCardDisabled,
+                    ]}
+                    disabled={disabled}
+                    onPress={() => setRentalTypeTab(card.key)}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons
+                      name={card.icon}
+                      size={20}
+                      color={active ? '#2563EB' : '#64748B'}
+                      style={styles.mb4}
+                    />
+                    <Text style={[styles.typeCardTitle, active && styles.typeCardTitleActive]}>
+                      {card.label}
+                    </Text>
+                    <Text style={styles.typeCardSub}>{card.sub}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {/* Sub-type pills for Vehicle or Tools */}
+            {isVehicle ? (
+              <View style={styles.subTypeRow}>
+                {VEHICLE_TYPES.map((vt) => {
+                  const selected = draft.vehicleType === vt;
+                  return (
                     <TouchableOpacity
-                      style={styles.photoRemove}
-                      onPress={() => removePhoto(photo.key)}
-                      hitSlop={8}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Remove photo ${index + 1}`}
+                      key={vt}
+                      style={[styles.pillChip, selected && styles.pillChipActive]}
+                      onPress={() => updateDraft({ vehicleType: vt })}
                     >
-                      <Ionicons name="close" size={14} color="#FFFFFF" />
+                      <Text style={[styles.pillChipText, selected && styles.pillChipTextActive]}>
+                        {formatVehicleType(vt)}
+                      </Text>
                     </TouchableOpacity>
-                  </TouchableOpacity>
-                ))}
-                {remainingPhotoSlots(photos) > 0 ? (
-                  <TouchableOpacity
-                    style={styles.addPhotoTile}
-                    onPress={handleAddPhotos}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel="Add photos"
-                  >
-                    <Ionicons name="camera-outline" size={24} color="#2563EB" />
-                    <Text style={styles.addPhotoText}>Add</Text>
-                  </TouchableOpacity>
-                ) : null}
-              </ScrollView>
-            </View>
-          ) : null}
-
-          <View style={styles.fieldGroup}>
-            <Text style={styles.inputLabel}>
-              {isEdit ? 'Listing Title' : 'Rental Item Name'} <Text style={styles.requiredStar}>*</Text>
-            </Text>
-            <View style={styles.inputContainer}>
-              <TextInput
-                style={styles.textInput}
-                placeholder={
-                  !isEdit
-                    ? 'e.g., Honda CB150R'
-                    : showEquipmentFields
-                      ? 'e.g., 4-person camping tent'
-                      : 'e.g., Honda Dio scooter for daily rent'
-                }
-                placeholderTextColor="#94A3B8"
-                value={draft.title}
-                onChangeText={(title) => updateDraft({ title })}
-                maxLength={TITLE_MAX_LENGTH}
-              />
-            </View>
-          </View>
-
-          <View style={styles.fieldGroup}>
-            <Text style={styles.inputLabel}>
-              Category <Text style={styles.requiredStar}>*</Text>
-            </Text>
-            {categoriesLoading ? (
-              <View style={styles.inlineStatus}>
-                <ActivityIndicator size="small" color="#2563EB" />
-                <Text style={styles.inlineStatusText}>Loading categories...</Text>
+                  );
+                })}
               </View>
-            ) : categoriesError ? (
-              <View style={styles.inlineStatus}>
-                <Text style={[styles.inlineStatusText, styles.inlineErrorText]}>{categoriesError}</Text>
-                <TouchableOpacity
-                  onPress={retryCategories}
-                  activeOpacity={0.7}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Retry loading categories"
-                >
-                  <Text style={styles.inlineRetryText}>Retry</Text>
-                </TouchableOpacity>
+            ) : rentalTypeTab === 'tools' ? (
+              <View style={styles.subTypeRow}>
+                {TOOL_EQUIPMENT_TYPES.map((et) => {
+                  const selected = draft.equipmentType === et;
+                  return (
+                    <TouchableOpacity
+                      key={et}
+                      style={[styles.pillChip, selected && styles.pillChipActive]}
+                      onPress={() => updateDraft({ equipmentType: et })}
+                    >
+                      <Text style={[styles.pillChipText, selected && styles.pillChipTextActive]}>
+                        {et.charAt(0) + et.slice(1).toLowerCase()}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
-            ) : categoryOptions.length === 0 ? (
-              <Text style={[styles.inlineStatusText, styles.inlineErrorText]}>No rental categories are available yet.</Text>
-            ) : isEdit ? (
-              <OptionChips
-                options={categoryOptions}
-                selected={draft.categoryId}
-                onSelect={(categoryId) => updateDraft({ categoryId })}
-                accessibilityLabel="Category"
-              />
-            ) : (
-              <View>
-                <TouchableOpacity
-                  style={[styles.inputContainer, styles.dropdownField, categoryMenuOpen && styles.dropdownFieldOpen]}
-                  onPress={() => setCategoryMenuOpen((open) => !open)}
-                  activeOpacity={0.7}
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded: categoryMenuOpen }}
-                  accessibilityLabel={`Category, ${selectedCategory?.name ?? 'not selected'}`}
-                >
-                  <Text style={[styles.dropdownText, !selectedCategory && styles.dropdownPlaceholder]}>
-                    {selectedCategory?.name ?? 'Select category'}
-                  </Text>
-                  <Ionicons name={categoryMenuOpen ? 'chevron-up' : 'chevron-down'} size={18} color="#64748B" />
-                </TouchableOpacity>
-                {categoryMenuOpen ? (
-                  <View style={styles.dropdownMenu}>
-                    {categoryOptions.map((option) => {
-                      const isSelected = option.value === draft.categoryId;
-                      return (
-                        <TouchableOpacity
-                          key={option.value}
-                          style={styles.dropdownOption}
-                          onPress={() => {
-                            updateDraft({ categoryId: option.value });
-                            setCategoryMenuOpen(false);
-                          }}
-                          activeOpacity={0.7}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: isSelected }}
-                        >
-                          <Text style={[styles.dropdownOptionText, isSelected && styles.dropdownOptionTextActive]}>
-                            {option.label}
-                          </Text>
-                          {isSelected ? <Ionicons name="checkmark" size={18} color="#2563EB" /> : null}
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                ) : null}
-              </View>
-            )}
-          </View>
+            ) : null}
 
-          {showVehicleFields ? (
-            <View style={styles.fieldGroup}>
-              <Text style={styles.inputLabel}>
-                Vehicle Type <Text style={styles.requiredStar}>*</Text>
+            <View style={[styles.sectionHeaderRow, styles.mt14]}>
+              <Text style={styles.fieldLabel}>
+                Description <Text style={styles.requiredStar}>*</Text>
               </Text>
-              <OptionChips
-                options={VEHICLE_TYPE_OPTIONS}
-                selected={draft.vehicleType}
-                onSelect={(vehicleType) => updateDraft({ vehicleType })}
-                accessibilityLabel="Vehicle type"
-              />
-            </View>
-          ) : null}
-
-          {showEquipmentFields ? (
-            <View style={styles.fieldGroup}>
-              <Text style={styles.inputLabel}>
-                Equipment Type <Text style={styles.requiredStar}>*</Text>
+              <Text style={styles.counterText}>
+                {descLen}/{ADD_RENTAL_DESCRIPTION_MAX}
               </Text>
-              <OptionChips
-                options={EQUIPMENT_TYPE_OPTIONS}
-                selected={draft.equipmentType}
-                onSelect={(equipmentType) => updateDraft({ equipmentType })}
-                accessibilityLabel="Equipment type"
-              />
             </View>
-          ) : null}
-
-          {showVehicleFields ? (
-            <View style={styles.fieldGroup}>
-              <Text style={styles.inputLabel}>
-                Make &amp; Model <Text style={styles.requiredStar}>*</Text>
-              </Text>
-              <View style={styles.inputContainer}>
-                <TextInput
-                  style={styles.textInput}
-                  placeholder="e.g., Honda Dio 110cc"
-                  placeholderTextColor="#94A3B8"
-                  value={draft.makeModel}
-                  onChangeText={(makeModel) => updateDraft({ makeModel })}
-                  maxLength={MAKE_MODEL_MAX_LENGTH}
-                />
-              </View>
-            </View>
-          ) : null}
-
-          <View style={styles.fieldGroup}>
-            <Text style={styles.inputLabel}>
-              Description <Text style={styles.requiredStar}>*</Text>
-            </Text>
-            <View style={[styles.inputContainer, styles.textAreaContainer]}>
-              <TextInput
-                style={styles.textArea}
-                placeholder={
-                  !isEdit
-                    ? 'Describe your item, its condition, and any rules or requirements...'
-                    : showEquipmentFields
-                      ? "Describe the equipment... (rules, what's included, e.g. pegs and carry bag)"
-                      : "Describe the vehicle... (rules, what's included, e.g. helmet)"
-                }
-                placeholderTextColor="#94A3B8"
-                value={draft.description}
-                onChangeText={(description) => updateDraft({ description })}
-                multiline
-                numberOfLines={4}
-                // An existing listing may already have a longer description; never cut it short
-                maxLength={descriptionLimit}
-                textAlignVertical="top"
-              />
-            </View>
-            <Text style={styles.charCounter}>
-              {draft.description.length}/{descriptionLimit}
-            </Text>
-          </View>
-
-          <View style={styles.fieldGroup}>
-            <Text style={styles.inputLabel}>
-              Condition <Text style={styles.requiredStar}>*</Text>
-            </Text>
-            <OptionChips
-              options={conditionOptions}
-              selected={draft.condition}
-              onSelect={(condition) => updateDraft({ condition })}
-              accessibilityLabel="Condition"
+            <TextInput
+              style={[styles.textInput, styles.textArea]}
+              value={draft.description}
+              onChangeText={(val) => updateDraft({ description: val })}
+              placeholder="Condition, best use cases, and pickup notes..."
+              placeholderTextColor="#94A3B8"
+              multiline
+              maxLength={ADD_RENTAL_DESCRIPTION_MAX}
+              textAlignVertical="top"
             />
           </View>
 
-          <View style={styles.fieldGroup}>
-            <Text style={styles.inputLabel}>
-              {isEdit ? 'Rental Price' : `Price per ${PERIOD_NOUNS[draft.rentalPeriod] ?? 'Day'} (LKR)`}{' '}
-              <Text style={styles.requiredStar}>*</Text>
-            </Text>
-            <View style={styles.priceInputContainer}>
-              <View style={styles.currencyBadge}>
-                <Text style={styles.currencyBadgeText}>LKR</Text>
-              </View>
-              <TextInput
-                style={styles.priceInput}
-                placeholder="0"
-                placeholderTextColor="#94A3B8"
-                keyboardType="decimal-pad"
-                value={draft.rentalPrice}
-                onChangeText={handlePriceChange}
-                accessibilityLabel="Rental price in LKR"
-              />
+          {/* 3. Pricing, Deposit & Mileage Limits */}
+          <View style={styles.cardSlate}>
+            <View style={styles.cardHeaderRow}>
+              <Text style={styles.cardTitle}>Pricing & Limits</Text>
+              <Text style={styles.currencyLabel}>Currency: LKR</Text>
             </View>
-            <View style={styles.periodChips}>
-              <OptionChips
-                options={RENTAL_PERIODS}
-                selected={draft.rentalPeriod}
-                onSelect={(rentalPeriod) => updateDraft({ rentalPeriod })}
-                accessibilityLabel="Rental period"
-              />
+
+            <View style={styles.twoColRow}>
+              <View style={styles.colHalf}>
+                <Text style={styles.smallLabel}>
+                  Price per Day <Text style={styles.requiredStar}>*</Text>
+                </Text>
+                <View style={styles.prefixInputWrap}>
+                  <Text style={styles.inputPrefix}>LKR</Text>
+                  <TextInput
+                    style={styles.prefixInput}
+                    value={draft.rentalPrice}
+                    onChangeText={handlePriceChange}
+                    keyboardType="numeric"
+                    placeholder="2000"
+                    placeholderTextColor="#94A3B8"
+                  />
+                </View>
+              </View>
+
+              <View style={styles.colHalf}>
+                <Text style={styles.smallLabel}>Security Deposit</Text>
+                <View style={styles.prefixInputWrap}>
+                  <Text style={styles.inputPrefix}>LKR</Text>
+                  <TextInput
+                    style={styles.prefixInput}
+                    value={securityDeposit}
+                    onChangeText={handleDepositChange}
+                    keyboardType="numeric"
+                    placeholder="5000"
+                    placeholderTextColor="#94A3B8"
+                  />
+                </View>
+              </View>
+            </View>
+
+            {isVehicle ? (
+              <View style={styles.cardDividerSection}>
+                <View style={styles.toggleRow}>
+                  <View style={styles.toggleTextWrap}>
+                    <Text style={styles.toggleTitle}>Daily Mileage Limit</Text>
+                    <Text style={styles.toggleSub}>Set included km/day & extra km fee</Text>
+                  </View>
+                  <Switch
+                    value={mileageLimitEnabled}
+                    onValueChange={setMileageLimitEnabled}
+                    trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
+                    thumbColor="#FFFFFF"
+                  />
+                </View>
+
+                {mileageLimitEnabled ? (
+                  <>
+                    <View style={[styles.twoColRow, styles.mt10]}>
+                      <View style={styles.colHalf}>
+                        <Text style={styles.smallLabel}>Included km / day</Text>
+                        <View style={styles.prefixInputWrap}>
+                          <TextInput
+                            style={[styles.prefixInput, styles.pl10]}
+                            value={includedKmPerDay}
+                            onChangeText={(t) => setIncludedKmPerDay(t.replace(/[^0-9]/g, ''))}
+                            keyboardType="numeric"
+                            placeholder="100"
+                            placeholderTextColor="#94A3B8"
+                          />
+                          <Text style={styles.inputSuffix}>km</Text>
+                        </View>
+                      </View>
+                      <View style={styles.colHalf}>
+                        <Text style={styles.smallLabel}>Extra km charge</Text>
+                        <View style={styles.prefixInputWrap}>
+                          <Text style={styles.inputPrefix}>LKR</Text>
+                          <TextInput
+                            style={styles.prefixInput}
+                            value={extraKmRate}
+                            onChangeText={(t) => setExtraKmRate(t.replace(/[^0-9.]/g, ''))}
+                            keyboardType="numeric"
+                            placeholder="20"
+                            placeholderTextColor="#94A3B8"
+                          />
+                          <Text style={styles.inputSuffix}>/km</Text>
+                        </View>
+                      </View>
+                    </View>
+                    <View style={styles.mileagePreviewPill}>
+                      <Text style={styles.mileagePreviewText}>
+                        {`Renters see: LKR ${formatLkrText(priceNum)}/day (${kmNum} km/day included, +LKR ${formatLkrText(extraKmNum)}/km extra)`}
+                      </Text>
+                    </View>
+                  </>
+                ) : (
+                  <View style={styles.mileagePreviewPill}>
+                    <Text style={styles.mileagePreviewText}>
+                      {`Renters see: LKR ${formatLkrText(priceNum)}/day (Unlimited mileage)`}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            ) : null}
+
+            <View style={[styles.cardDividerSection, styles.twoColRow]}>
+              <View style={styles.colHalf}>
+                <Text style={styles.smallLabel}>Min Rental Days</Text>
+                <TextInput
+                  style={styles.whiteBoxInput}
+                  value={minDays}
+                  onChangeText={(t) => setMinDays(t.replace(/[^0-9]/g, ''))}
+                  keyboardType="numeric"
+                  placeholder="1"
+                />
+              </View>
+              <View style={styles.colHalf}>
+                <Text style={styles.smallLabel}>Max Rental Days</Text>
+                <TextInput
+                  style={styles.whiteBoxInput}
+                  value={maxDays}
+                  onChangeText={(t) => setMaxDays(t.replace(/[^0-9]/g, ''))}
+                  keyboardType="numeric"
+                  placeholder="7"
+                />
+              </View>
             </View>
           </View>
 
-          {!isEdit ? (
-            <View style={styles.fieldGroup}>
-              <Text style={styles.inputLabel}>
-                Security Deposit (LKR) <Text style={styles.optionalTag}>(optional)</Text>
-              </Text>
-              <View style={[styles.priceInputContainer, depositAvailable !== true && styles.disabledField]}>
-                <View style={styles.currencyBadge}>
-                  <Text style={styles.currencyBadgeText}>LKR</Text>
-                </View>
-                <TextInput
-                  style={styles.priceInput}
-                  placeholder="0"
-                  placeholderTextColor="#94A3B8"
-                  keyboardType="decimal-pad"
-                  value={securityDeposit}
-                  onChangeText={handleDepositChange}
-                  editable={depositAvailable === true}
-                  accessibilityLabel="Security deposit in LKR"
-                />
-              </View>
-              <Text style={styles.fieldHint}>
-                {depositAvailable === false
-                  ? 'Not available yet. The security deposit can be added after the next server update.'
-                  : depositAvailable === null
-                    ? 'Checking...'
-                    : 'Shown on your rental page. Leave empty if you do not ask for one.'}
-              </Text>
-            </View>
-          ) : null}
-
-          {!isEdit ? (
-            <View style={styles.fieldGroup}>
-              <Text style={styles.inputLabel}>
-                Availability <Text style={styles.optionalTag}>(optional)</Text>
-              </Text>
-              <TouchableOpacity
-                style={[styles.inputContainer, styles.dropdownField]}
-                onPress={() => setDatePickerVisible(true)}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel={`Availability, ${availabilityLabel ?? 'always available'}`}
-              >
-                <Ionicons name="calendar-outline" size={18} color="#64748B" style={styles.fieldIcon} />
-                <Text style={[styles.dropdownText, !availabilityLabel && styles.dropdownPlaceholder]}>
-                  {availabilityLabel ?? 'Select available dates'}
-                </Text>
-                <Ionicons name="chevron-down" size={18} color="#64748B" />
-              </TouchableOpacity>
-              <Text style={styles.fieldHint}>
-                {availabilityLabel ? 'Renters can only book within these dates.' : 'Leave empty if the item is always available.'}
-              </Text>
-            </View>
-          ) : null}
-
-          {!isEdit ? (
-            <View style={styles.fieldGroup}>
-              <Text style={styles.inputLabel}>
-                Pickup Location <Text style={styles.requiredStar}>*</Text>
-              </Text>
-
-              {showEquipmentFields ? (
-                <>
-                  <View style={styles.inputContainer}>
-                    <Ionicons name="location-outline" size={18} color="#64748B" style={styles.fieldIcon} />
+          {/* 4. Fuel / Return Policy & Vehicle / Item Specs */}
+          <View style={styles.cardWhite}>
+            {isVehicle ? (
+              <>
+                <Text style={styles.cardTitle}>Vehicle Details & Fuel Policy</Text>
+                <View style={[styles.twoColRow, styles.mt10]}>
+                  <View style={styles.colHalf}>
+                    <Text style={styles.smallLabel}>
+                      Brand / Model <Text style={styles.requiredStar}>*</Text>
+                    </Text>
                     <TextInput
-                      style={styles.textInput}
-                      placeholder="Where can the item be picked up?"
+                      style={styles.softInput}
+                      value={draft.makeModel}
+                      onChangeText={(val) => updateDraft({ makeModel: val })}
+                      placeholder="Honda CB150R"
                       placeholderTextColor="#94A3B8"
-                      value={draft.pickupLocation?.pickupLocationName ?? ''}
-                      onChangeText={handlePickupNameChange}
-                      maxLength={PICKUP_NAME_MAX_LENGTH}
-                      autoCapitalize="words"
-                      accessibilityLabel="Pickup location name"
                     />
                   </View>
-                  <Text style={styles.fieldHint}>Where renters collect the equipment.</Text>
-                </>
-              ) : hasPickupLocation ? (
-                <View style={styles.locationCard}>
-                  <View style={styles.locationIconWrap}>
-                    <Ionicons name="location-sharp" size={20} color="#2563EB" />
+                  <View style={styles.colHalf}>
+                    <Text style={styles.smallLabel}>Transmission</Text>
+                    <View style={styles.segmentRow}>
+                      {TRANSMISSIONS.map((tr) => {
+                        const active = transmission === tr;
+                        return (
+                          <TouchableOpacity
+                            key={tr}
+                            style={[styles.segmentBtn, active && styles.segmentBtnActive]}
+                            onPress={() => setTransmission(tr)}
+                          >
+                            <Text style={[styles.segmentBtnText, active && styles.segmentBtnTextActive]}>
+                              {tr}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
                   </View>
-                  <View style={styles.locationTextWrap}>
-                    <Text style={styles.locationName} numberOfLines={2}>
-                      {pickupName}
-                    </Text>
-                    <Text style={styles.locationCoordinates}>{formatCoordinate(pickupCoordinate)}</Text>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.changeLocationBtn}
-                    onPress={openPickupLocation}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel="Change pickup location"
-                  >
-                    <Text style={styles.changeLocationText}>Change</Text>
-                  </TouchableOpacity>
                 </View>
-              ) : (
-                <TouchableOpacity
-                  style={styles.selectLocationBtn}
-                  onPress={openPickupLocation}
-                  activeOpacity={0.8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Select pickup location"
-                >
-                  <Ionicons name="map-outline" size={20} color="#2563EB" style={styles.selectLocationIcon} />
-                  <Text style={styles.selectLocationText}>Select Pickup Location</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          ) : null}
 
-          {showSpecifications ? (
-            <View style={styles.fieldGroup}>
-              <Text style={styles.inputLabel}>
-                Specifications <Text style={styles.optionalTag}>(optional)</Text>
-              </Text>
-              <View style={[styles.inputContainer, styles.textAreaContainer]}>
+                <Text style={[styles.smallLabel, styles.mt12]}>Fuel Policy</Text>
+                <View style={styles.fuelGrid}>
+                  {Object.values(FUEL_POLICIES).map((fp) => {
+                    const active = fuelPolicy === fp.key;
+                    return (
+                      <TouchableOpacity
+                        key={fp.key}
+                        style={[styles.fuelBtn, active && styles.fuelBtnActive]}
+                        onPress={() => setFuelPolicy(fp.key)}
+                      >
+                        <Text style={[styles.fuelBtnText, active && styles.fuelBtnTextActive]}>
+                          {fp.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                <View style={styles.amberHelpBox}>
+                  <Text style={styles.amberHelpText}>{selectedFuelPolicy.help}</Text>
+                </View>
+              </>
+            ) : (
+              <>
+                <Text style={styles.cardTitle}>Item Details & Return Rule</Text>
+                <View style={[styles.twoColRow, styles.mt10]}>
+                  <View style={styles.colHalf}>
+                    <Text style={styles.smallLabel}>Condition</Text>
+                    <View style={styles.subTypeRow}>
+                      {CONDITIONS.map((cond) => {
+                        const active = draft.condition === cond;
+                        return (
+                          <TouchableOpacity
+                            key={cond}
+                            style={[styles.pillChip, active && styles.pillChipActive]}
+                            onPress={() => updateDraft({ condition: cond })}
+                          >
+                            <Text style={[styles.pillChipText, active && styles.pillChipTextActive]}>
+                              {cond}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                  <View style={styles.colHalf}>
+                    <Text style={styles.smallLabel}>Capacity / Spec</Text>
+                    <TextInput
+                      style={styles.softInput}
+                      value={capacitySpec}
+                      onChangeText={setCapacitySpec}
+                      placeholder="e.g., 4 Persons / 1800W"
+                      placeholderTextColor="#94A3B8"
+                    />
+                  </View>
+                </View>
+
+                <Text style={[styles.smallLabel, styles.mt12]}>Return Condition Policy</Text>
                 <TextInput
-                  style={styles.textArea}
-                  placeholder={showEquipmentFields ? 'e.g., sleeps 4, waterproof, 3.2 kg' : 'e.g., 110cc, automatic, fuel not included'}
-                  placeholderTextColor="#94A3B8"
-                  value={draft.specifications}
-                  onChangeText={(specifications) => updateDraft({ specifications })}
-                  multiline
-                  numberOfLines={3}
-                  textAlignVertical="top"
+                  style={styles.amberInput}
+                  value={returnRule}
+                  onChangeText={setReturnRule}
+                  placeholder="Return clean, dry, and packed in carry bag."
+                  placeholderTextColor="#B45309"
                 />
-              </View>
-            </View>
-          ) : null}
+              </>
+            )}
+          </View>
 
-          {!isEdit ? <AssetListEditor showAllErrors={showAssetErrors} style={styles.fieldGroup} /> : null}
+          {/* 5. Free Included Items & Paid Optional Add-ons */}
+          <View style={styles.cardWhite}>
+            <Text style={styles.cardTitle}>Free Included Items</Text>
+            <Text style={styles.cardSubtitle}>Shown with a green FREE badge to renters</Text>
 
-          {!isEdit ? (
-            <View style={styles.approvalRow}>
-              <View style={styles.approvalTextWrap}>
-                <Text style={styles.approvalTitle}>Require approval for each request</Text>
-                <Text style={styles.approvalHint}>Every request needs your approval before it is confirmed.</Text>
+            {isVehicle ? (
+              <View style={styles.helmetQuickBox}>
+                <Text style={styles.helmetQuickLabel}>Free Helmets Included</Text>
+                <View style={styles.helmetBtnsRow}>
+                  {[0, 1, 2].map((count) => {
+                    const active = freeHelmetCount === count;
+                    return (
+                      <TouchableOpacity
+                        key={count}
+                        style={[styles.helmetCountBtn, active && styles.helmetCountBtnActive]}
+                        onPress={() => setFreeHelmetCount(count)}
+                      >
+                        <Text style={[styles.helmetCountText, active && styles.helmetCountTextActive]}>
+                          {count}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
               </View>
-              <Switch
-                value
-                disabled
-                trackColor={{ true: '#93C5FD', false: '#CBD5E1' }}
-                thumbColor="#2563EB"
-                accessibilityLabel="Require approval for each request, always on"
+            ) : null}
+
+            {freeItems.length > 0 ? (
+              <View style={styles.chipsWrap}>
+                {freeItems.map((item, idx) => (
+                  <View key={`${item}-${idx}`} style={styles.freeChip}>
+                    <Text style={styles.freeChipText}>{item}</Text>
+                    <TouchableOpacity onPress={() => handleRemoveFreeItem(idx)} hitSlop={6}>
+                      <Ionicons name="close-circle" size={15} color="#15803D" />
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+
+            <View style={styles.inlineAddRow}>
+              <TextInput
+                style={styles.inlineInput}
+                value={newFreeItem}
+                onChangeText={setNewFreeItem}
+                placeholder="Add free item (e.g., Ground Mat)"
+                placeholderTextColor="#94A3B8"
               />
-            </View>
-          ) : null}
-
-          {!isEdit && showInfoBanner ? (
-            <View style={styles.infoBanner}>
-              <Ionicons name="information-circle" size={20} color="#2563EB" />
-              <Text style={styles.infoBannerText}>Your rental will be visible to all UniMart users after publishing.</Text>
-              <TouchableOpacity onPress={() => setShowInfoBanner(false)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Dismiss">
-                <Ionicons name="close" size={18} color="#64748B" />
+              <TouchableOpacity style={styles.greenAddBtn} onPress={handleAddFreeItem}>
+                <Text style={styles.greenAddBtnText}>Add</Text>
               </TouchableOpacity>
             </View>
-          ) : null}
+
+            {/* Paid Optional Add-ons */}
+            <View style={styles.cardDividerSection}>
+              <Text style={styles.cardTitle}>Paid Optional Add-ons</Text>
+              <Text style={styles.cardSubtitle}>Extra helmets, sleeping bags, mounts, etc.</Text>
+
+              {paidAddons.map((addon) => (
+                <View key={addon.id} style={styles.paidAddonRow}>
+                  <View style={styles.flex}>
+                    <Text style={styles.paidAddonName}>{addon.name}</Text>
+                    <Text style={styles.paidAddonMeta}>
+                      {`LKR ${formatLkrText(addon.pricePerDay)} / day · Max ${addon.maxQty}`}
+                    </Text>
+                  </View>
+                  <TouchableOpacity onPress={() => handleRemovePaidAddon(addon.id)} hitSlop={8}>
+                    <Ionicons name="trash-outline" size={18} color="#EF4444" />
+                  </TouchableOpacity>
+                </View>
+              ))}
+
+              <View style={styles.addAddonCard}>
+                <View style={styles.twoColRow}>
+                  <TextInput
+                    style={[styles.whiteBoxInput, styles.flex2]}
+                    value={newAddonName}
+                    onChangeText={setNewAddonName}
+                    placeholder="Item (e.g., Helmet)"
+                    placeholderTextColor="#94A3B8"
+                  />
+                  <TextInput
+                    style={[styles.whiteBoxInput, styles.flex1]}
+                    value={newAddonPrice}
+                    onChangeText={(t) => setNewAddonPrice(t.replace(/[^0-9.]/g, ''))}
+                    keyboardType="numeric"
+                    placeholder="LKR/day"
+                    placeholderTextColor="#94A3B8"
+                  />
+                </View>
+                <View style={styles.addonBottomRow}>
+                  <View style={styles.maxQtyWrap}>
+                    <Text style={styles.maxQtyLabel}>Max qty:</Text>
+                    <TextInput
+                      style={styles.maxQtyInput}
+                      value={newAddonMax}
+                      onChangeText={(t) => setNewAddonMax(t.replace(/[^0-9]/g, ''))}
+                      keyboardType="numeric"
+                    />
+                  </View>
+                  <TouchableOpacity style={styles.darkAddBtn} onPress={handleAddPaidAddon}>
+                    <Text style={styles.darkAddBtnText}>+ Add Extra</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </View>
+
+          {/* 6. Availability & Pickup Location */}
+          <View style={styles.section}>
+            {!isEdit ? (
+              <>
+                <View style={styles.sectionHeaderRow}>
+                  <Text style={styles.fieldLabel}>Blocked / Unavailable Dates</Text>
+                  <TouchableOpacity onPress={() => setCalendarOpen((prev) => !prev)}>
+                    <Text style={styles.linkText}>{calendarOpen ? 'Hide Calendar' : 'Edit Calendar'}</Text>
+                  </TouchableOpacity>
+                </View>
+                {!calendarOpen ? (
+                  <TouchableOpacity
+                    style={styles.availSummaryBox}
+                    onPress={() => setCalendarOpen(true)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.availSummaryText}>
+                      {blockedDates.length === 0
+                        ? 'All upcoming dates open (0 blocked)'
+                        : `${blockedDates.length} ${blockedDates.length === 1 ? 'date' : 'dates'} blocked`}
+                    </Text>
+                    <Ionicons name="calendar-outline" size={18} color="#64748B" />
+                  </TouchableOpacity>
+                ) : (
+                  <ProviderBlockedDatesCalendar
+                    blockedDates={blockedDates}
+                    onChange={setBlockedDates}
+                  />
+                )}
+              </>
+            ) : null}
+
+            <Text style={[styles.fieldLabel, styles.mt14]}>
+              Pickup Location <Text style={styles.requiredStar}>*</Text>
+            </Text>
+            <View style={styles.locationInputWrap}>
+              <Ionicons name="location-outline" size={18} color="#94A3B8" />
+              <TextInput
+                style={styles.locationInput}
+                value={draft.pickupLocation?.pickupLocationName || ''}
+                onChangeText={handlePickupNameChange}
+                placeholder="Where can the item be picked up?"
+                placeholderTextColor="#94A3B8"
+              />
+            </View>
+
+            {isVehicle && !isEdit ? (
+              <TouchableOpacity
+                style={styles.mapPickerBtn}
+                onPress={() => router.push('/pickRentalLocation')}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="map-outline" size={16} color="#2563EB" />
+                <Text style={styles.mapPickerBtnText}>
+                  {pickupCoordinate
+                    ? `Pinned: ${formatCoordinate(pickupCoordinate.latitude)}, ${formatCoordinate(pickupCoordinate.longitude)}`
+                    : 'Pin exact pickup spot on Map (Optional)'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+
+            {/* Approval Toggle */}
+            <View style={[styles.toggleRow, styles.mt14]}>
+              <View style={styles.toggleTextWrap}>
+                <Text style={styles.toggleTitle}>Require approval for each request</Text>
+                <Text style={styles.toggleSub}>Review renter profile before confirming</Text>
+              </View>
+              <Switch
+                value={requireApproval}
+                onValueChange={setRequireApproval}
+                trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
+                thumbColor="#FFFFFF"
+              />
+            </View>
+
+            {showInfoBanner ? (
+              <View style={styles.blueNoticeBox}>
+                <Ionicons name="information-circle-outline" size={18} color="#2563EB" />
+                <Text style={styles.blueNoticeText}>
+                  Your rental will be visible to all UniMart users after publishing.
+                </Text>
+                <TouchableOpacity onPress={() => setShowInfoBanner(false)} hitSlop={6}>
+                  <Ionicons name="close" size={16} color="#60A5FA" />
+                </TouchableOpacity>
+              </View>
+            ) : null}
+          </View>
         </ScrollView>
+
+        {/* Sticky Bottom Action Bar */}
+        <View style={styles.footer}>
+          {isEdit ? (
+            <>
+              <TouchableOpacity
+                style={styles.secondaryFooterBtn}
+                onPress={handleBack}
+                disabled={isSubmitting}
+              >
+                <Text style={styles.secondaryFooterText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.primaryFooterBtn, isSubmitting && styles.disabledBtn]}
+                onPress={handleSaveChanges}
+                disabled={isSubmitting}
+              >
+                {isSubmitting ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.primaryFooterText}>Save Changes</Text>
+                )}
+              </TouchableOpacity>
+            </>
+          ) : (
+            <>
+              <TouchableOpacity
+                style={styles.secondaryFooterBtn}
+                onPress={handleSaveDraft}
+                disabled={isSubmitting}
+              >
+                <Text style={styles.secondaryFooterText}>Save as Draft</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.primaryFooterBtn, isSubmitting && styles.disabledBtn]}
+                onPress={handlePublish}
+                disabled={isSubmitting}
+              >
+                {isSubmitting ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.primaryFooterText}>Publish Rental</Text>
+                )}
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
       </KeyboardAvoidingView>
 
-      {!isEdit ? (
-        <RentalDateRangeModal
-          visible={datePickerVisible}
-          onClose={() => setDatePickerVisible(false)}
-          onApply={(period) => setAvailability(availabilityFromPicker(period))}
-          startDate={fromDateKey(availability.availableFrom)}
-          endDate={fromDateKey(availability.availableUntil)}
-          title="Available Dates"
-          showTimes={false}
-          validatePeriod={(start, end) => validateAvailabilityRange(start, end)}
-        />
-      ) : null}
-
-      <View style={styles.bottomBar}>
-        {!isEdit ? (
-          <TouchableOpacity
-            style={styles.draftBtn}
-            onPress={handleSaveDraft}
-            disabled={isSubmitting}
-            activeOpacity={0.85}
-            accessibilityRole="button"
-            accessibilityLabel="Save as draft"
-          >
-            <Text style={styles.draftBtnText}>Save as Draft</Text>
-          </TouchableOpacity>
-        ) : null}
-        <TouchableOpacity
-          style={[styles.publishBtn, isSubmitting && styles.publishBtnBusy]}
-          onPress={isEdit ? handleSaveChanges : handlePublish}
-          disabled={isSubmitting}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: isSubmitting, busy: isSubmitting }}
-          accessibilityLabel={isSubmitting ? (isEdit ? 'Saving changes' : 'Publishing rental') : submitLabel}
-        >
-          {isSubmitting ? (
-            <View style={styles.busyRow}>
-              <ActivityIndicator size="small" color="#FFFFFF" />
-              <Text style={[styles.publishBtnText, styles.busyText]}>{isEdit ? 'Saving...' : 'Publishing...'}</Text>
+      {/* Renter Preview Modal */}
+      <Modal
+        visible={previewVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPreviewVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Renter Listing Preview</Text>
+              <TouchableOpacity
+                style={styles.modalCloseBtn}
+                onPress={() => setPreviewVisible(false)}
+              >
+                <Ionicons name="close" size={18} color="#475569" />
+              </TouchableOpacity>
             </View>
-          ) : (
-            <Text style={styles.publishBtnText}>{submitLabel}</Text>
-          )}
-        </TouchableOpacity>
-      </View>
+            <ScrollView style={styles.modalBody} showsVerticalScrollIndicator={false}>
+              {photos[0]?.uri ? (
+                <Image source={{ uri: photos[0].uri }} style={styles.previewImage} />
+              ) : (
+                <View style={styles.previewImagePlaceholder}>
+                  <Ionicons name="image-outline" size={32} color="#94A3B8" />
+                  <Text style={styles.previewPlaceholderText}>No cover photo yet</Text>
+                </View>
+              )}
+
+              <Text style={styles.previewTitle}>{draft.title.trim() || 'Untitled Rental'}</Text>
+              <Text style={styles.previewPrice}>
+                {`LKR ${formatLkrText(priceNum)} / day`}
+                {isVehicle && mileageLimitEnabled ? ` · ${kmNum} km/day included` : ''}
+              </Text>
+              <Text style={styles.previewMeta}>
+                {`Deposit: ${securityDeposit ? `LKR ${formatLkrText(securityDeposit)}` : 'None'} · Min ${minDays || 1}–${maxDays || 7} days`}
+              </Text>
+
+              {freeItems.length > 0 ? (
+                <View style={styles.previewSection}>
+                  <Text style={styles.previewSectionTitle}>Included Free</Text>
+                  <Text style={styles.previewSectionBody}>{freeItems.join(' · ')}</Text>
+                </View>
+              ) : null}
+
+              {paidAddons.length > 0 ? (
+                <View style={styles.previewSection}>
+                  <Text style={styles.previewSectionTitle}>Optional Add-ons</Text>
+                  {paidAddons.map((a) => (
+                    <Text key={a.id} style={styles.previewSectionBody}>
+                      {`• ${a.name}: +LKR ${formatLkrText(a.pricePerDay)}/day (max ${a.maxQty})`}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+
+              <View style={styles.previewSection}>
+                <Text style={styles.previewSectionTitle}>
+                  {isVehicle ? selectedFuelPolicy.title : 'Return Policy'}
+                </Text>
+                <Text style={styles.previewSectionBody}>
+                  {isVehicle ? selectedFuelPolicy.help : returnRule || 'Standard return condition'}
+                </Text>
+              </View>
+
+              <View style={styles.previewSection}>
+                <Text style={styles.previewSectionTitle}>Pickup Location</Text>
+                <Text style={styles.previewSectionBody}>{pickupName || 'Not specified yet'}</Text>
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-  },
+  safeArea: { flex: 1, backgroundColor: '#FFFFFF' },
+  flex: { flex: 1 },
+  flex1: { flex: 1 },
+  flex2: { flex: 2 },
+  centered: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, gap: 12 },
+  loadingText: { fontSize: 14, color: '#64748B', fontWeight: '500' },
+  errorText: { fontSize: 14, color: '#DC2626', textAlign: 'center', fontWeight: '600' },
+  primaryBtn: { backgroundColor: '#2563EB', paddingHorizontal: 20, paddingVertical: 10, borderRadius: 10 },
+  primaryBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+
   header: {
-    height: 56,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
-  },
-  backButton: {
-    padding: 6,
-    marginLeft: -6,
-  },
-  headerTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  headerRightPlaceholder: {
-    width: 36,
-  },
-  headerDraftButton: {
-    minWidth: 36,
-    alignItems: 'flex-end',
-  },
-  headerDraftText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#2563EB',
-  },
-  sectionHint: {
-    fontSize: 12,
-    color: '#64748B',
-    marginTop: -4,
-    marginBottom: 10,
-  },
-  photoRow: {
-    gap: 10,
-    paddingRight: 4,
-  },
-  photoTile: {
-    width: 84,
-    height: 84,
-    borderRadius: 10,
-    overflow: 'hidden',
-    backgroundColor: '#F1F5F9',
-  },
-  photoImage: {
-    width: '100%',
-    height: '100%',
-  },
-  photoOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  photoRemove: {
-    position: 'absolute',
-    top: 4,
-    right: 4,
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: 'rgba(15, 23, 42, 0.7)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  coverBadge: {
-    position: 'absolute',
-    left: 4,
-    bottom: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    backgroundColor: 'rgba(37, 99, 235, 0.9)',
-  },
-  coverBadgeText: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  addPhotoTile: {
-    width: 84,
-    height: 84,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-    borderColor: '#93C5FD',
-    backgroundColor: '#F8FAFC',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  addPhotoText: {
-    marginTop: 2,
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#2563EB',
-  },
-  dropdownField: {
-    justifyContent: 'space-between',
-  },
-  dropdownFieldOpen: {
-    borderColor: '#2563EB',
-  },
-  dropdownText: {
-    flex: 1,
-    fontSize: 15,
-    color: '#0F172A',
-  },
-  dropdownPlaceholder: {
-    color: '#94A3B8',
-  },
-  dropdownMenu: {
-    marginTop: 6,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 10,
-    backgroundColor: '#FFFFFF',
-    overflow: 'hidden',
-  },
-  dropdownOption: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 13,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderColor: '#E2E8F0',
-  },
-  dropdownOptionText: {
-    fontSize: 15,
-    color: '#0F172A',
-  },
-  dropdownOptionTextActive: {
-    color: '#2563EB',
-    fontWeight: '600',
-  },
-  fieldIcon: {
-    marginRight: 8,
-  },
-  disabledField: {
-    backgroundColor: '#F8FAFC',
-    opacity: 0.7,
-  },
-  approvalRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
     paddingVertical: 12,
-    marginBottom: 14,
-    borderTopWidth: 1,
     borderBottomWidth: 1,
-    borderColor: '#F1F5F9',
-  },
-  approvalTextWrap: {
-    flex: 1,
-    marginRight: 12,
-  },
-  approvalTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#0F172A',
-  },
-  approvalHint: {
-    fontSize: 12,
-    color: '#64748B',
-    marginTop: 2,
-  },
-  infoBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    padding: 12,
-    borderRadius: 10,
-    backgroundColor: '#EFF6FF',
-  },
-  infoBannerText: {
-    flex: 1,
-    fontSize: 13,
-    color: '#1E3A8A',
-  },
-  draftBtn: {
-    flex: 1,
-    marginRight: 10,
-    borderRadius: 8,
-    borderWidth: 1.5,
-    borderColor: '#2563EB',
-    paddingVertical: 13,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  draftBtnText: {
-    color: '#2563EB',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  keyboardAvoid: {
-    flex: 1,
-  },
-  scrollContainer: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 40,
-  },
-  fieldGroup: {
-    marginBottom: 18,
-  },
-  inputLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#0F172A',
-    marginBottom: 8,
-  },
-  requiredStar: {
-    color: '#EF4444',
-  },
-  optionalTag: {
-    fontSize: 12,
-    fontWeight: '400',
-    color: '#94A3B8',
-  },
-  inputContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 10,
+    borderBottomColor: '#F1F5F9',
     backgroundColor: '#FFFFFF',
-    paddingHorizontal: 14,
-    minHeight: 48,
   },
-  textInput: {
-    flex: 1,
-    fontSize: 15,
-    color: '#0F172A',
-    paddingVertical: 10,
-  },
-  textAreaContainer: {
-    minHeight: 115,
-    alignItems: 'flex-start',
-    paddingVertical: 10,
-  },
-  textArea: {
-    flex: 1,
-    fontSize: 15,
-    color: '#0F172A',
-    width: '100%',
-    minHeight: 95,
-  },
-  charCounter: {
-    fontSize: 12,
-    color: '#94A3B8',
-    textAlign: 'right',
-    marginTop: 4,
-  },
-  fieldHint: {
-    fontSize: 12,
-    color: '#64748B',
-    marginTop: 4,
-  },
-  chipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  chip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 20,
-    backgroundColor: '#F1F5F9',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  chipActive: {
-    backgroundColor: '#EFF6FF',
-    borderColor: '#2563EB',
-  },
-  chipText: {
-    fontSize: 13,
-    color: '#64748B',
-    fontWeight: '500',
-  },
-  chipTextActive: {
-    color: '#2563EB',
-    fontWeight: '600',
-  },
-  priceInputContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 10,
-    backgroundColor: '#FFFFFF',
-    overflow: 'hidden',
-  },
-  currencyBadge: {
-    backgroundColor: '#F1F5F9',
-    paddingHorizontal: 16,
-    height: 48,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRightWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  currencyBadgeText: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  priceInput: {
-    flex: 1,
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#0F172A',
-    paddingHorizontal: 14,
-    height: 48,
-  },
-  periodChips: {
-    marginTop: 10,
-  },
-  selectLocationBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 52,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-    borderColor: '#93C5FD',
-    backgroundColor: '#F8FAFC',
-  },
-  selectLocationIcon: {
-    marginRight: 8,
-  },
-  selectLocationText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#2563EB',
-  },
-  locationCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 12,
-    borderRadius: 10,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  locationIconWrap: {
+  headerIconBtn: {
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#EFF6FF',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 12,
+    backgroundColor: '#F8FAFC',
   },
-  locationTextWrap: {
-    flex: 1,
+  headerCenter: { alignItems: 'center' },
+  headerTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A' },
+  headerSubtitle: { fontSize: 11, fontWeight: '600', color: '#94A3B8' },
+  previewBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: '#EFF6FF',
   },
-  locationName: {
+  previewBtnText: { fontSize: 12, fontWeight: '700', color: '#2563EB' },
+
+  scroll: { flex: 1, backgroundColor: '#FFFFFF' },
+  scrollContent: { padding: 16, paddingBottom: 32, gap: 18 },
+
+  draftBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  draftBannerText: { flex: 1, fontSize: 12, color: '#1E3A8A', fontWeight: '500' },
+  draftBannerAction: { fontSize: 12, fontWeight: '700', color: '#2563EB' },
+
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  errorBannerText: { flex: 1, fontSize: 12, color: '#991B1B' },
+  errorBannerRetry: { fontSize: 12, fontWeight: '700', color: '#DC2626', marginLeft: 8 },
+
+  section: { gap: 4 },
+  sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 },
+  sectionLabel: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
+  fieldLabel: { fontSize: 12, fontWeight: '700', color: '#1E293B', marginBottom: 6 },
+  smallLabel: { fontSize: 11, fontWeight: '600', color: '#334155', marginBottom: 5 },
+  requiredStar: { color: '#E11D48' },
+  counterText: { fontSize: 11, color: '#64748B', fontWeight: '600' },
+
+  photoStrip: { flexDirection: 'row', gap: 10, paddingVertical: 2 },
+  addPhotoTile: {
+    width: 82,
+    height: 82,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  addPhotoText: { fontSize: 11, fontWeight: '600', color: '#64748B' },
+  photoThumbWrap: { width: 82, height: 82, borderRadius: 14, overflow: 'hidden', position: 'relative' },
+  photoThumb: { width: '100%', height: '100%' },
+  coverBadge: {
+    position: 'absolute',
+    bottom: 4,
+    left: 4,
+    backgroundColor: 'rgba(15, 23, 42, 0.78)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  coverBadgeText: { fontSize: 9, fontWeight: '700', color: '#FFFFFF' },
+  photoOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15,23,42,0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoFailedOverlay: { backgroundColor: 'rgba(220,38,38,0.72)' },
+  photoRetryText: { color: '#FFFFFF', fontSize: 10, fontWeight: '700', marginTop: 2 },
+  removePhotoBtn: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: 'rgba(15, 23, 42, 0.75)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  textInput: {
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     fontSize: 14,
-    fontWeight: '600',
+    fontWeight: '500',
     color: '#0F172A',
   },
-  locationCoordinates: {
-    fontSize: 12,
-    color: '#64748B',
-    marginTop: 2,
-  },
-  changeLocationBtn: {
-    paddingVertical: 6,
-    paddingHorizontal: 10,
-    marginLeft: 8,
-  },
-  changeLocationText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#2563EB',
-  },
-  bottomBar: {
-    flexDirection: 'row',
-    paddingHorizontal: 16,
+  textArea: { minHeight: 84, fontSize: 13, lineHeight: 19 },
+  mt10: { marginTop: 10 },
+  mt12: { marginTop: 12 },
+  mt14: { marginTop: 14 },
+  mb4: { marginBottom: 4 },
+  pl10: { paddingLeft: 10 },
+
+  typeGrid: { flexDirection: 'row', gap: 8 },
+  typeCard: {
+    flex: 1,
     paddingVertical: 12,
-    backgroundColor: '#FFFFFF',
-    borderTopWidth: 1,
+    paddingHorizontal: 6,
+    borderRadius: 12,
+    borderWidth: 1,
     borderColor: '#E2E8F0',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -3 },
-    shadowOpacity: 0.05,
-    shadowRadius: 5,
-    elevation: 8,
-  },
-  publishBtn: {
-    flex: 1,
-    backgroundColor: '#2563EB',
-    borderRadius: 8,
-    paddingVertical: 14,
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
-    justifyContent: 'center',
   },
-  publishBtnBusy: {
-    backgroundColor: '#60A5FA',
+  typeCardActive: {
+    borderColor: '#2563EB',
+    backgroundColor: '#EFF6FF',
   },
-  busyRow: {
+  typeCardDisabled: { opacity: 0.45 },
+  typeCardTitle: { fontSize: 12, fontWeight: '700', color: '#0F172A' },
+  typeCardTitleActive: { color: '#1D4ED8' },
+  typeCardSub: { fontSize: 10, color: '#64748B', marginTop: 1 },
+
+  subTypeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 },
+  pillChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+  },
+  pillChipActive: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
+  pillChipText: { fontSize: 11, fontWeight: '600', color: '#475569' },
+  pillChipTextActive: { color: '#1D4ED8' },
+
+  cardSlate: {
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 12,
+  },
+  cardWhite: {
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  cardHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  cardTitle: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
+  cardSubtitle: { fontSize: 11, color: '#64748B', marginTop: 2, marginBottom: 10 },
+  currencyLabel: { fontSize: 11, fontWeight: '600', color: '#64748B' },
+
+  twoColRow: { flexDirection: 'row', gap: 10 },
+  colHalf: { flex: 1 },
+  prefixInputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 10,
   },
-  busyText: {
-    marginLeft: 8,
-  },
-  centered: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 32,
-  },
-  statusTitle: {
-    marginTop: 12,
-    fontSize: 17,
+  inputPrefix: { fontSize: 11, fontWeight: '700', color: '#94A3B8', marginRight: 4 },
+  inputSuffix: { fontSize: 11, fontWeight: '600', color: '#94A3B8', marginLeft: 4 },
+  prefixInput: { flex: 1, paddingVertical: 9, fontSize: 14, fontWeight: '700', color: '#0F172A' },
+  whiteBoxInput: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 13,
     fontWeight: '700',
     color: '#0F172A',
-    textAlign: 'center',
   },
-  statusText: {
-    marginTop: 8,
-    fontSize: 14,
-    color: '#64748B',
-    textAlign: 'center',
-  },
-  retryButton: {
-    marginTop: 20,
-    backgroundColor: '#2563EB',
-    borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 32,
-  },
-  retryButtonText: {
-    fontSize: 15,
+  softInput: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 12,
     fontWeight: '600',
-    color: '#FFFFFF',
+    color: '#0F172A',
   },
-  inlineStatus: {
+
+  cardDividerSection: { paddingTop: 12, borderTopWidth: 1, borderTopColor: '#E2E8F0', marginTop: 12 },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  toggleTextWrap: { flex: 1 },
+  toggleTitle: { fontSize: 12, fontWeight: '700', color: '#0F172A' },
+  toggleSub: { fontSize: 11, color: '#64748B', marginTop: 1 },
+
+  mileagePreviewPill: {
+    marginTop: 10,
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  mileagePreviewText: { fontSize: 11, fontWeight: '600', color: '#1D4ED8' },
+
+  segmentRow: { flexDirection: 'row', gap: 6 },
+  segmentBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+    alignItems: 'center',
+  },
+  segmentBtnActive: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
+  segmentBtnText: { fontSize: 12, fontWeight: '600', color: '#475569' },
+  segmentBtnTextActive: { color: '#1D4ED8', fontWeight: '700' },
+
+  fuelGrid: { flexDirection: 'row', gap: 6 },
+  fuelBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    paddingHorizontal: 6,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+    alignItems: 'center',
+  },
+  fuelBtnActive: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
+  fuelBtnText: { fontSize: 11, fontWeight: '700', color: '#475569', textAlign: 'center' },
+  fuelBtnTextActive: { color: '#1D4ED8' },
+  amberHelpBox: {
+    marginTop: 8,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  amberHelpText: { fontSize: 11, color: '#92400E', lineHeight: 16 },
+  amberInput: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 12,
+    fontWeight: '500',
+    color: '#78350F',
+  },
+
+  helmetQuickBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    marginBottom: 10,
+  },
+  helmetQuickLabel: { fontSize: 12, fontWeight: '700', color: '#064E3B' },
+  helmetBtnsRow: { flexDirection: 'row', gap: 6 },
+  helmetCountBtn: {
+    width: 32,
+    height: 28,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  helmetCountBtnActive: { backgroundColor: '#059669', borderColor: '#059669' },
+  helmetCountText: { fontSize: 12, fontWeight: '700', color: '#065F46' },
+  helmetCountTextActive: { color: '#FFFFFF' },
+
+  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 },
+  freeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  freeChipText: { fontSize: 11, fontWeight: '700', color: '#065F46' },
+
+  inlineAddRow: { flexDirection: 'row', gap: 8 },
+  inlineInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 12,
+    color: '#0F172A',
+  },
+  greenAddBtn: {
+    backgroundColor: '#059669',
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  greenAddBtnText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
+
+  paidAddonRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginBottom: 8,
+  },
+  paidAddonName: { fontSize: 12, fontWeight: '700', color: '#0F172A' },
+  paidAddonMeta: { fontSize: 11, color: '#64748B', marginTop: 1 },
+
+  addAddonCard: {
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
     gap: 8,
   },
-  inlineStatusText: {
-    fontSize: 13,
-    color: '#64748B',
-  },
-  inlineErrorText: {
-    color: '#B91C1C',
-  },
-  inlineRetryText: {
-    fontSize: 13,
+  addonBottomRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  maxQtyWrap: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  maxQtyLabel: { fontSize: 12, color: '#475569' },
+  maxQtyInput: {
+    width: 44,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 8,
+    paddingVertical: 4,
+    textAlign: 'center',
+    fontSize: 12,
     fontWeight: '700',
-    color: '#2563EB',
+    color: '#0F172A',
   },
-  publishBtnText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '700',
+  darkAddBtn: {
+    backgroundColor: '#0F172A',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
   },
+  darkAddBtnText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
+
+  linkText: { fontSize: 12, fontWeight: '700', color: '#2563EB' },
+  availSummaryBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+  },
+  availSummaryText: { fontSize: 12, fontWeight: '600', color: '#334155' },
+
+  locationInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+  },
+  locationInput: { flex: 1, paddingVertical: 11, fontSize: 13, fontWeight: '500', color: '#0F172A' },
+  mapPickerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+    paddingVertical: 6,
+  },
+  mapPickerBtnText: { fontSize: 12, fontWeight: '600', color: '#2563EB' },
+
+  blueNoticeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 14,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  blueNoticeText: { flex: 1, fontSize: 12, color: '#1E3A8A', lineHeight: 17 },
+
+  footer: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
+  },
+  secondaryFooterBtn: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#2563EB',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryFooterText: { fontSize: 14, fontWeight: '700', color: '#2563EB' },
+  primaryFooterBtn: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: 12,
+    backgroundColor: '#2563EB',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryFooterText: { fontSize: 14, fontWeight: '700', color: '#FFFFFF' },
+  disabledBtn: { opacity: 0.6 },
+
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 18,
+    maxHeight: '85%',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  modalTitle: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
+  modalCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalBody: { paddingTop: 14 },
+  previewImage: { width: '100%', height: 180, borderRadius: 14, marginBottom: 12 },
+  previewImagePlaceholder: {
+    width: '100%',
+    height: 140,
+    borderRadius: 14,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  previewPlaceholderText: { fontSize: 12, color: '#94A3B8', marginTop: 4 },
+  previewTitle: { fontSize: 17, fontWeight: '800', color: '#0F172A' },
+  previewPrice: { fontSize: 14, fontWeight: '700', color: '#2563EB', marginTop: 4 },
+  previewMeta: { fontSize: 12, color: '#64748B', marginTop: 2 },
+  previewSection: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+  },
+  previewSectionTitle: { fontSize: 12, fontWeight: '700', color: '#0F172A', marginBottom: 3 },
+  previewSectionBody: { fontSize: 12, color: '#475569', lineHeight: 18 },
 });

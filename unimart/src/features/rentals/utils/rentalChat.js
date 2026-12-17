@@ -19,17 +19,7 @@ export function formatMessageTime(value) {
   return date ? date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
 }
 
-/** "Today", "Yesterday" or "Mon, Dec 14" for the day separator above a group of messages */
-export function formatMessageDay(value, now = new Date()) {
-  const date = toDate(value);
-  if (!date) return '';
-  const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const days = Math.round((startOf(now) - startOf(date)) / 86400000);
-  if (days === 0) return 'Today';
-  if (days === 1) return 'Yesterday';
-  const sameYear = date.getFullYear() === now.getFullYear();
-  return date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
-}
+export { buildChatRows, formatMessageDay } from '../../chat/chatRows';
 
 /** "May 5 – May 7 · LKR 7,500" for the booking strip at the top of the chat */
 export function formatChatBookingLine(booking) {
@@ -47,24 +37,6 @@ export function mergeMessages(current, incoming) {
   const byId = new Map(current.map((message) => [message.id, message]));
   for (const message of incoming) byId.set(message.id, message);
   return [...byId.values()].sort((a, b) => a.id - b.id);
-}
-
-/**
- * The list rows: a day label before the first message of each day, then the messages.
- * Each row is { type: 'day', key, label } or { type: 'message', key, message }.
- */
-export function buildChatRows(messages, now = new Date()) {
-  const rows = [];
-  let lastDay = null;
-  for (const message of messages) {
-    const label = formatMessageDay(message.createdAt, now);
-    if (label && label !== lastDay) {
-      rows.push({ type: 'day', key: `day-${message.id}`, label });
-      lastDay = label;
-    }
-    rows.push({ type: 'message', key: `m-${message.id}`, message });
-  }
-  return rows;
 }
 
 // Report reasons shown in the chat's report form (keys match the backend)

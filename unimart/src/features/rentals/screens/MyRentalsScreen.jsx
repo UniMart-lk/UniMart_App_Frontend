@@ -1,8 +1,8 @@
+import Image from '../../../components/AppImage';
 import React, { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Image,
   RefreshControl,
   StyleSheet,
   Text,
@@ -13,7 +13,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import BottomNav from '../../../components/BottomNav';
 import { getMyRentalListings } from '../services/rentalService';
 
 export default function MyRentalsScreen() {
@@ -50,7 +49,7 @@ export default function MyRentalsScreen() {
       onPress={() => router.push({ pathname: '/rentalDetails', params: { id: String(item.id) } })}
     >
       {item.primaryImageUrl ? (
-        <Image source={{ uri: item.primaryImageUrl }} style={styles.image} />
+        <Image rental source={{ uri: item.primaryImageUrl }} style={styles.image} />
       ) : (
         <View style={[styles.image, styles.imageFallback]}>
           <Ionicons name="car-outline" size={28} color="#64748B" />
@@ -68,7 +67,7 @@ export default function MyRentalsScreen() {
   );
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
       <View style={styles.header}>
         <TouchableOpacity style={styles.backButton} onPress={() => router.back()} accessibilityLabel="Go back">
@@ -109,7 +108,6 @@ export default function MyRentalsScreen() {
           }
         />
       )}
-      <BottomNav activeTab="rentals" />
     </SafeAreaView>
   );
 }

@@ -1,10 +1,11 @@
+import RentalReviewAction from '../../features/rentals/components/RentalReviewAction';
+import Image from '../../components/AppImage';
 import React, { useState, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   FlatList,
-  Image,
   TouchableOpacity,
   TextInput,
   Modal,
@@ -19,7 +20,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import BottomNav from '@/components/BottomNav';
 import { useChat } from '@/features/chat/ChatContext';
 import BookRentalModal from '@/features/rentals/components/BookRentalModal';
 import bookingService from '@/services/bookingService';
@@ -182,6 +182,7 @@ function normalizeBooking(b) {
     status,
     pickupLocation,
     host: {
+      id: provider.id ?? provider.userId ?? b.providerId ?? null,
       name: providerName,
       role: 'Verified Campus Provider',
       phone: provider.contactNumber || providerProfile.contactNumber || b.host?.phone || '',
@@ -275,11 +276,10 @@ function getStatusBadge(status) {
 
 export default function MyBookingsScreen({
   onBack,
-  onNavigate,
   initialSection = 'bookings',
 }) {
   const router = useRouter();
-  const { createOrGetConversation } = useChat();
+  const { openBookingChat } = useChat();
 
   // Main section toggle: 'bookings' (items I booked) vs 'listings' (my published items)
   const [activeSection, setActiveSection] = useState(initialSection);
@@ -467,29 +467,15 @@ export default function MyBookingsScreen({
     }
   };
 
-  const handleContactHost = (hostName, booking) => {
-    const target = booking || selectedBooking;
-    if (selectedBooking) {
+  const handleContactHost = async (booking) => {
+    if (!booking?.id) return;
+    try {
+      const id = await openBookingChat(booking.id);
       setSelectedBooking(null);
+      router.push({ pathname: '/chat/[id]', params: { id } });
+    } catch (error) {
+      Alert.alert('Chat unavailable', error.message);
     }
-    const convId = createOrGetConversation({
-      name: hostName,
-      role: 'seller',
-      badge: 'Rental Provider',
-      isVerified: true,
-      avatar: target?.host?.avatar,
-      item: target
-        ? {
-            id: target.rentalListingId || target.id,
-            title: target.title,
-            price: `LKR ${target.pricePerDay.toLocaleString('en-US')} / day`,
-            category: 'Rental',
-            image: target.image,
-            location: target.pickupLocation,
-          }
-        : null,
-    });
-    router.push({ pathname: '/chat/[id]', params: { id: convId } });
   };
 
   const handleCallHost = async (phoneNumber) => {
@@ -596,7 +582,7 @@ export default function MyBookingsScreen({
 
         {/* Card Body: Thumbnail & Details */}
         <View style={styles.cardBody}>
-          <Image source={{ uri: item.image }} style={styles.itemImage} />
+          <Image rental source={{ uri: item.image }} style={styles.itemImage} />
 
           <View style={styles.itemInfo}>
             <View style={styles.categoryPill}>
@@ -659,7 +645,7 @@ export default function MyBookingsScreen({
           <View style={styles.actionButtonsRow}>
             <TouchableOpacity
               style={styles.secondaryButton}
-              onPress={() => handleContactHost(item.host.name, item)}
+              onPress={() => handleContactHost(item)}
               accessibilityRole="button"
               accessibilityLabel={`Contact ${item.host.name}`}
             >
@@ -745,7 +731,7 @@ export default function MyBookingsScreen({
         </View>
 
         <View style={styles.cardBody}>
-          <Image source={{ uri: item.image }} style={styles.itemImage} />
+          <Image rental source={{ uri: item.image }} style={styles.itemImage} />
           <View style={styles.itemInfo}>
             <Text style={styles.itemTitle} numberOfLines={2}>
               {item.title}
@@ -1060,14 +1046,14 @@ export default function MyBookingsScreen({
             ListHeaderComponent={
               <TouchableOpacity
                 style={styles.providerRequestsBanner}
-                onPress={() => router.push('/providerBookings')}
+                onPress={() => router.push('/bookingRequests')}
                 activeOpacity={0.85}
               >
                 <View style={styles.providerRequestsIcon}>
                   <Ionicons name="clipboard-outline" size={20} color={COLORS.primary} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.providerRequestsTitle}>Incoming Rental Requests</Text>
+                  <Text style={styles.providerRequestsTitle}>Rental Bookings</Text>
                   <Text style={styles.providerRequestsSubtitle}>
                     Accept, reject, or complete student bookings on your listings
                   </Text>
@@ -1098,11 +1084,6 @@ export default function MyBookingsScreen({
         )}
       </View>
 
-      {/* 6. BOTTOM NAVIGATION */}
-      <BottomNav
-        activeTab="rentals"
-        setActiveTab={onNavigate ? (tab) => onNavigate(tab) : undefined}
-      />
 
       {/* 7. BOOKING DETAILS MODAL */}
       <Modal
@@ -1166,7 +1147,7 @@ export default function MyBookingsScreen({
 
                   {/* Item Summary Card */}
                   <View style={styles.modalItemCard}>
-                    <Image
+                    <Image rental
                       source={{ uri: selectedBooking.image }}
                       style={styles.modalItemImage}
                     />
@@ -1185,7 +1166,7 @@ export default function MyBookingsScreen({
                   <View style={styles.sectionBox}>
                     <Text style={styles.sectionBoxTitle}>Rental Provider / Host</Text>
                     <View style={styles.providerRow}>
-                      <Image
+                      <Image avatar
                         source={{ uri: selectedBooking.host.avatar }}
                         style={styles.providerAvatar}
                       />
@@ -1199,7 +1180,7 @@ export default function MyBookingsScreen({
                     <View style={styles.contactButtonsRow}>
                       <TouchableOpacity
                         style={styles.contactBtn}
-                        onPress={() => handleContactHost(selectedBooking.host.name)}
+                        onPress={() => handleContactHost(selectedBooking)}
                       >
                         <Ionicons name="chatbubble" size={15} color={COLORS.primary} />
                         <Text style={styles.contactBtnText}>Message</Text>
@@ -1307,6 +1288,11 @@ export default function MyBookingsScreen({
                           : 'Cancel Booking Request'}
                       </Text>
                     </TouchableOpacity>
+                  )}
+
+                  {selectedBooking.status === 'COMPLETED' && (
+                    <RentalReviewAction key={selectedBooking.id} bookingId={selectedBooking.id}
+                      providerName={selectedBooking.host.name} />
                   )}
 
                   {(selectedBooking.status === 'COMPLETED' ||

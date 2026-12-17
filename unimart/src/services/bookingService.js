@@ -6,13 +6,14 @@ class BookingService {
    * Protected with concurrency locking in the backend
    * @param {Object} params - { rentalListingId, startDate, endDate }
    */
-  async createBooking({ rentalListingId, startDate, endDate }) {
+  async createBooking({ rentalListingId, startDate, endDate, selectedAddons, requestNote, calendarDays }) {
     return await apiRequest('/bookings', {
-      method: 'POST',
+      method: 'POST', timeoutMs: 30000,
       body: JSON.stringify({
-        rentalListingId,
+        rentalListingId, requestNote, calendarDays,
         startDate: typeof startDate === 'string' ? startDate : startDate.toISOString(),
         endDate: typeof endDate === 'string' ? endDate : endDate.toISOString(),
+        ...(Array.isArray(selectedAddons) && selectedAddons.length > 0 ? { selectedAddons } : {}),
       }),
     });
   }
@@ -70,7 +71,7 @@ class BookingService {
     if (cursor !== undefined && cursor !== null) {
       query += `&cursor=${encodeURIComponent(String(cursor))}`;
     }
-    return await apiRequest(`/bookings/provider-bookings${query}`, { method: 'GET' });
+    return await apiRequest(`/bookings/provider${query}`, { method: 'GET' });
   }
 
   /**
@@ -78,8 +79,8 @@ class BookingService {
    * @param {number|string} bookingId
    */
   async acceptBooking(bookingId) {
-    return await apiRequest(`/bookings/${encodeURIComponent(String(bookingId))}/accept`, {
-      method: 'PATCH',
+    return await apiRequest(`/bookings/${encodeURIComponent(String(bookingId))}/status`, {
+      method: 'PATCH', body: JSON.stringify({status:'ACCEPTED'}),
     });
   }
 
@@ -89,9 +90,9 @@ class BookingService {
    * @param {string} rejectionReason
    */
   async rejectBooking(bookingId, rejectionReason) {
-    return await apiRequest(`/bookings/${encodeURIComponent(String(bookingId))}/reject`, {
+    return await apiRequest(`/bookings/${encodeURIComponent(String(bookingId))}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ rejectionReason }),
+      body: JSON.stringify({ status: 'REJECTED', rejectionReason }),
     });
   }
 
@@ -100,8 +101,8 @@ class BookingService {
    * @param {number|string} bookingId
    */
   async completeBooking(bookingId) {
-    return await apiRequest(`/bookings/${encodeURIComponent(String(bookingId))}/complete`, {
-      method: 'PATCH',
+    return await apiRequest(`/bookings/${encodeURIComponent(String(bookingId))}/status`, {
+      method: 'PATCH', body: JSON.stringify({status:'COMPLETED'}),
     });
   }
 }

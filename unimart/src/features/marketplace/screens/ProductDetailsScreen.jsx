@@ -1,33 +1,39 @@
+import Image from '../../../components/AppImage';
+import ListingReportModal, { listingStyles } from '../../../components/ListingReportModal';
 import React, { useState } from 'react';
 import { 
   StyleSheet, 
   Text, 
   TouchableOpacity, 
   View, 
-  Image, 
   ScrollView, 
   FlatList, 
   Dimensions,
   Alert,
   Share,
+  Modal,
+  ActivityIndicator,
+  TextInput,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
 import marketplaceService from '../../../services/marketplaceService';
+import { getUser } from '../../../services/storage';
+import ReviewActions, { useEditableReviews } from '../components/ReviewActions';
+import ReviewAvatar from '../components/ReviewAvatar';
 import WriteReviewModal from '../components/WriteReviewModal';
 import { useChat } from '../../chat/ChatContext';
-import BottomNav from '../../../components/BottomNav';
 
 const { width } = Dimensions.get('window');
 
 export default function ProductDetailsScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams();
-  const { createMarketplaceConversation } = useChat();
+  const { createMarketplaceConversation, markProductSold } = useChat();
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [isExpanded, setIsExpanded] = useState(false);
   const [isFavorite, setIsFavorite] = useState(false);
@@ -36,8 +42,37 @@ export default function ProductDetailsScreen() {
   const [similarProducts, setSimilarProducts] = useState([]);
   const [isLoadingProduct, setIsLoadingProduct] = useState(true);
   const [isStartingChat, setIsStartingChat] = useState(false);
+  const [currentUser, setCurrentUser] = useState(undefined);
+  const [isBuyerPickerVisible, setIsBuyerPickerVisible] = useState(false);
+  const [buyerCandidates, setBuyerCandidates] = useState([]);
+  const [buyerSearchQuery, setBuyerSearchQuery] = useState('');
+  const [isLoadingBuyers, setIsLoadingBuyers] = useState(false);
+  const [isMarkingSold, setIsMarkingSold] = useState(false);
   const [productError, setProductError] = useState('');
   const [product, setProduct] = useState(null);
+
+  React.useEffect(() => {
+    let isCurrent = true;
+    getUser().then((user) => {
+      if (isCurrent) setCurrentUser(user);
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, []);
+
+  const isOwner =
+    Number(currentUser?.providerProfile?.id) > 0 &&
+    Number(currentUser.providerProfile.id) === Number(product?.provider?.id);
+  const canReport = product?.status === 'active' ||
+    (product?.status === 'sold' && Number(product.buyerId) > 0 &&
+      Number(product.buyerId) === Number(currentUser?.id));
+  const normalizedBuyerSearch = buyerSearchQuery.trim().toLocaleLowerCase();
+  const filteredBuyerCandidates = buyerCandidates.filter((candidate) =>
+    [candidate.name, candidate.email].some((value) =>
+      value?.toLocaleLowerCase().includes(normalizedBuyerSearch)
+    )
+  );
 
   const handleChatWithSeller = async () => {
     if (isStartingChat) return;
@@ -56,6 +91,38 @@ export default function ProductDetailsScreen() {
       );
     } finally {
       setIsStartingChat(false);
+    }
+  };
+
+  const openBuyerPicker = async () => {
+    setIsBuyerPickerVisible(true);
+    setIsLoadingBuyers(true);
+    setBuyerSearchQuery('');
+    try {
+      const candidates = await marketplaceService.getBuyerCandidates(
+        product.numericId || product.id
+      );
+      setBuyerCandidates(candidates);
+    } catch (error) {
+      Alert.alert('Could not load buyers', error.message || 'Please try again.');
+      setIsBuyerPickerVisible(false);
+    } finally {
+      setIsLoadingBuyers(false);
+    }
+  };
+
+  const handleMarkAsSold = async (buyerId = null) => {
+    if (isMarkingSold) return;
+    setIsMarkingSold(true);
+    try {
+      const updatedProduct = await markProductSold(product.numericId || product.id, buyerId);
+      setProduct((currentProduct) => ({ ...currentProduct, ...updatedProduct }));
+      setIsBuyerPickerVisible(false);
+      Alert.alert('Product marked as sold', 'The listing has been updated.');
+    } catch (error) {
+      Alert.alert('Update failed', error.message || 'Could not mark this product as sold.');
+    } finally {
+      setIsMarkingSold(false);
     }
   };
 
@@ -80,6 +147,7 @@ export default function ProductDetailsScreen() {
 
   const [canReview, setCanReview] = useState(false);
   const [hasReviewed, setHasReviewed] = useState(false);
+  const [reportVisible, setReportVisible] = useState(false);
   const [isReviewModalVisible, setIsReviewModalVisible] = useState(false);
 
   const favoriteProductId = id || product?.numericId || product?.id;
@@ -161,9 +229,9 @@ export default function ProductDetailsScreen() {
     }
   }, [id]);
 
-  React.useEffect(() => {
-    Promise.resolve().then(loadProductAndEligibility);
-  }, [loadProductAndEligibility]);
+  useFocusEffect(React.useCallback(() => {
+    loadProductAndEligibility();
+  }, [loadProductAndEligibility]));
 
   React.useEffect(() => {
     let isCurrent = true;
@@ -191,13 +259,14 @@ export default function ProductDetailsScreen() {
     };
   }, [product?.id]);
 
+  const editable = useEditableReviews(product?.provider?.reviews ?? product?.reviews);
+
   if (isLoadingProduct) {
     return (
       <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
         <Text style={{ textAlign: 'center', marginTop: 50, fontSize: 16, color: '#64748B' }}>
           Loading product...
         </Text>
-        <BottomNav activeTab="marketplace" />
       </SafeAreaView>
     );
   }
@@ -213,7 +282,6 @@ export default function ProductDetailsScreen() {
             <Text style={{ color: '#2563EB', fontWeight: '600' }}>Go Back</Text>
           </TouchableOpacity>
         </View>
-        <BottomNav activeTab="marketplace" />
       </SafeAreaView>
     );
   }
@@ -235,7 +303,7 @@ export default function ProductDetailsScreen() {
 
   // Render individual image in the carousel
   const renderImage = ({ item }) => (
-    <Image 
+    <Image fullSize 
       source={{ uri: item }} 
       style={styles.productImage} 
       resizeMode="cover" 
@@ -359,7 +427,10 @@ export default function ProductDetailsScreen() {
 
         {/* 2. PRODUCT DETAILS SECTION */}
         <View style={styles.detailsContainer}>
-          <Text style={styles.title}>{product.title}</Text>
+          <View style={styles.titleRow}>
+            <Text style={styles.title}>{product.title}</Text>
+            <Text style={styles.productId} accessibilityLabel={`Product ID ${product.id}`}>#{product.id}</Text>
+          </View>
           <Text style={styles.price}>{product.price}</Text>
 
           <View style={styles.badgeRow}>
@@ -477,15 +548,12 @@ export default function ProductDetailsScreen() {
               displayedReviews.map((rev) => (
                 <View key={String(rev.id)} style={styles.reviewItemCard}>
                   <View style={styles.reviewItemHeader}>
-                    {rev.avatar ? (
-                      <Image source={{ uri: rev.avatar }} style={styles.reviewItemAvatar} />
-                    ) : (
-                      <View style={styles.reviewItemAvatarFallback}>
-                        <Text style={styles.reviewItemAvatarText}>
-                          {rev.name ? rev.name.charAt(0) : 'U'}
-                        </Text>
-                      </View>
-                    )}
+                    <ReviewAvatar
+                      review={rev}
+                      style={styles.reviewItemAvatar}
+                      fallbackStyle={styles.reviewItemAvatarFallback}
+                      initialStyle={styles.reviewItemAvatarText}
+                    />
                     <View style={styles.reviewItemMeta}>
                       <View style={styles.reviewItemNameRow}>
                         <Text style={styles.reviewItemName}>{rev.name}</Text>
@@ -503,6 +571,7 @@ export default function ProductDetailsScreen() {
                     </View>
                   </View>
                   <Text style={styles.reviewItemComment}>{rev.comment}</Text>
+                  {editable[rev.id] && <ReviewActions review={rev} onChanged={loadProductAndEligibility} />}
                 </View>
               ))
             ) : (
@@ -564,7 +633,7 @@ export default function ProductDetailsScreen() {
             {/* Top Row: Avatar & Name & Badges */}
             <View style={styles.providerTopRow}>
               {providerDetails.avatar ? (
-                <Image 
+                <Image avatar 
                   source={{ uri: providerDetails.avatar }} 
                   style={styles.providerAvatar} 
                 />
@@ -608,13 +677,10 @@ export default function ProductDetailsScreen() {
             <View style={styles.providerRatingRow}>
               <View style={styles.ratingGroup}>
                 <View style={styles.starsContainer}>
-                  {[1, 2, 3, 4].map((star) => (
-                    <Ionicons key={star} name="star" size={14} color="#F59E0B" style={{ marginRight: 2 }} />
-                  ))}
-                  <Ionicons name="star-half" size={14} color="#F59E0B" style={{ marginRight: 4 }} />
+                  {renderReviewStars(Number(providerDetails.rating || 0), 14)}
                 </View>
-                <Text style={styles.ratingScoreText}>{providerDetails.rating || '4.8'}</Text>
-                <Text style={styles.reviewCountText}>({providerDetails.reviewsCount || 25})</Text>
+                <Text style={styles.ratingScoreText}>{providerDetails.rating || '0.0'}</Text>
+                <Text style={styles.reviewCountText}>({providerDetails.reviewsCount ?? 0})</Text>
               </View>
 
               <TouchableOpacity 
@@ -736,21 +802,112 @@ export default function ProductDetailsScreen() {
       </ScrollView>
 
       {/* 3. STICKY BOTTOM ACTION BAR */}
-      <View style={styles.bottomBar}>
-        <TouchableOpacity
-          style={styles.chatBtn}
-          onPress={handleChatWithSeller}
-          disabled={isStartingChat}
-        >
-          <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
-          <Text style={styles.chatBtnText}>
-            {isStartingChat ? 'Opening chat...' : 'Chat with Seller'}
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.reportBtn} onPress={() => Alert.alert('Report', 'Report listing')}>
-          <Ionicons name="flag-outline" size={20} color="#2563EB" />
-        </TouchableOpacity>
-      </View>
+      {currentUser !== undefined && (
+        <View style={styles.bottomBar}>
+          {isOwner ? (
+            <>
+              <TouchableOpacity
+                style={[
+                  styles.ownerActionBtn,
+                  !['active', 'sold', 'deactivated'].includes(product.status) &&
+                    styles.ownerActionBtnDisabled,
+                ]}
+                onPress={() => {
+                  const productId = String(product.numericId || product.id);
+                  if (product.status === 'sold') {
+                    router.push({
+                      pathname: '/postProduct',
+                      params: { copyFromProductId: productId },
+                    });
+                  } else if (product.status === 'deactivated') {
+                    router.push({
+                      pathname: '/postProduct',
+                      params: { editSuspendedProductId: productId },
+                    });
+                  } else if (product.status === 'active') {
+                    openBuyerPicker();
+                  }
+                }}
+                disabled={!['active', 'sold', 'deactivated'].includes(product.status)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  product.status === 'sold'
+                    ? 'Publish this item again'
+                    : product.status === 'deactivated'
+                      ? 'Edit suspended product details'
+                      : 'Mark product as sold'
+                }
+              >
+                <Ionicons
+                  name={
+                    product.status === 'sold'
+                      ? 'refresh-outline'
+                      : product.status === 'deactivated'
+                        ? 'create-outline'
+                        : 'pricetag-outline'
+                  }
+                  size={20}
+                  color="#FFFFFF"
+                />
+                <Text style={[styles.chatBtnText, { flexShrink: 1 }]} numberOfLines={1} adjustsFontSizeToFit>
+                  {product.status === 'sold'
+                    ? 'Publish Again'
+                    : product.status === 'active'
+                      ? 'Mark as Sold'
+                      : product.status === 'deactivated'
+                        ? 'Edit Product Details'
+                        : product.status === 'pending_review' ? 'Pending admin review'
+                          : product.status === 'reported' ? 'Reported' : 'Unavailable'}
+                </Text>
+              </TouchableOpacity>
+              {product.status === 'active' && (
+                <TouchableOpacity
+                  style={styles.ownerActionBtn}
+                  accessibilityRole="button"
+                  onPress={() => router.push({
+                    pathname: '/postProduct',
+                    params: { editActiveProductId: product.id },
+                  })}
+                >
+                  <Ionicons name="create-outline" size={20} color="#FFFFFF" />
+                  <Text style={[styles.chatBtnText, { flexShrink: 1 }]} numberOfLines={1} adjustsFontSizeToFit>Edit Details</Text>
+                </TouchableOpacity>
+              )}
+            </>
+          ) : ['reported', 'pending_review', 'deactivated'].includes(product.status) ? (
+            <Text style={styles.soldModalTitle}>Listing unavailable</Text>
+          ) : (
+            <>
+              <TouchableOpacity
+                style={styles.chatBtn}
+                onPress={handleChatWithSeller}
+                disabled={isStartingChat}
+              >
+                <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
+                <Text style={styles.chatBtnText}>
+                  {isStartingChat ? 'Opening chat...' : 'Chat with Seller'}
+                </Text>
+              </TouchableOpacity>
+              {canReport && <TouchableOpacity
+                accessibilityLabel="Report product"
+                style={styles.reportBtn}
+                onPress={() => setReportVisible(true)}
+              >
+                <Ionicons name="flag-outline" size={20} color="#2563EB" />
+              </TouchableOpacity>}
+            </>
+          )}
+        </View>
+      )}
+
+      {reportVisible && (
+        <ListingReportModal
+          title="Report product"
+          subtitle="Choose a reason. The seller will see the category, but your name and note stay private."
+          onClose={() => setReportVisible(false)}
+          onSubmit={(reason, note) => marketplaceService.reportProduct(product.numericId || product.id, reason, note)}
+        />
+      )}
 
       <WriteReviewModal
         visible={isReviewModalVisible}
@@ -763,7 +920,91 @@ export default function ProductDetailsScreen() {
           loadProductAndEligibility();
         }}
       />
-      <BottomNav activeTab="marketplace" />
+      <Modal
+        visible={isBuyerPickerVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !isMarkingSold && setIsBuyerPickerVisible(false)}
+      >
+        <View style={styles.soldModalOverlay}>
+          <View style={styles.soldModalCard}>
+            <View style={styles.soldModalHeader}>
+              <Text style={styles.soldModalTitle}>Who bought this item?</Text>
+              <TouchableOpacity
+                onPress={() => !isMarkingSold && setIsBuyerPickerVisible(false)}
+                disabled={isMarkingSold}
+                accessibilityRole="button"
+                accessibilityLabel="Close buyer selection"
+              >
+                <Ionicons name="close" size={22} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.soldModalSubtitle}>
+              Search people who chatted about this listing, then select the actual buyer.
+            </Text>
+
+            {isLoadingBuyers ? (
+              <ActivityIndicator size="small" color="#2563EB" style={{ marginVertical: 20 }} />
+            ) : (
+              <>
+                {buyerCandidates.length > 0 && (
+                  <TextInput
+                    accessibilityLabel="Search listing chat participants"
+                    placeholder="Search by name or email"
+                    placeholderTextColor="#94A3B8"
+                    value={buyerSearchQuery}
+                    onChangeText={setBuyerSearchQuery}
+                    autoCapitalize="none"
+                    style={styles.soldBuyerSearch}
+                  />
+                )}
+                <FlatList
+                  data={filteredBuyerCandidates}
+                  keyExtractor={(item) => String(item.id)}
+                  style={styles.soldBuyerList}
+                  ListEmptyComponent={
+                    <Text style={styles.soldEmptyText}>
+                      {buyerCandidates.length
+                        ? 'No chat participants match your search.'
+                        : 'No one has chatted about this listing yet.'}
+                    </Text>
+                  }
+                  renderItem={({ item }) => (
+                    <TouchableOpacity
+                      style={styles.soldBuyerRow}
+                      onPress={() => handleMarkAsSold(item.id)}
+                      disabled={isMarkingSold}
+                    >
+                      <View style={styles.soldBuyerAvatar}>
+                        <Text style={styles.soldBuyerAvatarText}>
+                          {item.name?.charAt(0)?.toUpperCase() || 'B'}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.soldBuyerName}>{item.name || 'Buyer'}</Text>
+                        <Text style={styles.soldBuyerDetail} numberOfLines={1}>
+                          {item.email}
+                        </Text>
+                      </View>
+                      <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+                    </TouchableOpacity>
+                  )}
+                />
+              </>
+            )}
+
+            <TouchableOpacity
+              style={styles.soldSkipButton}
+              onPress={() => handleMarkAsSold()}
+              disabled={isMarkingSold}
+            >
+              <Text style={styles.soldSkipText}>
+                {isMarkingSold ? 'Updating...' : 'Mark Sold Without Selecting Buyer'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
     </SafeAreaView>
   );
@@ -866,11 +1107,24 @@ const styles = StyleSheet.create({
     padding: 20,
   },
 
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 12,
+    marginBottom: 8,
+  },
+
+  productId: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+
   title: {
+    flex: 1,
     fontSize: 20,
     fontWeight: 'bold',
     color: '#0F172A',
-    marginBottom: 8,
   },
 
   price: {
@@ -1450,40 +1704,64 @@ const styles = StyleSheet.create({
   },
 
   // --- BOTTOM ACTION BAR STYLES ---
-  bottomBar: {
-    flexDirection: 'row',
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 20,
-    paddingTop: 15,
-    paddingBottom: 15,
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-    gap: 12,
+  ...listingStyles,
+  soldBuyerList: {
+    maxHeight: 260,
   },
-
-  chatBtn: {
-    flex: 1,
-    backgroundColor: '#2563EB',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    height: 50,
-    borderRadius: 10,
-  },
-
-  chatBtnText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  
-  reportBtn: {
-    width: 50,
-    height: 50,
+  soldBuyerSearch: {
+    height: 44,
+    marginBottom: 8,
+    paddingHorizontal: 12,
     borderWidth: 1,
-    borderColor: '#2563EB',
+    borderColor: '#CBD5E1',
     borderRadius: 10,
+    color: '#0F172A',
+  },
+  soldEmptyText: {
+    color: '#64748B',
+    fontSize: 13,
+    textAlign: 'center',
+    paddingVertical: 22,
+  },
+  soldBuyerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    gap: 10,
+  },
+  soldBuyerAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#DBEAFE',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  soldBuyerAvatarText: {
+    color: '#1D4ED8',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  soldBuyerName: {
+    color: '#0F172A',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  soldBuyerDetail: {
+    color: '#64748B',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  soldSkipButton: {
+    alignItems: 'center',
+    paddingTop: 15,
+    marginTop: 5,
+  },
+  soldSkipText: {
+    color: '#2563EB',
+    fontSize: 13,
+    fontWeight: '600',
   },
 });

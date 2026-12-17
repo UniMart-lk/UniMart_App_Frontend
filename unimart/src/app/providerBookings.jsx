@@ -1,6 +1,5 @@
-import React from 'react';
-import ProviderBookingsScreen from '@/features/rentals/screens/ProviderBookingsScreen';
+import { Redirect } from 'expo-router';
 
 export default function ProviderBookingsRoute() {
-  return <ProviderBookingsScreen />;
+  return <Redirect href="/bookingRequests" />;
 }

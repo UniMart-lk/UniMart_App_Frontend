@@ -191,15 +191,12 @@ const authService = {
    * Update profile details and persist locally and on backend
    * @param {object} profileData
    */
-  async updateProfile(profileData) {
+  async updateProfile(profileData, evidence = null) {
     const detectedBadge = profileData.badgeType || (
       profileData.isProvider
         ? (profileData.providerType === 'EXTERNAL_PROVIDER' ? 'EXTERNAL_PROVIDER' : 'STUDENT_PROVIDER')
         : 'STUDENT'
     );
-
-    // Save completion flag & badge type locally
-    await setProfileCompleted(true, detectedBadge);
 
     const storedBeforeUpdate = await getUser();
     const profilePhotoChanged =
@@ -207,42 +204,69 @@ const authService = {
       profileData.profilePictureUrl !== storedBeforeUpdate?.userProfile?.profilePictureUrl;
 
     try {
+      let body = JSON.stringify(profileData);
+      if (evidence) {
+        const form = new FormData();
+        form.append('profile', body);
+        if (Platform.OS === 'web') {
+          const blob = evidence.file || await (await fetch(evidence.uri)).blob();
+          form.append('evidence', blob, evidence.name);
+        } else {
+          const file = new File(evidence.uri);
+          form.append('evidence', {
+            uri: evidence.uri,
+            name: evidence.name,
+            type: evidence.mimeType,
+            bytes: () => file.bytes(),
+          });
+        }
+        body = form;
+      }
       const response = await apiRequest('/auth/profile', {
         method: 'PUT',
-        body: JSON.stringify(profileData),
+        body,
+        timeoutMs: evidence ? 90000 : 12000,
       });
 
       const updatedUser = response?.data?.user;
+      if (evidence && !updatedUser?.providerProfile?.verificationDocUrl?.startsWith('user-verification-documents/')) {
+        throw new Error('Document upload was not confirmed. Please try again.');
+      }
       if (updatedUser) {
         if (!updatedUser.userProfile) updatedUser.userProfile = {};
         updatedUser.userProfile.isCompleted = true;
         await saveUser(updatedUser);
+        await setProfileCompleted(true, detectedBadge);
         return {
           user: updatedUser,
           cleanupWarning: response?.data?.cleanupWarning || null,
         };
       }
     } catch (err) {
-      if (profilePhotoChanged) throw err;
+      if (evidence || profilePhotoChanged || err?.status) throw err;
       console.log('Backend profile sync failed or offline, updating locally:', err.message);
     }
 
     // Merge into local storage as fallback
+    await setProfileCompleted(true, detectedBadge);
     const currentUser = (await getUser()) || {};
     const mergedUser = {
       ...currentUser,
+      contactNumber: profileData.contactNumber || currentUser.contactNumber,
       role: profileData.isProvider ? 'PROVIDER' : (currentUser.role || 'USER'),
       userProfile: {
         ...(currentUser.userProfile || {}),
         fullName: profileData.fullName || currentUser.userProfile?.fullName,
+        contactNumber: profileData.contactNumber || currentUser.userProfile?.contactNumber,
         userType: profileData.isProvider
           ? (profileData.providerType === 'EXTERNAL_PROVIDER' ? 'EXTERNAL' : 'STUDENT')
-          : 'STUDENT',
+          : (detectedBadge === 'EXTERNAL' ? 'EXTERNAL' : 'STUDENT'),
         university: profileData.university !== undefined ? profileData.university : currentUser.userProfile?.university,
         faculty: profileData.faculty !== undefined ? profileData.faculty : currentUser.userProfile?.faculty,
         universityIdNumber: profileData.studentRegistrationNumber || currentUser.userProfile?.universityIdNumber,
         studentEvidenceUrl: profileData.studentEvidenceUrl || currentUser.userProfile?.studentEvidenceUrl,
-        nicNumber: profileData.nicNumber || currentUser.userProfile?.nicNumber,
+        nicNumber: profileData.nicNumber !== undefined ? profileData.nicNumber : currentUser.userProfile?.nicNumber,
+        dateOfBirth: profileData.dateOfBirth !== undefined ? profileData.dateOfBirth : currentUser.userProfile?.dateOfBirth,
         profilePictureUrl:
           profileData.profilePictureUrl !== undefined
             ? profileData.profilePictureUrl

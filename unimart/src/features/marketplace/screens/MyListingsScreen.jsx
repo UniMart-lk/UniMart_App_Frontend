@@ -1,21 +1,29 @@
+import { useChat } from '../../chat/ChatContext';
+import Image from '../../../components/AppImage';
 import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
+  ScrollView,
   FlatList,
-  Image,
   Alert,
   Modal,
   ActivityIndicator,
   RefreshControl,
+  TextInput,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import marketplaceService from '../../../services/marketplaceService';
+import marketplaceDraftService from '../../../services/marketplaceDraftService';
+
+function isReported(product) {
+  return product.status === 'reported' || product.hasPendingReport;
+}
 
 function formatListingDate(value) {
   if (!value) return 'Date unavailable';
@@ -26,18 +34,29 @@ function formatListingDate(value) {
 }
 
 export default function MyListingsScreen() {
+  const { markProductSold } = useChat();
   const router = useRouter();
 
-  const [activeTab, setActiveTab] = useState('active');
+  const { tab } = useLocalSearchParams();
+  const [activeTab, setActiveTab] = useState(tab === 'suspended' ? 'suspended' : 'active');
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [listingsError, setListingsError] = useState('');
+  const [draftsError, setDraftsError] = useState('');
   const [soldModalProductId, setSoldModalProductId] = useState(null);
   const [buyerCandidates, setBuyerCandidates] = useState([]);
+  const [buyerSearchQuery, setBuyerSearchQuery] = useState('');
   const [loadingBuyers, setLoadingBuyers] = useState(false);
   const [markingSold, setMarkingSold] = useState(false);
 
   const [myProducts, setMyProducts] = useState([]);
+  const [myDrafts, setMyDrafts] = useState([]);
+  const normalizedBuyerSearch = buyerSearchQuery.trim().toLocaleLowerCase();
+  const filteredBuyerCandidates = buyerCandidates.filter((candidate) =>
+    [candidate.name, candidate.email].some((value) =>
+      value?.toLocaleLowerCase().includes(normalizedBuyerSearch)
+    )
+  );
 
   const loadListings = useCallback(async (isRefresh = false) => {
     try {
@@ -56,30 +75,67 @@ export default function MyListingsScreen() {
     }
   }, []);
 
+  const loadDrafts = useCallback(async () => {
+    try {
+      setDraftsError('');
+      setMyDrafts(await marketplaceDraftService.getDrafts());
+    } catch (error) {
+      console.error('Failed to load product drafts:', error.message);
+      setMyDrafts([]);
+      setDraftsError(error.message || 'Could not load your drafts.');
+    }
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
       loadListings();
-    }, [loadListings])
+      loadDrafts();
+    }, [loadDrafts, loadListings])
   );
 
   const activeCount = myProducts.filter((p) => p.status === 'active').length;
   const soldCount = myProducts.filter((p) => p.status === 'sold').length;
+  const suspendedCount = myProducts.filter((p) => ['deactivated', 'pending_review'].includes(p.status)).length;
+  const reportedCount = myProducts.filter(isReported).length;
+  const draftsCount = myDrafts.length;
   const totalViews = myProducts.reduce(
     (total, product) => total + (Number(product.viewsCount) || 0),
     0
   );
   const statsReady = !loading && !listingsError;
   const displayedCount = (count) => (statsReady ? count : '—');
+  const activeError = activeTab === 'drafts' ? draftsError : listingsError;
 
   const displayedListings = myProducts.filter((item) => {
     if (activeTab === 'active') return item.status === 'active';
     if (activeTab === 'sold') return item.status === 'sold';
+    if (activeTab === 'suspended') return ['deactivated', 'pending_review'].includes(item.status);
+    if (activeTab === 'reported') return isReported(item);
     return false;
   });
+  const draftListings = myDrafts.map((draft) => {
+    const numericPrice = Number(draft.price);
+    return {
+      ...draft,
+      status: 'draft',
+      images: Array.isArray(draft.photos) ? draft.photos : [],
+      category: draft.category || 'Uncategorized',
+      condition: draft.condition || 'Draft',
+      price:
+        Number.isFinite(numericPrice) && numericPrice > 0
+          ? `LKR ${numericPrice.toLocaleString()}`
+          : null,
+      viewsCount: 0,
+      inquiriesCount: 0,
+      createdAt: draft.updatedAt,
+    };
+  });
+  const listingsForActiveTab = activeTab === 'drafts' ? draftListings : displayedListings;
 
   const handleMarkAsSold = async (id) => {
     setSoldModalProductId(id);
     setLoadingBuyers(true);
+    setBuyerSearchQuery('');
     try {
       const candidates = await marketplaceService.getBuyerCandidates(id);
       setBuyerCandidates(candidates);
@@ -96,7 +152,7 @@ export default function MyListingsScreen() {
 
     setMarkingSold(true);
     try {
-      await marketplaceService.updateProductStatus(id, 'sold', buyerId);
+      await markProductSold(id, buyerId);
       await loadListings();
     } catch (err) {
       console.error('Backend mark as sold update failed:', err.message);
@@ -133,35 +189,81 @@ export default function MyListingsScreen() {
     );
   };
 
+  const handleDeleteDraft = (id, title) => {
+    Alert.alert(
+      'Delete Draft',
+      `Are you sure you want to delete "${title || 'Untitled draft'}"?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await marketplaceDraftService.deleteDraft(id);
+              setMyDrafts((drafts) => drafts.filter((draft) => draft.id !== id));
+            } catch (error) {
+              Alert.alert('Delete failed', error.message || 'Could not delete this draft.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const resumeDraft = (id) => {
+    router.push({ pathname: '/postProduct', params: { draftId: id } });
+  };
+
+  const publishAgain = (id) => {
+    router.push({
+      pathname: '/postProduct',
+      params: { copyFromProductId: String(id) },
+    });
+  };
+
   const renderListingCard = ({ item }) => {
     const isSold = item.status === 'sold';
+    const isDraft = item.status === 'draft';
+    const isRestricted = ['deactivated', 'pending_review', 'reported'].includes(item.status);
+    const restrictionLabel = item.status === 'reported' ? 'REPORTED'
+      : item.status === 'pending_review' ? 'PENDING' : 'SUSPENDED';
 
     return (
       <TouchableOpacity
-        style={[styles.listingCard, isSold && styles.listingCardSold]}
+        style={[
+          styles.listingCard,
+          isDraft && styles.listingCardDraft,
+        ]}
         onPress={() =>
-          router.push({
-            pathname: '/productDetails',
-            params: { id: item.id },
-          })
+          isDraft
+            ? resumeDraft(item.id)
+            : router.push({
+                pathname: '/productDetails',
+                params: { id: item.id },
+              })
         }
         activeOpacity={0.85}
       >
         {/* Left: Thumbnail with status badge */}
         <View style={styles.thumbnailContainer}>
           <Image
-            source={{
-              uri:
-                item.images && item.images.length > 0
-                  ? item.images[0]
-                  : 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=800&q=80',
-            }}
+            source={{ uri: item.primaryImageUrl || item.images?.[0] }}
+            alternatives={item.images}
             style={styles.thumbnail}
             resizeMode="cover"
           />
           {isSold ? (
             <View style={styles.soldBadge}>
               <Text style={styles.soldBadgeText}>SOLD</Text>
+            </View>
+          ) : isRestricted ? (
+            <View style={styles.suspendedBadge}>
+              <Text style={styles.suspendedBadgeText}>{restrictionLabel}</Text>
+            </View>
+          ) : isDraft ? (
+            <View style={styles.draftBadge}>
+              <Text style={styles.draftBadgeText}>DRAFT</Text>
             </View>
           ) : (
             <View style={styles.conditionBadge}>
@@ -178,57 +280,125 @@ export default function MyListingsScreen() {
           </View>
 
           <Text style={styles.cardTitle} numberOfLines={1}>
-            {item.title}
+            {item.title || 'Untitled draft'}
           </Text>
 
-          <Text style={styles.cardPrice}>{item.price}</Text>
+          {item.hasPendingReport && activeTab === 'reported' && (
+            <Text style={styles.pendingReportBadge}>Pending approval</Text>
+          )}
+
+          <Text style={styles.cardPrice}>{item.price || 'Price not set'}</Text>
 
           {/* Stats row (views & inquiries) */}
-          <View style={styles.statsRow}>
-            <View style={styles.statItem}>
-              <Ionicons name="eye-outline" size={13} color="#64748B" />
-              <Text style={styles.statText}>{Number(item.viewsCount) || 0} views</Text>
+          {!isDraft && (
+            <View style={styles.statsRow}>
+              <View style={styles.statItem}>
+                <Ionicons name="eye-outline" size={13} color="#64748B" />
+                <Text style={styles.statText}>{Number(item.viewsCount) || 0} views</Text>
+              </View>
+              <View style={styles.statItem}>
+                <Ionicons name="chatbubble-ellipses-outline" size={13} color="#64748B" />
+                <Text style={styles.statText}>{Number(item.inquiriesCount) || 0} inquiries</Text>
+              </View>
             </View>
-            <View style={styles.statItem}>
-              <Ionicons name="chatbubble-ellipses-outline" size={13} color="#64748B" />
-              <Text style={styles.statText}>{Number(item.inquiriesCount) || 0} inquiries</Text>
-            </View>
-          </View>
+          )}
 
           {/* Action Buttons Row */}
           <View style={styles.actionsRow}>
-            {!isSold && (
+            {isDraft ? (
+              <>
+                <TouchableOpacity
+                  style={styles.actionBtnPrimary}
+                  onPress={() => resumeDraft(item.id)}
+                  activeOpacity={0.7}
+                >
+                  <Ionicons name="create-outline" size={14} color="#2563EB" />
+                  <Text style={styles.actionBtnPrimaryText}>Continue</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.actionBtnDelete}
+                  onPress={() => handleDeleteDraft(item.id, item.title)}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel="Delete draft"
+                >
+                  <Ionicons name="trash-outline" size={15} color="#EF4444" />
+                </TouchableOpacity>
+              </>
+            ) : isRestricted ? (
               <TouchableOpacity
-                style={styles.actionBtnSecondary}
-                onPress={() => handleMarkAsSold(item.id)}
+                style={styles.actionBtnPrimary}
+                onPress={() =>
+                  router.push({
+                    pathname: '/productDetails',
+                    params: { id: item.id },
+                  })
+                }
                 activeOpacity={0.7}
               >
-                <Ionicons name="checkmark-done" size={14} color="#059669" />
-                <Text style={styles.actionBtnSecondaryText}>Mark Sold</Text>
+                <Ionicons name="open-outline" size={14} color="#2563EB" />
+                <Text style={styles.actionBtnPrimaryText}>View</Text>
               </TouchableOpacity>
+            ) : (
+              <>
+                {isSold ? (
+                  <TouchableOpacity
+                    style={styles.actionBtnSecondary}
+                    onPress={() => publishAgain(item.id)}
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons name="refresh-outline" size={14} color="#059669" />
+                    <Text style={styles.actionBtnSecondaryText}>Publish Again</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    style={styles.actionBtnSecondary}
+                    onPress={() => handleMarkAsSold(item.id)}
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons name="checkmark-done" size={14} color="#059669" />
+                    <Text style={styles.actionBtnSecondaryText}>Mark Sold</Text>
+                  </TouchableOpacity>
+                )}
+
+                <TouchableOpacity
+                  style={styles.actionBtnPrimary}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/productDetails',
+                      params: { id: item.id },
+                    })
+                  }
+                  activeOpacity={0.7}
+                >
+                  <Ionicons name="open-outline" size={14} color="#2563EB" />
+                  <Text style={styles.actionBtnPrimaryText}>View</Text>
+                </TouchableOpacity>
+
+                {item.status === 'active' && (
+                  <TouchableOpacity
+                    style={styles.actionBtnPrimary}
+                    onPress={() => router.push({
+                      pathname: '/postProduct',
+                      params: { editActiveProductId: item.id },
+                    })}
+                    accessibilityRole="button"
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons name="create-outline" size={14} color="#2563EB" />
+                    <Text style={styles.actionBtnPrimaryText}>Edit</Text>
+                  </TouchableOpacity>
+                )}
+
+                <TouchableOpacity
+                  style={styles.actionBtnDelete}
+                  onPress={() => handleDeleteListing(item.id, item.title)}
+                  activeOpacity={0.7}
+                >
+                  <Ionicons name="trash-outline" size={15} color="#EF4444" />
+                </TouchableOpacity>
+              </>
             )}
-
-            <TouchableOpacity
-              style={styles.actionBtnPrimary}
-              onPress={() =>
-                router.push({
-                  pathname: '/productDetails',
-                  params: { id: item.id },
-                })
-              }
-              activeOpacity={0.7}
-            >
-              <Ionicons name="open-outline" size={14} color="#2563EB" />
-              <Text style={styles.actionBtnPrimaryText}>View</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.actionBtnDelete}
-              onPress={() => handleDeleteListing(item.id, item.title)}
-              activeOpacity={0.7}
-            >
-              <Ionicons name="trash-outline" size={15} color="#EF4444" />
-            </TouchableOpacity>
           </View>
         </View>
       </TouchableOpacity>
@@ -236,7 +406,7 @@ export default function MyListingsScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
 
       {/* --- 1. HEADER --- */}
@@ -275,99 +445,157 @@ export default function MyListingsScreen() {
       </View>
 
       {/* --- 3. FILTER TABS --- */}
-      <View style={styles.tabContainer}>
-        <TouchableOpacity
-          style={[styles.tabButton, activeTab === 'active' && styles.tabButtonActive]}
-          onPress={() => setActiveTab('active')}
-          activeOpacity={0.7}
-        >
-          <Text
-            style={[styles.tabText, activeTab === 'active' && styles.tabTextActive]}
+      <ScrollView
+        style={styles.tabScrollView}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.tabScrollContent}
+      >
+        <View style={styles.tabContainer}>
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'active' && styles.tabButtonActive]}
+            onPress={() => setActiveTab('active')}
+            activeOpacity={0.7}
           >
-            Active ({displayedCount(activeCount)})
-          </Text>
-        </TouchableOpacity>
+            <Text
+              style={[styles.tabText, activeTab === 'active' && styles.tabTextActive]}
+            >
+              Active ({displayedCount(activeCount)})
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'sold' && styles.tabButtonActive]}
+            onPress={() => setActiveTab('sold')}
+            activeOpacity={0.7}
+          >
+            <Text
+              style={[styles.tabText, activeTab === 'sold' && styles.tabTextActive]}
+            >
+              Sold ({displayedCount(soldCount)})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'drafts' && styles.tabButtonActive]}
+            onPress={() => setActiveTab('drafts')}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.tabText, activeTab === 'drafts' && styles.tabTextActive]}>
+              Drafts ({displayedCount(draftsCount)})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'suspended' && styles.tabButtonActive]}
+            onPress={() => setActiveTab('suspended')}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.tabText, activeTab === 'suspended' && styles.tabTextActive]}>
+              Suspended ({displayedCount(suspendedCount)})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'reported' && styles.tabButtonActive]}
+            onPress={() => {
+              setActiveTab('reported');
+              loadListings();
+            }}
+          >
+            <Text style={[styles.tabText, activeTab === 'reported' && styles.tabTextActive]}>
+              Reported ({displayedCount(reportedCount)})
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+
+      {/* --- 4. LISTINGS FEED --- */}
+      <View style={styles.listContainer}>
+        <FlatList
+          data={listingsForActiveTab}
+          style={styles.list}
+          renderItem={renderListingCard}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.listContent}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => {
+                loadListings(true);
+                loadDrafts();
+              }}
+              colors={['#2563EB']}
+              tintColor="#2563EB"
+            />
+          }
+          ListEmptyComponent={
+            <View style={styles.emptyContainer}>
+              {loading ? (
+                <ActivityIndicator size="large" color="#2563EB" />
+              ) : (
+                <>
+                  <View style={styles.emptyIconCircle}>
+                    <Ionicons
+                      name={activeError ? 'alert-circle-outline' : 'file-tray-outline'}
+                      size={36}
+                      color="#94A3B8"
+                    />
+                  </View>
+                  <Text style={styles.emptyTitle}>
+                    {activeError
+                      ? 'Could not load items'
+                      : activeTab === 'drafts'
+                        ? 'No drafts saved'
+                        : activeTab === 'suspended'
+                          ? 'No suspended listings'
+                          : activeTab === 'reported' ? 'No reported listings' : 'No listings found'}
+                  </Text>
+                  <Text style={styles.emptySubtitle}>
+                    {activeError ||
+                      (activeTab === 'active'
+                        ? "You don't have any active listings currently. Post an item to start selling on campus."
+                        : activeTab === 'sold'
+                          ? 'You have not marked any items as sold yet.'
+                          : activeTab === 'suspended'
+                            ? 'Listings suspended by UniMart administration will appear here. Check your notifications for the reason.'
+                            : activeTab === 'reported'
+                              ? 'Listings with pending or approved reports will appear here.'
+                              : 'Save an unfinished product listing as a draft to continue it later.')}
+                  </Text>
+                  {activeError ? (
+                    <TouchableOpacity
+                      style={styles.emptyAddBtn}
+                      onPress={() =>
+                        activeTab === 'drafts' ? loadDrafts() : loadListings()
+                      }
+                    >
+                      <Text style={styles.emptyAddBtnText}>Try Again</Text>
+                    </TouchableOpacity>
+                  ) : activeTab === 'active' ? (
+                    <TouchableOpacity
+                      style={styles.emptyAddBtn}
+                      onPress={() => router.push('/postProduct')}
+                    >
+                      <Ionicons name="add-circle" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
+                      <Text style={styles.emptyAddBtnText}>Post a Product</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </>
+              )}
+            </View>
+          }
+        />
 
         <TouchableOpacity
-          style={[styles.tabButton, activeTab === 'sold' && styles.tabButtonActive]}
-          onPress={() => setActiveTab('sold')}
-          activeOpacity={0.7}
+          style={styles.fab}
+          onPress={() => router.push('/postProduct')}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="Add a product"
         >
-          <Text
-            style={[styles.tabText, activeTab === 'sold' && styles.tabTextActive]}
-          >
-            Sold ({displayedCount(soldCount)})
-          </Text>
+          <Ionicons name="add" size={28} color="#FFFFFF" />
         </TouchableOpacity>
       </View>
 
-      {/* --- 4. LISTINGS FEED --- */}
-      <FlatList
-        data={displayedListings}
-        renderItem={renderListingCard}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.listContent}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => loadListings(true)}
-            colors={['#2563EB']}
-            tintColor="#2563EB"
-          />
-        }
-        ListEmptyComponent={
-          <View style={styles.emptyContainer}>
-            {loading ? (
-              <ActivityIndicator size="large" color="#2563EB" />
-            ) : (
-              <>
-                <View style={styles.emptyIconCircle}>
-                  <Ionicons
-                    name={listingsError ? 'alert-circle-outline' : 'file-tray-outline'}
-                    size={36}
-                    color="#94A3B8"
-                  />
-                </View>
-                <Text style={styles.emptyTitle}>
-                  {listingsError ? 'Could not load listings' : 'No listings found'}
-                </Text>
-                <Text style={styles.emptySubtitle}>
-                  {listingsError ||
-                    (activeTab === 'active'
-                      ? "You don't have any active listings currently. Post an item to start selling on campus."
-                      : 'You have not marked any items as sold yet.')}
-                </Text>
-                {listingsError ? (
-                  <TouchableOpacity
-                    style={styles.emptyAddBtn}
-                    onPress={() => loadListings()}
-                  >
-                    <Text style={styles.emptyAddBtnText}>Try Again</Text>
-                  </TouchableOpacity>
-                ) : activeTab === 'active' ? (
-                  <TouchableOpacity
-                    style={styles.emptyAddBtn}
-                    onPress={() => router.push('/postProduct')}
-                  >
-                    <Ionicons name="add-circle" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
-                    <Text style={styles.emptyAddBtnText}>Post a Product</Text>
-                  </TouchableOpacity>
-                ) : null}
-              </>
-            )}
-          </View>
-        }
-      />
-
-      {/* Floating Action Button */}
-      <TouchableOpacity
-        style={styles.fab}
-        onPress={() => router.push('/postProduct')}
-        activeOpacity={0.85}
-      >
-        <Ionicons name="add" size={28} color="#FFFFFF" />
-      </TouchableOpacity>
 
       {/* Select Buyer Modal when marking item as Sold */}
       <Modal
@@ -388,40 +616,57 @@ export default function MyListingsScreen() {
               </TouchableOpacity>
             </View>
             <Text style={styles.buyerModalSub}>
-              Selecting the buyer lets them leave a service review for you after this purchase.
+              Search people who chatted about this listing, then select the actual buyer.
             </Text>
 
             {loadingBuyers ? (
               <ActivityIndicator size="small" color="#2563EB" style={{ marginVertical: 20 }} />
             ) : (
-              <FlatList
-                data={buyerCandidates}
-                keyExtractor={(item) => String(item.id)}
-                style={{ maxHeight: 240 }}
-                ListEmptyComponent={
-                  <Text style={styles.noBuyersText}>No recent buyers found.</Text>
-                }
-                renderItem={({ item }) => (
-                  <TouchableOpacity
-                    style={styles.buyerRow}
-                    onPress={() => confirmMarkAsSold(item.id)}
-                    disabled={markingSold}
-                  >
-                    <View style={styles.buyerAvatar}>
-                      <Text style={styles.buyerAvatarText}>
-                        {item.name ? item.name.charAt(0).toUpperCase() : 'B'}
-                      </Text>
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.buyerName}>{item.name}</Text>
-                      <Text style={styles.buyerEmail} numberOfLines={1}>
-                        {item.fromChat ? 'Chatted about this item' : item.email}
-                      </Text>
-                    </View>
-                    <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
-                  </TouchableOpacity>
+              <>
+                {buyerCandidates.length > 0 && (
+                  <TextInput
+                    accessibilityLabel="Search listing chat participants"
+                    placeholder="Search by name or email"
+                    placeholderTextColor="#94A3B8"
+                    value={buyerSearchQuery}
+                    onChangeText={setBuyerSearchQuery}
+                    autoCapitalize="none"
+                    style={styles.buyerSearch}
+                  />
                 )}
-              />
+                <FlatList
+                  data={filteredBuyerCandidates}
+                  keyExtractor={(item) => String(item.id)}
+                  style={{ maxHeight: 240 }}
+                  ListEmptyComponent={
+                    <Text style={styles.noBuyersText}>
+                      {buyerCandidates.length
+                        ? 'No chat participants match your search.'
+                        : 'No one has chatted about this listing yet.'}
+                    </Text>
+                  }
+                  renderItem={({ item }) => (
+                    <TouchableOpacity
+                      style={styles.buyerRow}
+                      onPress={() => confirmMarkAsSold(item.id)}
+                      disabled={markingSold}
+                    >
+                      <View style={styles.buyerAvatar}>
+                        <Text style={styles.buyerAvatarText}>
+                          {item.name ? item.name.charAt(0).toUpperCase() : 'B'}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.buyerName}>{item.name}</Text>
+                        <Text style={styles.buyerEmail} numberOfLines={1}>
+                          {item.email}
+                        </Text>
+                      </View>
+                      <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+                    </TouchableOpacity>
+                  )}
+                />
+              </>
             )}
 
             <TouchableOpacity
@@ -542,16 +787,29 @@ const styles = StyleSheet.create({
     backgroundColor: '#E2E8F0',
     borderRadius: 10,
     padding: 3,
-    marginHorizontal: 16,
+    alignSelf: 'flex-start',
+  },
+
+  tabScrollView: {
+    height: 48,
+    flexGrow: 0,
+    flexShrink: 0,
     marginTop: 14,
     marginBottom: 10,
   },
 
+  tabScrollContent: {
+    paddingHorizontal: 16,
+    alignItems: 'center',
+  },
+
   tabButton: {
-    flex: 1,
+    minWidth: 88,
+    paddingHorizontal: 8,
     paddingVertical: 8,
     alignItems: 'center',
     borderRadius: 8,
+    flexShrink: 0,
   },
 
   tabButtonActive: {
@@ -575,11 +833,20 @@ const styles = StyleSheet.create({
   },
 
   // Listing Cards
+  listContainer: {
+    flex: 1,
+    position: 'relative',
+  },
+
   listContent: {
     paddingHorizontal: 16,
     paddingTop: 6,
-    paddingBottom: 80,
+    paddingBottom: 96,
     gap: 12,
+  },
+
+  list: {
+    flex: 1,
   },
 
   listingCard: {
@@ -598,9 +865,9 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
 
-  listingCardSold: {
-    opacity: 0.75,
-    backgroundColor: '#F8FAFC',
+  listingCardDraft: {
+    borderColor: '#FCD34D',
+    backgroundColor: '#FFFEF7',
   },
 
   thumbnailContainer: {
@@ -649,6 +916,38 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
 
+  suspendedBadge: {
+    position: 'absolute',
+    top: 6,
+    left: 6,
+    backgroundColor: '#B45309',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+
+  suspendedBadgeText: {
+    fontSize: 8,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+
+  draftBadge: {
+    position: 'absolute',
+    top: 6,
+    left: 6,
+    backgroundColor: '#D97706',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+
+  draftBadgeText: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+
   cardInfo: {
     flex: 1,
     justifyContent: 'space-between',
@@ -672,6 +971,17 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
   },
 
+  pendingReportBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#FEF3C7',
+    color: '#92400E',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    marginVertical: 4,
+    fontSize: 12,
+    fontWeight: '600',
+  },
   cardTitle: {
     fontSize: 14,
     fontWeight: '600',
@@ -706,9 +1016,10 @@ const styles = StyleSheet.create({
 
   actionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    gap: 8,
+    gap: 4,
     marginTop: 8,
     paddingTop: 6,
     borderTopWidth: 1,
@@ -722,7 +1033,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#ECFDF5',
     borderWidth: 1,
     borderColor: '#A7F3D0',
-    paddingHorizontal: 8,
+    paddingHorizontal: 5,
     paddingVertical: 4,
     borderRadius: 6,
   },
@@ -740,7 +1051,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#EFF6FF',
     borderWidth: 1,
     borderColor: '#BFDBFE',
-    paddingHorizontal: 8,
+    paddingHorizontal: 5,
     paddingVertical: 4,
     borderRadius: 6,
   },
@@ -807,10 +1118,10 @@ const styles = StyleSheet.create({
   fab: {
     position: 'absolute',
     bottom: 20,
-    right: 20,
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    right: 16,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     backgroundColor: '#2563EB',
     alignItems: 'center',
     justifyContent: 'center',
@@ -848,6 +1159,15 @@ const styles = StyleSheet.create({
     color: '#64748B',
     marginBottom: 14,
     lineHeight: 18,
+  },
+  buyerSearch: {
+    height: 44,
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    color: '#0F172A',
   },
   noBuyersText: {
     textAlign: 'center',

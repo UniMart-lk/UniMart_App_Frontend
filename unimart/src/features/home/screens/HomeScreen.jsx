@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -6,7 +6,6 @@ import {
   TouchableOpacity,
   TextInput,
   ScrollView,
-  Image,
   RefreshControl,
   ActivityIndicator,
 } from 'react-native';
@@ -14,11 +13,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter, useFocusEffect } from 'expo-router';
-import BottomNav from '@/components/BottomNav';
-import authService from '@/services/authService';
-import homeService from '@/services/homeService';
-import marketplaceService from '@/services/marketplaceService';
-import { getRentalFeed } from '@/features/rentals/services/rentalService';
+import AppImage from '../../../components/AppImage';
+import FavoriteHeart, { useFavorites } from '../../../components/FavoriteHeart';
+import marketplaceService from '../../../services/marketplaceService';
+import { getRentalFavoriteIds, setRentalFavorite } from '../../rentals/services/rentalService';
+import authService from '../../../services/authService';
+import homeService from '../../../services/homeService';
 import { useChat } from '../../chat/ChatContext';
 
 // Default / fallback items matching the UI screenshots
@@ -35,6 +35,85 @@ const CATEGORIES = [
   { id: '8', name: 'Equipment', icon: 'construct-outline', type: 'rentals' },
 ];
 
+function HomePhoto({ item, avatar = false }) {
+  const candidates = avatar
+    ? [item?.avatarThumbnailUrl, item?.avatarUrl, item?.userProfile?.profilePictureUrl, item?.profilePictureUrl]
+    : [item.thumbnailUrl, item.primaryImageUrl, ...(item.images || [])];
+  const urls = [...new Set(candidates
+    .map(value => (typeof value === 'string' ? value : value?.imageUrl)?.trim())
+    .filter(url => /^https?:\/\//i.test(url)))];
+  const [failed, setFailed] = useState(null);
+  const [loadedUri, setLoadedUri] = useState(null);
+  const index = failed?.item === item ? failed.next : 0;
+  const uri = urls[index];
+  return (
+    <View style={avatar ? styles.avatarImage : styles.photoContainer}>
+      {uri ? (
+        <>
+          {loadedUri !== uri && <ActivityIndicator color="#94A3B8" />}
+          <AppImage
+            source={{ uri }}
+            thumbnail={avatar ? item?.avatarThumbnailUrl : item?.thumbnailUrl}
+            alternatives={urls.slice(1)}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+            recyclingKey={uri}
+            onLoad={() => setLoadedUri(uri)}
+            onError={() => setFailed({ item, next: index + 1 })}
+          />
+        </>
+      ) : avatar ? (
+        <Ionicons name="person" size={21} color="#64748B" />
+      ) : (
+        <TouchableOpacity
+          disabled={!urls.length}
+          onPress={event => { event.stopPropagation(); setFailed(null); }}
+          style={styles.photoContainer}
+        >
+          <Ionicons name="image-outline" size={24} color="#64748B" />
+          <Text style={styles.photoFallback}>{urls.length ? 'Retry photo' : 'No photo'}</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+}
+
+function ListingCardBody({ item, price, rental = false }) {
+  const count = Number(item.reviewsCount) || 0;
+  const external = item.providerType === 'external';
+  return (
+    <View style={styles.cardBody}>
+      <Text style={styles.productTitle} numberOfLines={1}>{item.title}</Text>
+      <Text style={[styles.productPrice, rental && styles.rentalPrice]} numberOfLines={1} adjustsFontSizeToFit>
+        {price}
+      </Text>
+      <View style={styles.locationRow}>
+        <Ionicons name="location-sharp" size={12} color="#64748B" style={{ marginRight: 3 }} />
+        <Text style={styles.locationText} numberOfLines={1}>{item.location || 'Campus'}</Text>
+      </View>
+      <View style={styles.providerPillRow}>
+        <View style={styles.ratingStarsRow} accessible
+          accessibilityLabel={count ? `Provider rating ${item.rating} out of 5 from ${count} reviews` : 'No provider reviews'}>
+          <Ionicons name={count ? 'star' : 'star-outline'} size={14} color="#F59E0B" />
+          <Text style={styles.ratingNumberText} numberOfLines={1}>
+            {count ? `${Number(item.rating).toFixed(1)} (${count})` : 'No reviews'}
+          </Text>
+        </View>
+        <View style={[styles.purpleBadgePill, external && styles.externalBadge]}>
+          {external ? <MaterialCommunityIcons name="earth" size={12} color="#FFFFFF" />
+            : <Ionicons name="school" size={12} color="#FFFFFF" />}
+          <Ionicons name="storefront" size={11} color="#FFFFFF" style={{ marginLeft: 3 }} />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+async function getProductFavoriteIds() {
+  const products = await marketplaceService.getMyFavorites();
+  return products.map(product => product.numericId ?? product.id);
+}
+
 export default function HomeScreen() {
   const router = useRouter();
   const { refreshConversations, notificationRevision } = useChat();
@@ -45,73 +124,90 @@ export default function HomeScreen() {
   const [activeMode, setActiveMode] = useState('Buy'); // 'Buy', 'Rent', 'Vehicles', 'Equipment'
   const [marketplaceProducts, setMarketplaceProducts] = useState([]);
   const [rentalsList, setRentalsList] = useState([]);
+  const [marketplaceError, setMarketplaceError] = useState('');
+  const [rentalsError, setRentalsError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [favorites, setFavorites] = useState({});
+  const productsSaved = useFavorites(getProductFavoriteIds, marketplaceService.setFavorite);
+  const rentalsSaved = useFavorites(getRentalFavoriteIds, setRentalFavorite);
 
-  const checkUserAndRole = useCallback(async () => {
-    try {
-      const stored = await authService.getStoredUser();
-      if (stored) {
-        setUser(stored);
-        const role = (stored.role || '').toUpperCase();
-        const hasProvider = !!stored.providerProfile;
-        setIsProvider(role === 'PROVIDER' || role === 'ADMIN' || hasProvider);
-      }
-
-      // Try fresh profile in background
-      authService.getCurrentUser().then((fresh) => {
-        if (fresh) {
-          setUser(fresh);
-          const role = (fresh.role || '').toUpperCase();
-          const hasProvider = !!fresh.providerProfile;
-          setIsProvider(role === 'PROVIDER' || role === 'ADMIN' || hasProvider);
-        }
-      }).catch(() => {});
-    } catch {
-      setIsProvider(false);
-    }
-  }, []);
-
-    const loadData = useCallback(async (isRefresh = false) => {
+  const loadVersion = useRef(0);
+  const loadData = useCallback(async (isRefresh = false) => {
+    const version = ++loadVersion.current;
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
 
     try {
-      // Fetch comprehensive aggregated home feed from backend API
       const feed = await homeService.getHomeFeed({ limit: 10 });
-      if (feed) {
-        if (Array.isArray(feed.featuredMarketplace) && feed.featuredMarketplace.length > 0) {
-          setMarketplaceProducts(feed.featuredMarketplace);
+      if (version !== loadVersion.current) return;
+
+      const marketplaceRequest = Array.isArray(feed?.featuredMarketplace)
+        ? Promise.resolve(feed.featuredMarketplace)
+        : homeService.getFeaturedProducts(10);
+      const rentalsRequest = Array.isArray(feed?.featuredRentals)
+        ? Promise.resolve(feed.featuredRentals)
+        : homeService.getFeaturedRentals(10);
+      const userRequest = feed?.userSummary
+        ? Promise.resolve(feed.userSummary)
+        : authService.getCurrentUser().then(
+            (currentUser) => currentUser || authService.getStoredUser()
+          );
+      const [marketplaceResult, rentalsResult, userResult] = await Promise.allSettled([
+        marketplaceRequest,
+        rentalsRequest,
+        userRequest,
+      ]);
+      if (version !== loadVersion.current) return;
+
+      if (marketplaceResult.status === 'fulfilled') {
+        setMarketplaceProducts(marketplaceResult.value);
+        setMarketplaceError('');
+      } else {
+        setMarketplaceProducts([]);
+        setMarketplaceError('Could not load marketplace products. Pull down to retry.');
+        console.warn('Failed to load Home marketplace products:', marketplaceResult.reason?.message);
+      }
+
+      if (rentalsResult.status === 'fulfilled') {
+        setRentalsList(rentalsResult.value);
+        setRentalsError('');
+      } else {
+        setRentalsList([]);
+        setRentalsError('Could not load rentals. Pull down to retry.');
+        console.warn('Failed to load Home rentals:', rentalsResult.reason?.message);
+      }
+
+      if (userResult.status === 'fulfilled' && userResult.value) {
+        setUser(userResult.value);
+        setIsProvider(
+          userResult.value.isProvider ??
+          (['PROVIDER', 'ADMIN'].includes(userResult.value.role) ||
+            Boolean(userResult.value.providerProfile))
+        );
+        if (typeof userResult.value.unreadNotifications === 'number') {
+          setUnreadCount(userResult.value.unreadNotifications);
         }
-        if (Array.isArray(feed.featuredRentals) && feed.featuredRentals.length > 0) {
-          setRentalsList(feed.featuredRentals);
-        }
-        if (feed.userSummary) {
-          setUser(feed.userSummary);
-          setIsProvider(feed.userSummary.isProvider);
-          if (typeof feed.userSummary.unreadNotifications === 'number') {
-            setUnreadCount(feed.userSummary.unreadNotifications);
-          }
-        }
+      } else if (userResult.status === 'rejected') {
+        console.warn('Failed to load Home profile summary:', userResult.reason?.message);
       }
     } catch (err) {
       console.log('Error loading HomeScreen data:', err.message);
     } finally {
-      setLoading(false);
-      if (isRefresh) setRefreshing(false);
+      if (version === loadVersion.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      checkUserAndRole();
       loadData();
       refreshConversations().catch((error) => {
         console.warn('Could not connect to realtime chat:', error.message);
       });
-    }, [checkUserAndRole, loadData, refreshConversations])
+    }, [loadData, refreshConversations])
   );
 
   useEffect(() => {
@@ -124,13 +220,6 @@ export default function HomeScreen() {
         console.warn('Could not refresh notification count:', error.message);
       });
   }, [notificationRevision]);
-
-  const toggleFavorite = (id) => {
-    setFavorites((prev) => ({
-      ...prev,
-      [id]: !prev[id],
-    }));
-  };
 
   const handleSearchSubmit = () => {
     if (searchQuery.trim()) {
@@ -182,11 +271,6 @@ export default function HomeScreen() {
     ? 'Student'
     : 'Buyer';
 
-  const avatarUrl =
-    user?.avatarUrl ||
-    user?.userProfile?.profilePictureUrl ||
-    'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400&q=80';
-
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" backgroundColor="#FFFFFF" />
@@ -197,7 +281,7 @@ export default function HomeScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={() => { checkUserAndRole(); loadData(true); }} />
+          <RefreshControl refreshing={refreshing} onRefresh={() => loadData(true)} />
         }
       >
         {/* 1. Header Section */}
@@ -230,7 +314,7 @@ export default function HomeScreen() {
               activeOpacity={0.8}
               onPress={() => router.push('/profile')}
             >
-              <Image source={{ uri: avatarUrl }} style={styles.avatarImage} />
+              <HomePhoto item={user} avatar />
             </TouchableOpacity>
           </View>
         </View>
@@ -341,7 +425,7 @@ export default function HomeScreen() {
           contentContainerStyle={styles.horizontalCardsScroll}
         >
           {marketplaceProducts.map((product) => {
-            const isFav = !!favorites[product.id];
+
             const displayPrice =
               typeof product.price === 'string' && product.price.startsWith('Rs.')
                 ? product.price
@@ -349,21 +433,16 @@ export default function HomeScreen() {
                 ? product.price.replace('LKR', 'Rs.')
                 : `Rs. ${Number(product.numericPrice || product.price || 0).toLocaleString()}`;
 
-            const imgUrl =
-              product.primaryImageUrl ||
-              (product.images && product.images.length > 0 ? product.images[0] : null) ||
-              'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=800&q=80';
-
             return (
               <TouchableOpacity
                 key={`market-${product.id}`}
-                style={styles.marketCard}
+                style={styles.listingCard}
                 activeOpacity={0.85}
                 onPress={() => router.push({ pathname: '/productDetails', params: { id: product.id } })}
               >
                 {/* Image Container with Badges */}
                 <View style={styles.cardImageContainer}>
-                  <Image source={{ uri: imgUrl }} style={styles.cardImage} />
+                  <HomePhoto item={product} />
 
                   {/* Condition Badge */}
                   {product.condition ? (
@@ -372,45 +451,21 @@ export default function HomeScreen() {
                     </View>
                   ) : null}
 
-                  {/* Heart / Favorite Button */}
-                  <TouchableOpacity
-                    style={styles.heartButton}
-                    onPress={() => toggleFavorite(product.id)}
-                    activeOpacity={0.7}
-                  >
-                    <Ionicons
-                      name={isFav ? 'heart' : 'heart-outline'}
-                      size={15}
-                      color={isFav ? '#EF4444' : '#0F172A'}
-                    />
-                  </TouchableOpacity>
+                  <FavoriteHeart
+                    saved={productsSaved.ids.has(String(product.id))}
+                    onToggle={() => productsSaved.toggle(product.id)}
+                  />
                 </View>
 
-                {/* Card Details */}
-                <View style={styles.cardBody}>
-                  <Text style={styles.productTitle} numberOfLines={1}>
-                    {product.title}
-                  </Text>
-                  <Text style={styles.productPrice}>{displayPrice}</Text>
-
-                  <View style={styles.locationRow}>
-                    <Ionicons name="location-sharp" size={12} color="#64748B" style={{ marginRight: 3 }} />
-                    <Text style={styles.locationText} numberOfLines={1}>
-                      {product.location || 'Campus'}
-                    </Text>
-                  </View>
-
-                  {/* Provider Pill with Icons */}
-                  <View style={styles.providerPillRow}>
-                    <View style={styles.purpleBadgePill}>
-                      <Ionicons name="school" size={11} color="#FFFFFF" />
-                      <Ionicons name="storefront" size={11} color="#FFFFFF" style={{ marginLeft: 3 }} />
-                    </View>
-                  </View>
-                </View>
+                <ListingCardBody item={product} price={displayPrice} />
               </TouchableOpacity>
             );
           })}
+          {!marketplaceProducts.length && (
+            <Text style={styles.emptyListingMessage}>
+              {loading ? 'Loading products...' : marketplaceError || 'No marketplace products available yet.'}
+            </Text>
+          )}
         </ScrollView>
 
         {/* 5. Section: Available Rentals Near You */}
@@ -427,71 +482,37 @@ export default function HomeScreen() {
           contentContainerStyle={styles.horizontalCardsScroll}
         >
           {rentalsList.map((rental) => {
-            const isFav = !!favorites[`rental-${rental.id}`];
             const priceLabel = rental.priceFormatted || `Rs. ${Number(rental.rentalPrice || 0).toLocaleString()}/${rental.rentalPeriod || 'day'}`;
-            const imgUrl =
-              rental.primaryImageUrl ||
-              'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=800&q=80';
 
             return (
               <TouchableOpacity
                 key={`rental-${rental.id}`}
-                style={styles.rentalCard}
+                style={styles.listingCard}
                 activeOpacity={0.85}
                 onPress={() => router.push({ pathname: '/rentalDetails', params: { id: rental.id } })}
               >
                 {/* Image Container */}
-                <View style={styles.rentalImageContainer}>
-                  <Image source={{ uri: imgUrl }} style={styles.rentalImage} />
-                </View>
-
-                {/* Rental Card Body */}
-                <View style={styles.cardBody}>
-                  <Text style={styles.rentalTitle} numberOfLines={1}>
-                    {rental.title}
-                  </Text>
-
-                  {/* Price Tag (Teal/Green Badge) */}
-                  <View style={styles.rentalPriceBadge}>
-                    <Text style={styles.rentalPriceBadgeText}>{priceLabel}</Text>
-                  </View>
-
-                  {/* Availability Row */}
-                  <View style={styles.availabilityRow}>
-                    <View style={styles.greenDot} />
-                    <Text style={styles.availabilityText} numberOfLines={1}>
-                      {rental.availability || 'Available this week'}
-                    </Text>
-                  </View>
-
-                  {/* Location Row */}
-                  <View style={styles.locationRow}>
-                    <Ionicons name="location-sharp" size={12} color="#64748B" style={{ marginRight: 3 }} />
-                    <Text style={styles.locationText} numberOfLines={1}>
-                      {rental.location || 'Main Library · 450 m away'}
-                    </Text>
-                  </View>
-
-                  {/* Rating & Provider Badge Row */}
-                  <View style={styles.rentalFooterRow}>
-                    <View style={styles.ratingStarsRow}>
-                      {[1, 2, 3, 4, 5].map((star) => (
-                        <Ionicons key={star} name="star" size={11} color="#F59E0B" style={{ marginRight: 1 }} />
-                      ))}
-                      <Text style={styles.ratingNumberText}>{rental.rating || 4.8}</Text>
-                      <Text style={styles.reviewsCountText}>({rental.reviewsCount || 32})</Text>
+                <View style={styles.cardImageContainer}>
+                  <HomePhoto item={rental} />
+                  {rental.availability ? (
+                    <View style={styles.conditionBadge}>
+                      <Text style={styles.conditionBadgeText} numberOfLines={1}>{rental.availability}</Text>
                     </View>
-
-                    {/* Teal/Globe Provider Pill */}
-                    <View style={styles.tealBadgePill}>
-                      <MaterialCommunityIcons name="earth" size={12} color="#FFFFFF" />
-                      <Ionicons name="storefront" size={11} color="#FFFFFF" style={{ marginLeft: 3 }} />
-                    </View>
-                  </View>
+                  ) : null}
+                  <FavoriteHeart
+                    saved={rentalsSaved.ids.has(String(rental.id))}
+                    onToggle={() => rentalsSaved.toggle(rental.id)}
+                  />
                 </View>
+                <ListingCardBody item={rental} price={priceLabel} rental />
               </TouchableOpacity>
             );
           })}
+          {!rentalsList.length && (
+            <Text style={styles.emptyListingMessage}>
+              {loading ? 'Loading rentals...' : rentalsError || 'No rentals available right now.'}
+            </Text>
+          )}
         </ScrollView>
 
         {/* 6. Section: Browse Categories */}
@@ -546,8 +567,6 @@ export default function HomeScreen() {
         </View>
       )}
 
-      {/* 8. Bottom Navigation */}
-      <BottomNav activeTab="home" />
     </SafeAreaView>
   );
 }
@@ -624,6 +643,9 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   avatarImage: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
     width: 38,
     height: 38,
     borderRadius: 19,
@@ -714,9 +736,15 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
     gap: 12,
   },
+  emptyListingMessage: {
+    color: '#64748B',
+    fontSize: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 20,
+  },
 
   /* Marketplace Cards */
-  marketCard: {
+  listingCard: {
     width: 172,
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
@@ -729,18 +757,20 @@ const styles = StyleSheet.create({
     shadowRadius: 3,
     elevation: 2,
   },
+  photoContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoFallback: { color: '#64748B', fontSize: 12, marginTop: 4 },
   cardImageContainer: {
     width: '100%',
     height: 125,
     position: 'relative',
     backgroundColor: '#F1F5F9',
   },
-  cardImage: {
-    width: '100%',
-    height: '100%',
-    resizeMode: 'cover',
-  },
   conditionBadge: {
+    maxWidth: '68%',
     position: 'absolute',
     top: 8,
     left: 8,
@@ -758,22 +788,6 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     color: '#0F172A',
-  },
-  heartButton: {
-    position: 'absolute',
-    top: 8,
-    right: 8,
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-    elevation: 2,
   },
   cardBody: {
     padding: 10,
@@ -801,6 +815,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   providerPillRow: {
+    justifyContent: 'space-between',
     flexDirection: 'row',
     alignItems: 'center',
     marginTop: 2,
@@ -814,94 +829,19 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
 
-  /* Rental Cards */
-  rentalCard: {
-    width: 215,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: '#F1F5F9',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 3,
-    elevation: 2,
-  },
-  rentalImageContainer: {
-    width: '100%',
-    height: 120,
-    backgroundColor: '#F1F5F9',
-  },
-  rentalImage: {
-    width: '100%',
-    height: '100%',
-    resizeMode: 'cover',
-  },
-  rentalTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#0F172A',
-    marginBottom: 6,
-  },
-  rentalPriceBadge: {
-    alignSelf: 'flex-start',
-    backgroundColor: '#10B981',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    marginBottom: 6,
-  },
-  rentalPriceBadgeText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  availabilityRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 4,
-    gap: 5,
-  },
-  greenDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: '#10B981',
-  },
-  availabilityText: {
-    fontSize: 11,
-    color: '#334155',
-    fontWeight: '500',
-  },
-  rentalFooterRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 4,
-  },
+  rentalPrice: { color: '#047857' },
+  externalBadge: { backgroundColor: '#0284C7' },
   ratingStarsRow: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
   },
   ratingNumberText: {
+    flexShrink: 1,
     fontSize: 11,
     fontWeight: '700',
     color: '#0F172A',
     marginLeft: 3,
-  },
-  reviewsCountText: {
-    fontSize: 11,
-    color: '#64748B',
-    marginLeft: 2,
-  },
-  tealBadgePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#0284C7',
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-    borderRadius: 6,
   },
 
   /* Categories Grid */
