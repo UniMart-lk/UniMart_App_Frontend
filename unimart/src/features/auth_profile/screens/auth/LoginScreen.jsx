@@ -85,6 +85,10 @@ export default function LoginScreen({ navigation } = {}) {
       setErrorMessage('Please enter your email address.');
       return;
     }
+    if (!trimmedEmail.includes('@')) {
+      setErrorMessage('Incomplete email address. Please enter a valid email address');
+      return;
+    }
     if (!password) {
       setErrorMessage('Please enter your password.');
       return;
@@ -112,7 +116,7 @@ export default function LoginScreen({ navigation } = {}) {
       }
     } catch (error) {
       console.error('Sign-in error:', error.message);
-      setErrorMessage(error.message || 'Invalid email or password. Please try again.');
+      setErrorMessage(error.message || 'Invalid email or password');
     } finally {
       setLoading(false);
     }
