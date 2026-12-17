@@ -51,8 +51,8 @@ function formatRentalPeriod(period) {
 
 export default function ProviderProfileScreen() {
   const router = useRouter();
-  const { id, productId } = useLocalSearchParams();
-  const fromProductDetails = Boolean(productId);
+  const { id, productId, source } = useLocalSearchParams();
+  const fromListingDetails = Boolean(productId) || source === 'rentals';
   const { createMarketplaceConversation, createOrGetConversation } = useChat();
   const [provider, setProvider] = useState(null);
   const [products, setProducts] = useState([]);
@@ -181,7 +181,7 @@ export default function ProviderProfileScreen() {
           >
             <Ionicons name="share-social-outline" size={21} color="#0F172A" />
           </TouchableOpacity>
-          {!fromProductDetails && (
+          {!fromListingDetails && (
             <TouchableOpacity
               accessibilityRole="button"
               accessibilityLabel="More options"
@@ -290,12 +290,12 @@ export default function ProviderProfileScreen() {
             </Text>
 
             {/* Bio / Description */}
-            {provider?.description ? (
+            {!fromListingDetails && provider?.description ? (
               <Text style={styles.bioText}>{provider.description}</Text>
             ) : null}
 
             {/* Chat + Report Buttons */}
-            {!fromProductDetails && (
+            {!fromListingDetails && (
               <View style={styles.actionRow}>
                 <TouchableOpacity
                   style={styles.chatButton}
@@ -326,7 +326,7 @@ export default function ProviderProfileScreen() {
           </View>
 
           {/* 3-Column Stats Bar */}
-          {!fromProductDetails && (
+          {!fromListingDetails && (
             <View style={styles.statsBar}>
               <View style={styles.statCol}>
                 <Text style={styles.statNumber}>{listingsCount}</Text>

@@ -608,9 +608,12 @@ export async function getRentalPublicAvailability(rentalId, month, year, timeZon
  * @param {number} [limit] - 1-20, default 10 on the server
  * @returns {Promise<{ total: number, reviews: object[] }>}
  */
-export async function getRentalReviews(rentalId, limit) {
-  const query = limit ? `?limit=${encodeURIComponent(limit)}` : '';
-  const response = await apiRequest(`${rentalPath(rentalId)}/reviews${query}`, { method: 'GET' });
+export async function getRentalReviews(rentalId, limit, offset = 0) {
+  const query = [];
+  if (limit) query.push('limit=' + encodeURIComponent(limit));
+  if (offset) query.push('offset=' + encodeURIComponent(offset));
+  const suffix = query.length ? '?' + query.join('&') : '';
+  const response = await apiRequest(rentalPath(rentalId) + '/reviews' + suffix, { method: 'GET' });
   const data = response?.data;
   if (!data || typeof data !== 'object' || !Array.isArray(data.reviews)) {
     throw new Error('Invalid reviews response from server.');
