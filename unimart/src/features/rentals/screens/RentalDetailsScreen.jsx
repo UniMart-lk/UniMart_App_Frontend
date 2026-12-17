@@ -763,6 +763,8 @@ export default function RentalDetailsScreen() {
               returnTimeIdx={returnTimeIdx}
               onPickupTimeChange={setPickupTimeIdx}
               onReturnTimeChange={setReturnTimeIdx}
+              minDays={meta.minDays || 1}
+              maxDays={meta.maxDays || null}
             />
 
             {/* Live Price Breakdown */}
