@@ -19,7 +19,7 @@ import WriteReviewModal from '../components/WriteReviewModal';
 
 
 
-export default function ProductReviewsScreen() {
+export default function ProductReviewsScreen({ loadProviderReviews }) {
   const router = useRouter();
   const { id } = useLocalSearchParams();
   const [selectedFilter, setSelectedFilter] = useState('All');
@@ -39,6 +39,10 @@ export default function ProductReviewsScreen() {
     setIsLoadingProduct(true);
     setProductError('');
     try {
+      if (loadProviderReviews) {
+        setProduct(await loadProviderReviews(id));
+        return;
+      }
       const [live, eligibility] = await Promise.all([
         marketplaceService.getProductById(id),
         marketplaceService.checkReviewEligibility(id),
@@ -53,7 +57,7 @@ export default function ProductReviewsScreen() {
     } finally {
       setIsLoadingProduct(false);
     }
-  }, [id]);
+  }, [id, loadProviderReviews]);
 
   useFocusEffect(React.useCallback(() => {
     fetchReviews();
@@ -298,7 +302,7 @@ export default function ProductReviewsScreen() {
         }
       />
 
-      <WriteReviewModal
+      {!loadProviderReviews && <WriteReviewModal
         visible={isReviewModalVisible}
         onClose={() => setIsReviewModalVisible(false)}
         productId={product.numericId || product.id}
@@ -307,7 +311,7 @@ export default function ProductReviewsScreen() {
           setCanReview(false);
           fetchReviews();
         }}
-      />
+      />}
     </SafeAreaView>
   );
 }

@@ -930,7 +930,12 @@ export default function RentalDetailsScreen() {
             ) : null}
           </View>
 
-          {/* 10. Provider Card */}
+          {/* 10. Reviews */}
+          {!paused ? <View style={styles.sectionBlock}>
+            <RentalReviewsSection rentalId={rental.id} provider={rental.provider} onChanged={loadRental} />
+          </View> : null}
+
+          {/* 11. Provider Card */}
           {rental.provider ? (
             <View style={styles.sectionBlock}>
               <RentalProviderCard
@@ -947,11 +952,6 @@ export default function RentalDetailsScreen() {
               />
             </View>
           ) : null}
-
-          {/* 11. Reviews */}
-          {!paused ? <View style={styles.sectionBlock}>
-            <RentalReviewsSection rentalId={rental.id} />
-          </View> : null}
         </View>
       </ScrollView>
 
