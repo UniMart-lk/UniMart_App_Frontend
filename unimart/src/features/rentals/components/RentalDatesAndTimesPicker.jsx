@@ -74,6 +74,8 @@ export default function RentalDatesAndTimesPicker({
   returnTimeIdx,
   onPickupTimeChange,
   onReturnTimeChange,
+  minDays = 1,
+  maxDays = null,
 }) {
   const now = useMemo(() => new Date(), []);
   const todayKey = toDateKey(now.getFullYear(), now.getMonth() + 1, now.getDate());
@@ -85,6 +87,7 @@ export default function RentalDatesAndTimesPicker({
   const [availableByDate, setAvailableByDate] = useState(() => new Map());
   const [loadingMonth, setLoadingMonth] = useState(false);
   const [timePickerTarget, setTimePickerTarget] = useState(null); // 'pickup' | 'return' | null
+  const [limitNotice, setLimitNotice] = useState(null);
 
   const timeZone = useMemo(() => {
     try {
@@ -150,19 +153,38 @@ export default function RentalDatesAndTimesPicker({
 
   const rentalDays = countRangeDays(range);
 
+  const maxEndKey = useMemo(() => {
+    if (!maxDays || !range.startKey || activeStep !== 'end') return null;
+    return addDaysToKey(range.startKey, maxDays - 1);
+  }, [maxDays, range.startKey, activeStep]);
+
   const handleDayPress = (dateKey) => {
     if (dateKey < todayKey) return;
     if (availableByDate.get(dateKey) === false) return;
 
     if (activeStep === 'start') {
+      setLimitNotice(null);
       onRangeChange({ startKey: dateKey, endKey: null });
       setActiveStep('end');
       return;
     }
 
     if (!range.startKey || dateKey < range.startKey) {
+      setLimitNotice(null);
       onRangeChange({ startKey: dateKey, endKey: null });
       setActiveStep('end');
+      return;
+    }
+
+    const pickedDays = countRangeDays({ startKey: range.startKey, endKey: dateKey });
+    if (maxDays && pickedDays > maxDays) {
+      setLimitNotice(
+        `Maximum rental is ${maxDays} ${maxDays === 1 ? 'day' : 'days'} for this item.`
+      );
+      return;
+    }
+    if (minDays > 1 && pickedDays < minDays) {
+      setLimitNotice(`Minimum rental is ${minDays} days for this item.`);
       return;
     }
 
@@ -171,16 +193,28 @@ export default function RentalDatesAndTimesPicker({
         'Unavailable Dates',
         'That range crosses booked or blocked dates. Please choose another return date.'
       );
+      setLimitNotice(null);
       onRangeChange({ startKey: dateKey, endKey: null });
       setActiveStep('end');
       return;
     }
 
+    setLimitNotice(null);
     onRangeChange({ startKey: range.startKey, endKey: dateKey });
     setActiveStep('start');
   };
 
   const handleQuickDuration = (days) => {
+    if (maxDays && days > maxDays) {
+      setLimitNotice(
+        `Maximum rental is ${maxDays} ${maxDays === 1 ? 'day' : 'days'} for this item.`
+      );
+      return;
+    }
+    if (minDays > 1 && days < minDays) {
+      setLimitNotice(`Minimum rental is ${minDays} days for this item.`);
+      return;
+    }
     const startKey = range.startKey || todayKey;
     const endKey = addDaysToKey(startKey, days - 1);
     if (!endKey) return;
@@ -191,6 +225,7 @@ export default function RentalDatesAndTimesPicker({
       );
       return;
     }
+    setLimitNotice(null);
     onRangeChange({ startKey, endKey });
     setActiveStep('start');
   };
@@ -198,6 +233,7 @@ export default function RentalDatesAndTimesPicker({
   const handleReset = () => {
     setMonth(minMonth);
     setActiveStep('start');
+    setLimitNotice(null);
     onRangeChange(EMPTY_RANGE);
   };
 
@@ -228,7 +264,11 @@ export default function RentalDatesAndTimesPicker({
       <View style={styles.headerRow}>
         <View style={styles.flex}>
           <Text style={styles.title}>Rental Dates &amp; Times</Text>
-          <Text style={styles.subtitle}>Choose a pickup and return date</Text>
+          <Text style={styles.subtitle}>
+            {maxDays
+              ? `Choose pickup and return dates (Max ${maxDays} ${maxDays === 1 ? 'day' : 'days'})`
+              : 'Choose a pickup and return date'}
+          </Text>
         </View>
         <View style={styles.headerActions}>
           <View style={styles.durationBadge}>
@@ -296,19 +336,37 @@ export default function RentalDatesAndTimesPicker({
         <Text style={styles.quickLabel}>QUICK:</Text>
         {QUICK_DURATIONS.map((item) => {
           const active = Boolean(range.startKey && range.endKey && rentalDays === item.days);
+          const overMax = Boolean(maxDays && item.days > maxDays);
           return (
             <TouchableOpacity
               key={item.days}
-              style={[styles.quickChip, active && styles.quickChipActive]}
+              style={[
+                styles.quickChip,
+                active && styles.quickChipActive,
+                overMax && styles.quickChipOverLimit,
+              ]}
               onPress={() => handleQuickDuration(item.days)}
             >
-              <Text style={[styles.quickChipText, active && styles.quickChipTextActive]}>
+              <Text
+                style={[
+                  styles.quickChipText,
+                  active && styles.quickChipTextActive,
+                  overMax && styles.quickChipTextOverLimit,
+                ]}
+              >
                 {item.label}
               </Text>
             </TouchableOpacity>
           );
         })}
       </ScrollView>
+
+      {limitNotice ? (
+        <View style={styles.limitNoticeBanner}>
+          <Ionicons name="alert-circle-outline" size={14} color="#B45309" />
+          <Text style={styles.limitNoticeText}>{limitNotice}</Text>
+        </View>
+      ) : null}
 
       {/* Interactive Calendar Card */}
       <View style={styles.calendarCard}>
@@ -354,6 +412,7 @@ export default function RentalDatesAndTimesPicker({
               const isPast = dateKey < todayKey;
               const isToday = dateKey === todayKey;
               const isBooked = !isPast && availableByDate.get(dateKey) === false;
+              const isOverMax = Boolean(maxEndKey && dateKey > maxEndKey);
               const isStart = range.startKey === dateKey;
               const isEnd = range.endKey === dateKey;
               const isSingle = isStart && isEnd;
@@ -399,7 +458,7 @@ export default function RentalDatesAndTimesPicker({
                     <Text
                       style={[
                         styles.dayNum,
-                        isPast
+                        isPast || isOverMax
                           ? styles.dayNumPast
                           : isBooked
                           ? styles.dayNumBooked
@@ -588,8 +647,23 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
   },
   quickChipActive: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
+  quickChipOverLimit: { opacity: 0.45 },
   quickChipText: { fontSize: 11, fontWeight: '600', color: '#334155' },
   quickChipTextActive: { color: '#1D4ED8', fontWeight: '700' },
+  quickChipTextOverLimit: { color: '#94A3B8' },
+  limitNoticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  limitNoticeText: { flex: 1, fontSize: 11, fontWeight: '600', color: '#92400E' },
 
   calendarCard: {
     borderRadius: 16,
