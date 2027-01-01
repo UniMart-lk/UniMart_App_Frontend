@@ -1,3 +1,5 @@
+import Skeleton, { Reveal, Retry } from '../../../components/Skeleton';
+import { getFeedCache, readFeed, saveFeed } from '../../../services/feedCache';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
@@ -7,7 +9,6 @@ import {
   TextInput,
   ScrollView,
   RefreshControl,
-  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -18,22 +19,15 @@ import FavoriteHeart, { useFavorites } from '../../../components/FavoriteHeart';
 import marketplaceService from '../../../services/marketplaceService';
 import { getRentalFavoriteIds, setRentalFavorite } from '../../rentals/services/rentalService';
 import authService from '../../../services/authService';
+import { getCachedUser } from '../../../services/storage';
 import homeService from '../../../services/homeService';
 import { useChat } from '../../chat/ChatContext';
 
-// Default / fallback items matching the UI screenshots
-
-
-const CATEGORIES = [
-  { id: '1', name: 'Electronics', icon: 'laptop-outline', type: 'marketplace' },
-  { id: '2', name: 'Books', icon: 'book-outline', type: 'marketplace' },
-  { id: '3', name: 'Furniture', icon: 'sofa', isMci: true, type: 'marketplace' },
-  { id: '4', name: 'Bicycles', icon: 'bicycle-outline', type: 'rentals' },
-  { id: '5', name: 'Clothing', icon: 'shirt-outline', type: 'marketplace' },
-  { id: '6', name: 'Academic', icon: 'school-outline', type: 'marketplace' },
-  { id: '7', name: 'Vehicles', icon: 'car-outline', type: 'rentals' },
-  { id: '8', name: 'Equipment', icon: 'construct-outline', type: 'rentals' },
-];
+const CATEGORY_ICONS = {
+  electronics: 'laptop-outline', books: 'book-outline', bicycles: 'bicycle-outline',
+  clothing: 'shirt-outline', academic: 'school-outline', vehicles: 'car-outline',
+  equipment: 'construct-outline',
+};
 
 function HomePhoto({ item, avatar = false }) {
   const candidates = avatar
@@ -43,14 +37,12 @@ function HomePhoto({ item, avatar = false }) {
     .map(value => (typeof value === 'string' ? value : value?.imageUrl)?.trim())
     .filter(url => /^https?:\/\//i.test(url)))];
   const [failed, setFailed] = useState(null);
-  const [loadedUri, setLoadedUri] = useState(null);
   const index = failed?.item === item ? failed.next : 0;
   const uri = urls[index];
   return (
     <View style={avatar ? styles.avatarImage : styles.photoContainer}>
       {uri ? (
         <>
-          {loadedUri !== uri && <ActivityIndicator color="#94A3B8" />}
           <AppImage
             source={{ uri }}
             thumbnail={avatar ? item?.avatarThumbnailUrl : item?.thumbnailUrl}
@@ -58,7 +50,6 @@ function HomePhoto({ item, avatar = false }) {
             style={StyleSheet.absoluteFill}
             contentFit="cover"
             recyclingKey={uri}
-            onLoad={() => setLoadedUri(uri)}
             onError={() => setFailed({ item, next: index + 1 })}
           />
         </>
@@ -118,23 +109,34 @@ export default function HomeScreen() {
   const router = useRouter();
   const { refreshConversations, notificationRevision } = useChat();
 
-  const [user, setUser] = useState(null);
-  const [isProvider, setIsProvider] = useState(false);
+  const [cached] = useState(() => readFeed('home'));
+  const [user, setUser] = useState(getCachedUser);
+  const [categories, setCategories] = useState(cached?.categories ?? []);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMode, setActiveMode] = useState('Buy'); // 'Buy', 'Rent', 'Vehicles', 'Equipment'
-  const [marketplaceProducts, setMarketplaceProducts] = useState([]);
-  const [rentalsList, setRentalsList] = useState([]);
+  const [marketplaceProducts, setMarketplaceProducts] = useState(cached?.featuredMarketplace ?? []);
+  const [rentalsList, setRentalsList] = useState(cached?.featuredRentals ?? []);
   const [marketplaceError, setMarketplaceError] = useState('');
   const [rentalsError, setRentalsError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [unreadCount, setUnreadCount] = useState(null);
   const productsSaved = useFavorites(getProductFavoriteIds, marketplaceService.setFavorite);
   const rentalsSaved = useFavorites(getRentalFavoriteIds, setRentalFavorite);
 
   const loadVersion = useRef(0);
   const loadData = useCallback(async (isRefresh = false) => {
     const version = ++loadVersion.current;
+    const session = getFeedCache();
+    // A restored session may still be reading secure storage when Home mounts.
+    const cached = getCachedUser();
+    if (cached) {
+      setUser(current => current?.id === cached.id ? current : cached);
+    } else {
+      authService.getStoredUser().then(saved => {
+        if (saved && version === loadVersion.current) setUser(current => current ?? saved);
+      }).catch(error => console.warn('Could not restore Home profile:', error.message));
+    }
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
 
@@ -142,6 +144,17 @@ export default function HomeScreen() {
       const feed = await homeService.getHomeFeed({ limit: 10 });
       if (version !== loadVersion.current) return;
 
+      if (feed?.featuredMarketplace && feed?.featuredRentals) {
+        const { featuredMarketplace, featuredRentals, categories } = feed;
+        saveFeed(session, 'home', { featuredMarketplace, featuredRentals, categories });
+      }
+      if (Array.isArray(feed?.categories)) {
+        setCategories(feed.categories);
+      } else {
+        homeService.getCategories().then(rows => {
+          if (version === loadVersion.current) setCategories(rows);
+        });
+      }
       const marketplaceRequest = Array.isArray(feed?.featuredMarketplace)
         ? Promise.resolve(feed.featuredMarketplace)
         : homeService.getFeaturedProducts(10);
@@ -153,44 +166,30 @@ export default function HomeScreen() {
         : authService.getCurrentUser().then(
             (currentUser) => currentUser || authService.getStoredUser()
           );
-      const [marketplaceResult, rentalsResult, userResult] = await Promise.allSettled([
-        marketplaceRequest,
-        rentalsRequest,
-        userRequest,
+      const current = () => version === loadVersion.current;
+      await Promise.all([
+        marketplaceRequest.then(products => {
+          if (!current()) return;
+          setMarketplaceProducts(products);
+          setMarketplaceError('');
+        }).catch(() => {
+          if (current()) setMarketplaceError('Could not load marketplace products. Pull down to retry.');
+        }),
+        rentalsRequest.then(rentals => {
+          if (!current()) return;
+          setRentalsList(rentals);
+          setRentalsError('');
+        }).catch(() => {
+          if (current()) setRentalsError('Could not load rentals. Pull down to retry.');
+        }),
+        userRequest.then(summary => {
+          if (!current() || !summary) return;
+          setUser(summary);
+          if (typeof summary.unreadNotifications === 'number') {
+            setUnreadCount(summary.unreadNotifications);
+          }
+        }).catch(error => console.warn('Failed to load Home profile summary:', error.message)),
       ]);
-      if (version !== loadVersion.current) return;
-
-      if (marketplaceResult.status === 'fulfilled') {
-        setMarketplaceProducts(marketplaceResult.value);
-        setMarketplaceError('');
-      } else {
-        setMarketplaceProducts([]);
-        setMarketplaceError('Could not load marketplace products. Pull down to retry.');
-        console.warn('Failed to load Home marketplace products:', marketplaceResult.reason?.message);
-      }
-
-      if (rentalsResult.status === 'fulfilled') {
-        setRentalsList(rentalsResult.value);
-        setRentalsError('');
-      } else {
-        setRentalsList([]);
-        setRentalsError('Could not load rentals. Pull down to retry.');
-        console.warn('Failed to load Home rentals:', rentalsResult.reason?.message);
-      }
-
-      if (userResult.status === 'fulfilled' && userResult.value) {
-        setUser(userResult.value);
-        setIsProvider(
-          userResult.value.isProvider ??
-          (['PROVIDER', 'ADMIN'].includes(userResult.value.role) ||
-            Boolean(userResult.value.providerProfile))
-        );
-        if (typeof userResult.value.unreadNotifications === 'number') {
-          setUnreadCount(userResult.value.unreadNotifications);
-        }
-      } else if (userResult.status === 'rejected') {
-        console.warn('Failed to load Home profile summary:', userResult.reason?.message);
-      }
     } catch (err) {
       console.log('Error loading HomeScreen data:', err.message);
     } finally {
@@ -244,7 +243,7 @@ export default function HomeScreen() {
   };
 
   const handleCategoryPress = (category) => {
-    if (category.type === 'rentals') {
+    if (category.type === 'RENTAL') {
       router.push('/rentals');
     } else {
       router.push({
@@ -254,22 +253,14 @@ export default function HomeScreen() {
     }
   };
 
-  // Determine user display name and role badge
-  const displayName =
-    user?.fullName ||
-    user?.userProfile?.fullName ||
-    user?.providerProfile?.displayName ||
-    user?.name ||
-    user?.email?.split('@')[0] ||
-    'Kasun';
-
-  const firstName = displayName.trim().split(' ')[0] || 'Kasun';
-
-  const roleLabel = isProvider
-    ? 'Provider'
-    : (user?.userType || user?.userProfile?.userType) === 'STUDENT'
-    ? 'Student'
-    : 'Buyer';
+  const isProvider = user?.isProvider ??
+    (['PROVIDER', 'ADMIN'].includes(user?.role) || Boolean(user?.providerProfile));
+  const displayName = user?.fullName?.trim() ||
+    (isProvider && user?.providerProfile?.displayName?.trim()) ||
+    user?.userProfile?.fullName?.trim() || user?.name?.trim() || user?.email?.split('@')[0];
+  const firstName = displayName?.split(/\s+/)[0];
+  const roleLabel = !user ? '' : isProvider ? 'Provider'
+    : (user.userType || user.userProfile?.userType) === 'STUDENT' ? 'Student' : 'Buyer';
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
@@ -287,10 +278,16 @@ export default function HomeScreen() {
         {/* 1. Header Section */}
         <View style={styles.headerRow}>
           <View style={styles.headerLeft}>
-            <Text style={styles.greetingText}>
-              Hi, {firstName} <Text style={styles.waveEmoji}>👋</Text>
-            </Text>
-            <Text style={styles.roleSubtext}>{roleLabel}</Text>
+            {!user && loading ? (
+              <Skeleton kind="greeting" />
+            ) : (
+              <>
+                <Text style={styles.greetingText}>
+                  {firstName ? 'Hi, ' + firstName : 'Hi'} <Text style={styles.waveEmoji}>👋</Text>
+                </Text>
+                <Text style={styles.roleSubtext}>{roleLabel}</Text>
+              </>
+            )}
           </View>
 
           <View style={styles.headerRight}>
@@ -424,7 +421,7 @@ export default function HomeScreen() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.horizontalCardsScroll}
         >
-          {marketplaceProducts.map((product) => {
+          {marketplaceProducts.length > 0 && <Reveal style={{ flexDirection: 'row', gap: 12 }}>{marketplaceProducts.map((product) => {
 
             const displayPrice =
               typeof product.price === 'string' && product.price.startsWith('Rs.')
@@ -460,12 +457,10 @@ export default function HomeScreen() {
                 <ListingCardBody item={product} price={displayPrice} />
               </TouchableOpacity>
             );
-          })}
-          {!marketplaceProducts.length && (
-            <Text style={styles.emptyListingMessage}>
-              {loading ? 'Loading products...' : marketplaceError || 'No marketplace products available yet.'}
-            </Text>
-          )}
+          })}</Reveal>}
+          {!marketplaceProducts.length && (loading ? <Skeleton kind="strip" style={{ width: 530 }} /> :
+            marketplaceError ? <Retry message={marketplaceError} onPress={() => loadData()} /> :
+            <Text style={styles.emptyListingMessage}>{'No marketplace products available yet.'}</Text>)}
         </ScrollView>
 
         {/* 5. Section: Available Rentals Near You */}
@@ -481,7 +476,7 @@ export default function HomeScreen() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.horizontalCardsScroll}
         >
-          {rentalsList.map((rental) => {
+          {rentalsList.length > 0 && <Reveal style={{ flexDirection: 'row', gap: 12 }}>{rentalsList.map((rental) => {
             const priceLabel = rental.priceFormatted || `Rs. ${Number(rental.rentalPrice || 0).toLocaleString()}/${rental.rentalPeriod || 'day'}`;
 
             return (
@@ -507,12 +502,10 @@ export default function HomeScreen() {
                 <ListingCardBody item={rental} price={priceLabel} rental />
               </TouchableOpacity>
             );
-          })}
-          {!rentalsList.length && (
-            <Text style={styles.emptyListingMessage}>
-              {loading ? 'Loading rentals...' : rentalsError || 'No rentals available right now.'}
-            </Text>
-          )}
+          })}</Reveal>}
+          {!rentalsList.length && (loading ? <Skeleton kind="strip" style={{ width: 530 }} /> :
+            rentalsError ? <Retry message={rentalsError} onPress={() => loadData()} /> :
+            <Text style={styles.emptyListingMessage}>{'No rentals available right now.'}</Text>)}
         </ScrollView>
 
         {/* 6. Section: Browse Categories */}
@@ -521,7 +514,8 @@ export default function HomeScreen() {
         </View>
 
         <View style={styles.categoriesGrid}>
-          {CATEGORIES.map((cat) => (
+          {!categories.length && loading && <Skeleton kind="icons" />}
+          {categories.map((cat) => (
             <TouchableOpacity
               key={cat.id}
               style={styles.categoryItem}
@@ -529,10 +523,10 @@ export default function HomeScreen() {
               onPress={() => handleCategoryPress(cat)}
             >
               <View style={styles.categoryIconBg}>
-                {cat.isMci ? (
-                  <MaterialCommunityIcons name={cat.icon} size={26} color="#2563EB" />
+                {cat.slug === 'furniture' ? (
+                  <MaterialCommunityIcons name="sofa" size={26} color="#2563EB" />
                 ) : (
-                  <Ionicons name={cat.icon} size={24} color="#2563EB" />
+                  <Ionicons name={CATEGORY_ICONS[cat.slug] || 'pricetag-outline'} size={24} color="#2563EB" />
                 )}
               </View>
               <Text style={styles.categoryLabel}>{cat.name}</Text>

@@ -1,6 +1,6 @@
+import Skeleton from '../../../components/Skeleton';
 import React, { useCallback, useState } from 'react';
 import {
-  ActivityIndicator,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -73,8 +73,7 @@ export default function ProviderDashboardScreen() {
         }
       >
         {loading && !dashboard ? (
-          <ActivityIndicator size="large" color="#2563EB" style={styles.loader} />
-        ) : error && !dashboard ? (
+          <Skeleton kind="profile" />) : error && !dashboard ? (
           <View style={styles.errorState}>
             <Text style={styles.errorText}>{error}</Text>
             <TouchableOpacity style={styles.retryButton} onPress={() => loadDashboard()}>

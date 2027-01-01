@@ -8,6 +8,8 @@ function routeId(value) {
 export function notificationRoute(notification) {
   const id = routeId(notification.referenceId);
   switch (notification.referenceType) {
+    case 'SUPPORT':
+      return id && { pathname: '/supportChat', params: { id } };
     case 'CHAT':
       return id && { pathname: '/chat/[id]', params: { id } };
     case 'RENTAL_CHAT': {

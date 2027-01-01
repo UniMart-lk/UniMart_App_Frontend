@@ -1,3 +1,5 @@
+import { useTickets, TicketRow } from './Support';
+import Skeleton, { Retry } from '../../components/Skeleton';
 import { buildChatRows } from './chatRows';
 import Image from '../../components/AppImage';
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
@@ -10,7 +12,6 @@ import {
   TextInput,
   KeyboardAvoidingView,
   Platform,
-  Modal,
   Alert,
   ScrollView,
   Linking,
@@ -65,10 +66,21 @@ function formatTime(isoString) {
 // -------------------------------------------------------------
 // 1. CONVERSATIONS LIST SCREEN
 // -------------------------------------------------------------
+const inboxTabs = ['All', 'Marketplace', 'Rentals', 'Admin'];
+
+function conversationCategory(chat) {
+  if (chat.role === 'admin') return 'Admin';
+  const type = chat.listingType || chat.item?.listingType;
+  if (type === 'rental') return 'Rentals';
+  if (type === 'marketplace') return 'Marketplace';
+  return null;
+}
+
 export function ConversationList() {
   const insets = useSafeAreaInsets();
-  const { conversations: chats, loading, refreshConversations, createOrGetConversation, clearConversations } = useChat();
+  const { conversations: chats, loading, error: inboxError, refreshConversations, clearConversations } = useChat();
   const conversations = useMemo(() => chats.filter(chat => !chat.hidden), [chats]);
+  const [initialInbox, setInitialInbox] = useState(true);
   const [clearing, setClearing] = useState(false);
 
   function confirmClear(chat) {
@@ -96,32 +108,33 @@ export function ConversationList() {
     ]);
   }
 
-  const [activeTab, setActiveTab] = useState('All'); // 'All' | 'Sellers' | 'Admins'
+  const [activeTab, setActiveTab] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
-  const [isNewChatModalOpen, setIsNewChatModalOpen] = useState(false);
-  const [newSellerName, setNewSellerName] = useState('');
   const [refreshing, setRefreshing] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
       refreshConversations({ silent: conversations.length > 0 }).catch((error) => {
         console.warn('Could not load persisted conversations:', error.message);
-      });
+      }).finally(() => setInitialInbox(false));
     }, [refreshConversations, conversations.length])
   );
 
   const handleRefresh = async () => {
     setRefreshing(true);
+    support.refresh();
     await refreshConversations({ silent: true });
     setRefreshing(false);
   };
 
+  const support = useTickets();
+  const showSupport = activeTab === 'All' || activeTab === 'Admin';
+  const tickets = !showSupport ? [] : (support.data || []).filter(t =>
+    ('UniMart Support '+t.subject+' '+t.category+' '+t.last?.body).toLowerCase().includes(searchQuery.toLowerCase().trim()));
   // Filter conversations
   const filteredConversations = useMemo(() => {
     return conversations.filter((item) => {
-      // Tab filter
-      if (activeTab === 'Sellers' && item.role !== 'seller') return false;
-      if (activeTab === 'Admins' && item.role !== 'admin') return false;
+      if (activeTab !== 'All' && conversationCategory(item) !== activeTab) return false;
 
       // Search filter
       if (searchQuery.trim()) {
@@ -137,31 +150,6 @@ export function ConversationList() {
 
   function handleOpenChat(id) {
     router.push({ pathname: '/chat/[id]', params: { id } });
-  }
-
-  async function handleStartAdminChat(topic) {
-    const id = await createOrGetConversation({
-      name: `UniMart Support (${topic})`,
-      role: 'admin',
-      badge: 'Official Support',
-      isVerified: true,
-      topic,
-    });
-    setIsNewChatModalOpen(false);
-    handleOpenChat(id);
-  }
-
-  async function handleStartSellerChat() {
-    if (!newSellerName.trim()) return;
-    const id = await createOrGetConversation({
-      name: newSellerName.trim(),
-      role: 'seller',
-      badge: 'Student Seller',
-      isVerified: false,
-    });
-    setNewSellerName('');
-    setIsNewChatModalOpen(false);
-    handleOpenChat(id);
   }
 
   return (
@@ -217,50 +205,46 @@ export function ConversationList() {
         )}
       </View>
 
-      {/* 3. Filter Tabs (All, Sellers, Admins) */}
-      <View style={styles.tabsRow}>
-        {[
-          { label: 'All', icon: 'chatbubbles' },
-          { label: 'Sellers', icon: 'storefront' },
-          { label: 'Admins', icon: 'shield-checkmark' },
-        ].map((tab) => {
-          const isSelected = activeTab === tab.label;
-          let count = conversations.length;
-          if (tab.label === 'Sellers') count = conversations.filter((c) => c.role === 'seller').length;
-          if (tab.label === 'Admins') count = conversations.filter((c) => c.role === 'admin').length;
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.tabsScroll}
+        contentContainerStyle={styles.tabsRow}
+      >
+        {inboxTabs.map((tab) => {
+          const isSelected = activeTab === tab;
+          const count = (tab === 'All' ? conversations.length :
+            conversations.filter(chat => conversationCategory(chat) === tab).length)
+            + (tab === 'All' || tab === 'Admin' ? support.data?.length || 0 : 0);
 
           return (
             <TouchableOpacity
-              key={tab.label}
+              key={tab}
               style={[styles.filterTab, isSelected && styles.filterTabActive]}
-              onPress={() => setActiveTab(tab.label)}
+              onPress={() => setActiveTab(tab)}
               accessibilityRole="tab"
               accessibilityState={{ selected: isSelected }}
             >
-              <Ionicons
-                name={tab.icon}
-                size={14}
-                color={isSelected ? '#FFFFFF' : COLORS.textSecondary}
-              />
-              <Text style={[styles.filterTabText, isSelected && styles.filterTabTextActive]}>
-                {tab.label} ({count})
+              <Text numberOfLines={1} style={[styles.filterTabText, isSelected && styles.filterTabTextActive]}>
+                {tab} ({count})
               </Text>
             </TouchableOpacity>
           );
         })}
-      </View>
+      </ScrollView>
 
       {/* 4. Conversations List */}
-      {loading && conversations.length === 0 ? (
-        <View style={[styles.flex, styles.centerEmpty]}>
-          <ActivityIndicator size="large" color={COLORS.primary} />
-          <Text style={[styles.emptySubtitle, { marginTop: 12, marginBottom: 0 }]}>
-            Loading your conversations...
-          </Text>
-        </View>
+      {(loading || initialInbox) && conversations.length === 0 ? (
+        <Skeleton kind="messages" />
+      ) : inboxError && !conversations.length ? (
+        <Retry message={inboxError} onPress={() => refreshConversations()} />
       ) : (
       <FlatList
         data={filteredConversations}
+        ListHeaderComponent={<>
+          {showSupport && support.error ? <Retry message={support.error} onPress={support.refresh}/> : null}
+          {tickets.map(t => <TicketRow key={t.id} ticket={t}/>)}
+        </>}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
@@ -272,28 +256,17 @@ export function ConversationList() {
             tintColor={COLORS.primary}
           />
         }
-        ListEmptyComponent={
-          <View style={styles.emptyContainer}>
-            <View style={styles.emptyIconCircle}>
-              <Ionicons name="chatbubbles-outline" size={44} color={COLORS.primary} />
+        ListEmptyComponent={tickets.length || (showSupport && support.error) ? null :
+          showSupport && !support.data ? <Skeleton kind="messages" /> : (
+            <View style={styles.emptyContainer}>
+              <View style={styles.emptyIconCircle}>
+                <Ionicons name="chatbubbles-outline" size={44} color={COLORS.primary} />
+              </View>
+              <Text style={styles.emptyTitle}>
+                {searchQuery.trim() ? 'No matching messages' : 'No messages yet'}
+              </Text>
             </View>
-            <Text style={styles.emptyTitle}>No messages found</Text>
-            <Text style={styles.emptySubtitle}>
-              {searchQuery
-                ? `No conversations matching "${searchQuery}"`
-                : activeTab === 'Admins'
-                ? 'No inquiries with administrators yet.'
-                : 'Connect with sellers about products or message UniMart admins for support.'}
-            </Text>
-
-            <TouchableOpacity
-              style={styles.emptyCtaButton}
-              onPress={() => setIsNewChatModalOpen(true)}
-            >
-              <Ionicons name="chatbubble-ellipses" size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
-              <Text style={styles.emptyCtaButtonText}>Start a New Chat</Text>
-            </TouchableOpacity>
-          </View>
+          )
         }
         renderItem={({ item }) => {
           const lastMessage = item.messages[item.messages.length - 1];
@@ -414,84 +387,6 @@ export function ConversationList() {
       />
       )}
 
-      {/* 5. Start New Chat Modal */}
-      <Modal
-        visible={isNewChatModalOpen}
-        animationType="slide"
-        transparent={true}
-        onRequestClose={() => setIsNewChatModalOpen(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalSheet}>
-            <View style={styles.modalHeader}>
-              <View>
-                <Text style={styles.modalTitle}>New Conversation</Text>
-                <Text style={styles.modalSubtitle}>Connect with UniMart sellers or campus administration</Text>
-              </View>
-              <TouchableOpacity
-                style={styles.closeBtn}
-                onPress={() => setIsNewChatModalOpen(false)}
-              >
-                <Ionicons name="close" size={22} color={COLORS.text} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.modalContent}>
-              {/* Option A: Admin Support Inquiries */}
-              <Text style={styles.modalSectionTitle}>Official Admin Desks</Text>
-              <View style={styles.adminOptionsContainer}>
-                {[
-                  { topic: 'General Support', desc: 'Queries regarding UniMart features & services', icon: 'headset-outline' },
-                  { topic: 'Identity Verification', desc: 'Student card & vehicle license verification', icon: 'id-card-outline' },
-                  { topic: 'Disputes & Refunds', desc: 'Resolution for cancelled or damaged rentals', icon: 'shield-alert-outline' },
-                  { topic: 'Report Inappropriate Listing', desc: 'Safety team moderation desk', icon: 'flag-outline' },
-                ].map((item) => (
-                  <TouchableOpacity
-                    key={item.topic}
-                    style={styles.adminOptionCard}
-                    onPress={() => handleStartAdminChat(item.topic)}
-                  >
-                    <View style={styles.adminOptionIcon}>
-                      <Ionicons name={item.icon} size={20} color={COLORS.primary} />
-                    </View>
-                    <View style={styles.flex}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Text style={styles.adminOptionTitle}>{item.topic}</Text>
-                        <Ionicons name="checkmark-circle" size={14} color={COLORS.primary} />
-                      </View>
-                      <Text style={styles.adminOptionDesc}>{item.desc}</Text>
-                    </View>
-                    <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              {/* Option B: Message a Seller by Name */}
-              <Text style={[styles.modalSectionTitle, { marginTop: 20 }]}>Message a Campus Seller</Text>
-              <View style={styles.sellerInputBox}>
-                <Text style={styles.sellerInputLabel}>Enter Seller / Provider Name:</Text>
-                <View style={styles.sellerInputRow}>
-                  <TextInput
-                    style={styles.sellerTextInput}
-                    placeholder="e.g. Sahan Silva, Bike Provider..."
-                    placeholderTextColor={COLORS.textMuted}
-                    value={newSellerName}
-                    onChangeText={setNewSellerName}
-                  />
-                  <TouchableOpacity
-                    style={[styles.startSellerBtn, !newSellerName.trim() && styles.disabledBtn]}
-                    disabled={!newSellerName.trim()}
-                    onPress={handleStartSellerChat}
-                  >
-                    <Text style={styles.startSellerBtnText}>Chat</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
     </View>
   );
 }
@@ -513,6 +408,7 @@ export function ChatScreen() {
   const insets = useSafeAreaInsets();
 
   const conversation = conversations.find((c) => c.id === String(convId));
+  const [historyPending, setHistoryPending] = useState(() => /^[1-9]\d*$/.test(String(convId)));
   const rows = useMemo(() => buildChatRows(conversation?.messages ?? []), [conversation?.messages]);
   const [inputText, setInputText] = useState('');
   const [pendingAttachment, setPendingAttachment] = useState(null);
@@ -550,16 +446,19 @@ export function ChatScreen() {
       if (!convId) return undefined;
       const key = String(convId);
       if (!/^[1-9]\d*$/.test(key) && !key.startsWith('local-')) return undefined;
+      let active = true;
       setActiveConversationId(key);
       // The conversation response includes its message history.
       if (/^\d+$/.test(key)) {
+        setHistoryPending(true);
         refreshConversation(key).catch((error) => {
           if (error?.status !== 404) {
             console.warn('Could not load persisted conversation:', error?.message);
           }
-        });
+        }).finally(() => { if (active) setHistoryPending(false); });
       }
       return () => {
+        active = false;
         setActiveConversationId((prev) => (prev === key ? null : prev));
       };
     }, [convId, setActiveConversationId, refreshConversation])
@@ -747,6 +646,7 @@ export function ChatScreen() {
         'What is the condition?',
       ];
 
+  if (!conversation && historyPending) return <View style={{ flex: 1, paddingTop: insets.top }}><Skeleton kind="chat" /></View>;
   if (!conversation) {
     return (
       <View style={[styles.screen, styles.centerEmpty, { paddingTop: insets.top }]}>
@@ -897,6 +797,7 @@ export function ChatScreen() {
       <FlatList
         ref={flatListRef}
         data={rows}
+        ListEmptyComponent={historyPending ? <Skeleton kind="chat" /> : null}
         keyExtractor={(row) => row.key}
         contentContainerStyle={styles.messagesList}
         showsVerticalScrollIndicator={false}
@@ -1168,6 +1069,7 @@ const styles = StyleSheet.create({
   },
 
   // Tabs
+  tabsScroll: { flexGrow: 0, flexShrink: 0 },
   tabsRow: {
     flexDirection: 'row',
     paddingHorizontal: 16,
@@ -1175,22 +1077,20 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   filterTab: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 6,
+    paddingVertical: 8,
     paddingHorizontal: 14,
     borderRadius: 20,
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
     borderColor: COLORS.border,
-    gap: 6,
   },
   filterTabActive: {
     backgroundColor: COLORS.primary,
     borderColor: COLORS.primary,
   },
   filterTabText: {
-    fontSize: 12,
+    fontSize: 13,
+    lineHeight: 18,
     fontWeight: '600',
     color: COLORS.textSecondary,
   },
@@ -1391,133 +1291,6 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontWeight: '600',
     fontSize: 14,
-  },
-
-  // Modal
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.55)',
-    justifyContent: 'flex-end',
-  },
-  modalSheet: {
-    backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    maxHeight: '85%',
-    paddingBottom: 20,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 16,
-    paddingBottom: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: COLORS.text,
-  },
-  modalSubtitle: {
-    fontSize: 12,
-    color: COLORS.textSecondary,
-    marginTop: 2,
-  },
-  closeBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: COLORS.background,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  modalContent: {
-    padding: 20,
-  },
-  modalSectionTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: COLORS.text,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    marginBottom: 10,
-  },
-  adminOptionsContainer: {
-    gap: 8,
-  },
-  adminOptionCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 12,
-    borderRadius: 12,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    gap: 12,
-  },
-  adminOptionIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: COLORS.primaryLight,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  adminOptionTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: COLORS.text,
-  },
-  adminOptionDesc: {
-    fontSize: 11,
-    color: COLORS.textSecondary,
-    marginTop: 2,
-  },
-  sellerInputBox: {
-    padding: 14,
-    borderRadius: 12,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  sellerInputLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-    marginBottom: 8,
-  },
-  sellerInputRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  sellerTextInput: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    fontSize: 13,
-    color: COLORS.text,
-  },
-  startSellerBtn: {
-    backgroundColor: COLORS.primary,
-    paddingHorizontal: 16,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  startSellerBtnText: {
-    color: '#FFFFFF',
-    fontWeight: '600',
-    fontSize: 13,
-  },
-  disabledBtn: {
-    opacity: 0.5,
   },
 
   // -------------------------

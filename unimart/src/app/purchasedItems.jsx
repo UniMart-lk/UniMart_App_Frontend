@@ -1,5 +1,6 @@
+import Skeleton from '../components/Skeleton';
 import React, { useCallback, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -54,7 +55,7 @@ export default function PurchasedItems() {
           </Pressable>
         ) : null}
         ListEmptyComponent={error ? null : loading ? (
-          <ActivityIndicator style={styles.center} color={colors.primary} />
+          <Skeleton kind="list" />
         ) : (
           <View style={styles.center}>
             <Ionicons name="bag-handle-outline" size={46} color={colors.textMuted} />

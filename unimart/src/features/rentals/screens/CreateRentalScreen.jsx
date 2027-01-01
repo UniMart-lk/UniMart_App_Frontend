@@ -1,3 +1,4 @@
+import Skeleton from '../../../components/Skeleton';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
@@ -681,10 +682,7 @@ export default function CreateRentalScreen({ mode = 'create', rentalId = null, e
     return (
       <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
         <StatusBar style="dark" />
-        <View style={styles.centered}>
-          <ActivityIndicator size="large" color="#2563EB" />
-          <Text style={styles.loadingText}>Loading rental listing...</Text>
-        </View>
+        <Skeleton kind="form" />
       </SafeAreaView>
     );
   }

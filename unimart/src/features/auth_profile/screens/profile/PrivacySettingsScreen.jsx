@@ -1,3 +1,4 @@
+import Skeleton from '../../../../components/Skeleton';
 import React, { useState, useCallback } from 'react';
 import {
   View,
@@ -140,9 +141,7 @@ export default function PrivacySettingsScreen() {
       </View>
 
       {loading ? (
-        <View style={styles.centerBox}>
-          <ActivityIndicator size="large" color={colors.primary} />
-        </View>
+        <Skeleton kind="form" />
       ) : (
         <ScrollView
           contentContainerStyle={[

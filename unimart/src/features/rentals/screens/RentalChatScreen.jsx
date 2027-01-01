@@ -1,3 +1,4 @@
+import Skeleton from '../../../components/Skeleton';
 import Image from '../../../components/AppImage';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -406,10 +407,7 @@ export default function RentalChatScreen() {
   let body;
   if (status === 'loading') {
     body = (
-      <View style={styles.centered}>
-        <ActivityIndicator size="large" color={BLUE} />
-        <Text style={styles.stateText}>Opening chat...</Text>
-      </View>
+      <Skeleton kind="chat" />
     );
   } else if (status === 'error') {
     const needsLogin = error?.status === 401;

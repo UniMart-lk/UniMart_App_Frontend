@@ -1,3 +1,4 @@
+import Skeleton from '../../../components/Skeleton';
 import Image from '../../../components/AppImage';
 import React, { useCallback, useState } from 'react';
 import {
@@ -194,11 +195,9 @@ export default function ProviderProfileScreen() {
         </View>
       </View>
 
-      {loading ? (
-        <View style={styles.centerContent}>
-          <ActivityIndicator size="large" color="#2563EB" />
-        </View>
-      ) : error ? (
+      {loading && !provider ? (
+        <Skeleton kind="profile" />
+      ) : error && !provider ? (
         <View style={styles.centerContent}>
           <Text style={styles.errorTitle}>Could not load provider</Text>
           <Text style={styles.errorText}>{error}</Text>
