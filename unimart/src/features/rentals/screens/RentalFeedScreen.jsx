@@ -1,3 +1,5 @@
+import { getFeedCache, readFeed, saveFeed } from '../../../services/feedCache';
+import Skeleton, { Reveal } from '../../../components/Skeleton';
 import { useChat } from '../../chat/ChatContext';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -93,10 +95,11 @@ export default function RentalFeedScreen() {
   const [sortKey, setSortKey] = useState(DEFAULT_SORT_KEY);
   const [keywordInput, setKeywordInput] = useState('');
 
-  const [rentals, setRentals] = useState([]);
-  const [pagination, setPagination] = useState(null);
-  // First load: full-screen spinner; later searches keep the results visible with a small spinner
-  const [loading, setLoading] = useState(true);
+  const [cached] = useState(() => readFeed('rentals'));
+  const [rentals, setRentals] = useState(cached?.rentals ?? []);
+  const [pagination, setPagination] = useState(cached?.pagination ?? null);
+  // First load: grid skeleton; later searches keep the results visible with a small spinner
+  const [loading, setLoading] = useState(!cached?.rentals.length);
   const [searching, setSearching] = useState(false);
   // Error of a search with nothing to show (full screen) or with earlier results still visible (banner)
   const [error, setError] = useState(null);
@@ -134,7 +137,7 @@ export default function RentalFeedScreen() {
   // Synchronous guard so two next-page requests never run at the same time
   const isLoadingMore = useRef(false);
   // Whether results are on screen, for deciding where a search error is shown (read in callbacks only)
-  const hasResultsRef = useRef(false);
+  const hasResultsRef = useRef(Boolean(cached?.rentals.length));
 
   // Shows the first page of a finished search
   const applyFirstPage = useCallback((requestId, result, fallbackMessage) => {
@@ -179,8 +182,12 @@ export default function RentalFeedScreen() {
   useEffect(() => {
     let mounted = true;
     const requestId = ++latestRequestId.current;
+    const session = getFeedCache();
     fetchSearchPage(EMPTY_SEARCH_FILTERS, DEFAULT_SORT_KEY, 1).then(
-      (result) => applyFirstPage(requestId, result),
+      (result) => {
+        if (mounted && !result.error && Array.isArray(result.rentals)) saveFeed(session, 'rentals', result);
+        applyFirstPage(requestId, result);
+      },
       (searchFailure) => applyFirstPage(requestId, { error: searchFailure }, 'Something went wrong while loading rentals.')
     );
 
@@ -437,10 +444,7 @@ export default function RentalFeedScreen() {
 
   if (loading) {
     content = (
-      <View style={styles.centered}>
-        <ActivityIndicator size="large" color="#2563EB" />
-        <Text style={styles.statusText}>Loading rentals...</Text>
-      </View>
+      <Skeleton kind="grid" />
     );
   } else if (showFullError) {
     content = (
@@ -459,7 +463,7 @@ export default function RentalFeedScreen() {
     );
   } else {
     content = (
-      <>
+      <Reveal style={{ flex: 1 }}>
         {banner}
         <FlatList
           style={searching ? styles.dimmed : undefined}
@@ -507,7 +511,7 @@ export default function RentalFeedScreen() {
             ) : null
           }
         />
-      </>
+      </Reveal>
     );
   }
 

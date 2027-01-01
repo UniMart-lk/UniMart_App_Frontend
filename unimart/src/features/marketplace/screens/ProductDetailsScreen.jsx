@@ -1,3 +1,5 @@
+import { readFeed } from '../../../services/feedCache';
+import Skeleton from '../../../components/Skeleton';
 import Image from '../../../components/AppImage';
 import ListingReportModal, { listingStyles } from '../../../components/ListingReportModal';
 import React, { useState } from 'react';
@@ -22,7 +24,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
 import marketplaceService from '../../../services/marketplaceService';
-import { getUser } from '../../../services/storage';
+import { getUser, getCachedUser } from '../../../services/storage';
 import ReviewActions, { useEditableReviews } from '../components/ReviewActions';
 import ReviewAvatar from '../components/ReviewAvatar';
 import WriteReviewModal from '../components/WriteReviewModal';
@@ -42,14 +44,14 @@ export default function ProductDetailsScreen() {
   const [similarProducts, setSimilarProducts] = useState([]);
   const [isLoadingProduct, setIsLoadingProduct] = useState(true);
   const [isStartingChat, setIsStartingChat] = useState(false);
-  const [currentUser, setCurrentUser] = useState(undefined);
+  const [currentUser, setCurrentUser] = useState(() => getCachedUser() ?? undefined);
   const [isBuyerPickerVisible, setIsBuyerPickerVisible] = useState(false);
   const [buyerCandidates, setBuyerCandidates] = useState([]);
   const [buyerSearchQuery, setBuyerSearchQuery] = useState('');
   const [isLoadingBuyers, setIsLoadingBuyers] = useState(false);
   const [isMarkingSold, setIsMarkingSold] = useState(false);
   const [productError, setProductError] = useState('');
-  const [product, setProduct] = useState(null);
+  const [product, setProduct] = useState(() => readFeed('market')?.find(item => String(item.id) === String(id)) ?? null);
 
   React.useEffect(() => {
     let isCurrent = true;
@@ -222,7 +224,7 @@ export default function ProductDetailsScreen() {
       }
     } catch (err) {
       console.warn('Could not fetch live product details:', err.message);
-      setProduct(null);
+      if ([401, 403, 404].includes(err.status)) setProduct(null);
       setProductError(err.message || 'Could not load this product.');
     } finally {
       setIsLoadingProduct(false);
@@ -261,12 +263,11 @@ export default function ProductDetailsScreen() {
 
   const editable = useEditableReviews(product?.provider?.reviews ?? product?.reviews);
 
-  if (isLoadingProduct) {
+  if (isLoadingProduct && !product) {
     return (
       <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
-        <Text style={{ textAlign: 'center', marginTop: 50, fontSize: 16, color: '#64748B' }}>
-          Loading product...
-        </Text>
+        <TouchableOpacity accessibilityLabel="Go back" onPress={() => router.back()} style={{ padding: 16 }}><Ionicons name="arrow-back" size={24} /></TouchableOpacity>
+        <Skeleton kind="details" />
       </SafeAreaView>
     );
   }

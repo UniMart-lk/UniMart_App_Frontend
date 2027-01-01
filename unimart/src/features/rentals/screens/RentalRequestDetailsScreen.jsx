@@ -1,10 +1,11 @@
+import Skeleton from '../../../components/Skeleton';
 import { useChat } from '../../chat/ChatContext';
 import { Action, s } from '../components/RequestFlow';
 import RentalReviewAction from '../components/RentalReviewAction';
 import bookingService from '../../../services/bookingService';
 import Image from '../../../components/AppImage';
 import React, { useCallback, useRef, useState } from 'react';
-import { Alert, ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -134,10 +135,7 @@ export default function RentalRequestDetailsScreen() {
   let body;
   if (status === 'loading') {
     body = (
-      <View style={styles.centered}>
-        <ActivityIndicator size="large" color={BLUE} />
-        <Text style={styles.stateText}>Loading request...</Text>
-      </View>
+      <Skeleton kind="booking" />
     );
   } else if (status === 'error') {
     const needsLogin = error?.status === 401;

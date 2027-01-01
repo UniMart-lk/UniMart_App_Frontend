@@ -1,7 +1,7 @@
+import Skeleton from '../../../components/Skeleton';
 import Image from '../../../components/AppImage';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   RefreshControl,
   ScrollView,
@@ -116,10 +116,7 @@ export default function ProviderRentalsScreen() {
   let body;
   if (status === 'loading') {
     body = (
-      <View style={styles.centered}>
-        <ActivityIndicator size="large" color={BLUE} />
-        <Text style={styles.stateText}>Loading your rentals...</Text>
-      </View>
+      <Skeleton kind="list" />
     );
   } else if (status === 'error') {
     const needsProvider = error?.status === 403;

@@ -1,3 +1,4 @@
+import Skeleton from '../../../components/Skeleton';
 import React, { useCallback, useRef, useState } from 'react';
 import {
   View,
@@ -394,8 +395,7 @@ export default function ManageRentalAssetsScreen({ rentalId }) {
         <View style={styles.centered}>
           {loading ? (
             <>
-              <ActivityIndicator size="large" color="#2563EB" />
-              <Text style={styles.statusText}>Loading assets...</Text>
+              <Skeleton kind="list" />
             </>
           ) : (
             <>

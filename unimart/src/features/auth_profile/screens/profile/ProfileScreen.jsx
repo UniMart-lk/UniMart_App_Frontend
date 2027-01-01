@@ -1,3 +1,4 @@
+import Skeleton, { Retry } from '../../../../components/Skeleton';
 import { getCachedUser } from '../../../../services/storage';
 import React, { useState, useCallback } from 'react';
 import {
@@ -28,7 +29,6 @@ import { useAppTheme } from '@/context/ThemeContext';
 import { useChat } from '@/features/chat/ChatContext';
 import { isUniversityEmail, parseUniversityEmail } from './StudentDetailsScreen';
 
-const DEFAULT_AVATAR_IMAGE = require('../../../../../assets/images/student_avatar.jpg');
 
 function isValidAvatarUri(value) {
   if (typeof value !== 'string') return false;
@@ -48,6 +48,7 @@ export default function ProfileScreen() {
   const { isDarkMode, setDarkMode, colors } = useAppTheme();
   const { unreadTotal: chatUnreadTotal, refreshUnreadCount } = useChat();
 
+  const [loadingProfile, setLoadingProfile] = useState(true);
   const [user, setUser] = useState(getCachedUser);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -100,6 +101,7 @@ export default function ProfileScreen() {
   }, [refreshUnreadCount]);
 
   const loadUserData = useCallback(async ({ isRefresh = false } = {}) => {
+    setLoadingProfile(true);
     if (isRefresh) setRefreshing(true);
     try {
       // 1. Check local device completion flag & stored badge
@@ -154,6 +156,7 @@ export default function ProfileScreen() {
     } catch (err) {
       console.log('Error loading profile info:', err.message);
     } finally {
+      setLoadingProfile(false);
       if (isRefresh) setRefreshing(false);
     }
   }, [loadLiveStats]);
@@ -231,18 +234,8 @@ export default function ProfileScreen() {
       : 'STUDENT_PROVIDER'
     : 'STUDENT';
 
-  const displayEmail =
-    user?.email ||
-    (isExternal
-      ? 'nimal@provider.demo.example'
-      : isProvider
-      ? 'amaya@student.demo.example'
-      : '22cse0373@ms.sab.ac.lk');
-
-  const displayPhone =
-    user?.contactNumber ||
-    user?.userProfile?.contactNumber ||
-    (isExternal ? '+94 77 345 6789' : '+94 77 123 4567');
+  const displayEmail = user?.email || '';
+  const displayPhone = user?.contactNumber || user?.userProfile?.contactNumber || '';
 
   // Automatically parse email to derive registration number (e.g. 22CSE0373)
   const parsedUni = parseUniversityEmail(displayEmail);
@@ -351,6 +344,7 @@ export default function ProfileScreen() {
 
   const rawRating =
     providerStats?.rating ??
+    user?.providerProfile?.overallRating ??
     user?.providerProfile?.averageRating ??
     user?.providerProfile?.rating ??
     user?.providerProfile?.ratingScore ??
@@ -384,6 +378,8 @@ export default function ProfileScreen() {
         </TouchableOpacity>
       </View>
 
+      {!user ? (loadingProfile ? <Skeleton kind="profile" /> :
+        <Retry message="Could not load profile." onPress={() => loadUserData()} />) : (
       <ScrollView
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
@@ -401,7 +397,7 @@ export default function ProfileScreen() {
         <View style={styles.profileSection}>
           <View style={styles.avatarWrapper}>
             <AppImage
-              source={showRemoteAvatar ? { uri: trimmedAvatarUri } : DEFAULT_AVATAR_IMAGE}
+              avatar source={showRemoteAvatar ? { uri: trimmedAvatarUri } : null}
               style={[styles.avatarImage, { backgroundColor: colors.border }]}
               resizeMode="cover"
             />
@@ -732,12 +728,7 @@ export default function ProfileScreen() {
           {/* Row 7: Help & Support */}
           <TouchableOpacity
             style={styles.menuRow}
-            onPress={() =>
-              Alert.alert(
-                'Help & Support',
-                'Need assistance? Contact UniMart Support team at support@unimart.lk'
-              )
-            }
+            onPress={() => router.push('/helpSupport')}
             activeOpacity={0.7}
           >
             <View style={styles.menuIconBox}>
@@ -779,7 +770,7 @@ export default function ProfileScreen() {
             <Text style={[styles.menuRowTitle, { color: colors.danger }]}>Log Out</Text>
           </TouchableOpacity>
         </View>
-      </ScrollView>
+      </ScrollView>)}
 
       {/* 6. LOGOUT CONFIRMATION MODAL */}
       <Modal

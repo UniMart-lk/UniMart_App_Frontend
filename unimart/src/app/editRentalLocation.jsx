@@ -1,5 +1,6 @@
+import Skeleton from '../components/Skeleton';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Alert, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, Alert, TouchableOpacity } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import RentalMapLocationScreen from '@/features/rentals/screens/RentalMapLocationScreen';
@@ -114,8 +115,7 @@ export default function EditRentalLocationRoute() {
           </>
         ) : (
           <>
-            <ActivityIndicator size="large" color="#2563EB" />
-            <Text style={styles.text}>Loading pickup location...</Text>
+            <Skeleton kind="form" />
           </>
         )}
       </View>

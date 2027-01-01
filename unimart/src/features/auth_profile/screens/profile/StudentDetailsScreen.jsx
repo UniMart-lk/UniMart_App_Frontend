@@ -1,3 +1,4 @@
+import Skeleton, { Retry } from '../../../../components/Skeleton';
 import { getCachedUser } from '../../../../services/storage';
 import VerificationDocument, { verificationReference } from '../../../../components/VerificationDocument';
 import { avatarUri } from '../../../../services/photoCache';
@@ -276,10 +277,11 @@ export default function StudentDetailsScreen() {
   const { rentalReturn } = useLocalSearchParams();
 
   // User credentials & identity
+  const [profileState, setProfileState] = useState('loading');
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('amaya@student.demo.example');
-  const [contactNumber, setContactNumber] = useState('+94 77 234 5678');
-  const [profileType, setProfileType] = useState('Student provider');
+  const [email, setEmail] = useState('');
+  const [contactNumber, setContactNumber] = useState('');
+  const [profileType, setProfileType] = useState('');
   const [profilePhotoUrl, setProfilePhotoUrl] = useState(() => avatarUri(getCachedUser()));
   const [savedDocument, setSavedDocument] = useState(() => verificationReference(getCachedUser()));
 
@@ -294,9 +296,9 @@ export default function StudentDetailsScreen() {
   const [dateOfBirth, setDateOfBirth] = useState('');
 
   // Provider specific fields (Amaya's Campus Essentials)
-  const [providerDisplayName, setProviderDisplayName] = useState("Amaya's Campus Essentials");
-  const [serviceArea, setServiceArea] = useState('Belihuloya');
-  const [aboutService, setAboutService] = useState('Study essentials and affordable rentals for students.');
+  const [providerDisplayName, setProviderDisplayName] = useState('');
+  const [serviceArea, setServiceArea] = useState('');
+  const [aboutService, setAboutService] = useState('');
 
   const [selectedEvidence, setSelectedEvidence] = useState(null);
   const [studentEvidenceFile, setStudentEvidenceFile] = useState(null);
@@ -334,10 +336,12 @@ export default function StudentDetailsScreen() {
 
   const loadUserData = async () => {
     try {
-      const cached = await authService.getStoredUser();
-      const fresh = await authService.getCurrentUser();
-      const stored = fresh || cached;
-      const storedBadge = await authService.getStoredBadgeType();
+      setProfileState('loading');
+      const [fresh, storedBadge] = await Promise.all([
+        authService.getCurrentUser(), authService.getStoredBadgeType(),
+      ]);
+      const stored = fresh || getCachedUser() || await authService.getStoredUser();
+      if (!stored?.email) throw new Error('Profile unavailable');
 
       const explicitProvType = String(stored?.providerProfile?.providerType || '').toUpperCase();
       const explicitUserType = String(stored?.userProfile?.userType || '').toUpperCase();
@@ -380,13 +384,7 @@ export default function StudentDetailsScreen() {
         setProviderVerificationStatus(stored.providerProfile.verificationStatus);
       }
 
-      const userEmail =
-        stored?.email ||
-        (isExt
-          ? 'nimal@provider.demo.example'
-          : isProv
-          ? 'amaya@student.demo.example'
-          : '22cse0373@ms.sab.ac.lk');
+      const userEmail = stored.email;
       setEmail(userEmail);
 
       const parsed = parseUniversityEmail(userEmail);
@@ -394,7 +392,7 @@ export default function StudentDetailsScreen() {
 
       if (stored?.contactNumber) setContactNumber(stored.contactNumber);
       else if (stored?.userProfile?.contactNumber) setContactNumber(stored.userProfile.contactNumber);
-      else setContactNumber(isExt ? '+94 77 345 6789' : '+94 77 234 5678');
+      else setContactNumber('');
 
       if (stored?.userProfile?.profilePictureUrl) setProfilePhotoUrl(stored.userProfile.profilePictureUrl);
 
@@ -421,27 +419,9 @@ export default function StudentDetailsScreen() {
         : null);
 
       // Provider details
-      if (stored?.providerProfile?.displayName) {
-        setProviderDisplayName(stored.providerProfile.displayName);
-      } else {
-        setProviderDisplayName(isExt ? "Nimal's Rental Corner" : "Amaya's Campus Essentials");
-      }
-
-      if (stored?.providerProfile?.serviceArea) {
-        setServiceArea(stored.providerProfile.serviceArea);
-      } else {
-        setServiceArea(isExt ? "Balangoda & Belihuloya" : "Belihuloya");
-      }
-
-      if (stored?.providerProfile?.description) {
-        setAboutService(stored.providerProfile.description);
-      } else {
-        setAboutService(
-          isExt
-            ? "Cameras, equipment, and everyday rentals for students."
-            : "Study essentials and affordable rentals for students."
-        );
-      }
+      setProviderDisplayName(stored.providerProfile?.displayName || '');
+      setServiceArea(stored.providerProfile?.serviceArea || '');
+      setAboutService(stored.providerProfile?.description || '');
 
       const hasUni = isUniversityEmail(userEmail);
       const isStudProvAccount = isProv && !isExt;
@@ -521,8 +501,9 @@ export default function StudentDetailsScreen() {
           )
         );
       }
+      setProfileState('ready');
     } catch {
-      // Keep sensible initial defaults
+      setProfileState('error');
     }
   };
 
@@ -813,7 +794,7 @@ export default function StudentDetailsScreen() {
         <TouchableOpacity
           style={styles.saveHeaderBtn}
           onPress={handleSave}
-          disabled={saving || isUploadingProfilePhoto}
+          disabled={profileState !== 'ready' || saving || isUploadingProfilePhoto}
           activeOpacity={0.7}
         >
           {saving ? (
@@ -824,6 +805,8 @@ export default function StudentDetailsScreen() {
         </TouchableOpacity>
       </View>
 
+      {profileState === 'loading' ? <Skeleton kind="form" /> :
+        profileState === 'error' ? <Retry message="Could not load profile details." onPress={loadUserData} /> : (
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -837,11 +820,7 @@ export default function StudentDetailsScreen() {
           <View style={styles.avatarSection}>
             <View style={styles.avatarWrapper}>
               <AppImage
-                source={
-                  profilePhotoUrl
-                    ? { uri: profilePhotoUrl }
-                    : require('../../../../../assets/images/student_avatar.jpg')
-                }
+                avatar source={profilePhotoUrl ? { uri: profilePhotoUrl } : null}
                 style={styles.avatarImage}
                 resizeMode="cover"
               />
@@ -1243,7 +1222,7 @@ export default function StudentDetailsScreen() {
             </TouchableOpacity>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoidingView>)}
 
       {/* DROPDOWN PICKER MODAL (University / Faculty) */}
       <Modal

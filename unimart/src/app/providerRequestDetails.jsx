@@ -1,6 +1,7 @@
+import Skeleton from '../components/Skeleton';
 import { useChat } from '../features/chat/ChatContext';
 import React, { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Platform, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -96,7 +97,7 @@ export default function ProviderRequestDetails() {
     <TouchableOpacity accessibilityLabel="Back" onPress={back}><Ionicons name="arrow-back" size={24}/></TouchableOpacity>
     <Text style={s.title}>{pdf?'User Details':'Request Details'}</Text><View style={{width:24}}/>
   </View>;
-  if (!request) return <SafeAreaView style={s.page} edges={['top', 'left', 'right']}>{header}{error?<Text style={s.info}>{error}</Text>:<ActivityIndicator/>}</SafeAreaView>;
+  if (!request) return <SafeAreaView style={s.page} edges={['top', 'left', 'right']}>{header}{error?<Text style={s.info}>{error}</Text>:<Skeleton kind="booking" />}</SafeAreaView>;
   const accepted = request.status === 'ACCEPTED';
   const pending = request.status === 'PENDING';
   const sections = fields(request);

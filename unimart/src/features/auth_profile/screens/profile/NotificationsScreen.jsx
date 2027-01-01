@@ -1,3 +1,4 @@
+import Skeleton, { Retry } from '../../../../components/Skeleton';
 import React, { useState, useCallback } from 'react';
 import {
   Alert,
@@ -7,7 +8,6 @@ import {
   TouchableOpacity,
   FlatList,
   Switch,
-  ActivityIndicator,
   RefreshControl,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
@@ -45,6 +45,7 @@ export default function NotificationsScreen() {
   const router = useRouter();
   const { colors } = useAppTheme();
 
+  const [failed, setFailed] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [prefs, setPrefs] = useState(DEFAULT_NOTIFICATION_PREFS);
   const [filter, setFilter] = useState('all'); // 'all' | 'unread'
@@ -65,9 +66,11 @@ export default function NotificationsScreen() {
         loadNotificationPrefs(),
       ]);
 
+      setFailed(false);
       setNotifications(notifData.items || []);
       setPrefs(savedPrefs);
     } catch (error) {
+      setFailed(true);
       console.warn('Failed to load notifications:', error?.message);
     } finally {
       setLoading(false);
@@ -281,10 +284,10 @@ export default function NotificationsScreen() {
         })}
       </View>
 
-      {loading ? (
-        <View style={styles.centerBox}>
-          <ActivityIndicator size="large" color={colors.primary} />
-        </View>
+      {loading && !notifications.length ? (
+        <Skeleton kind="notifications" />
+      ) : failed && !notifications.length ? (
+        <Retry onPress={() => loadData()} />
       ) : (
         <FlatList
           data={visibleItems}

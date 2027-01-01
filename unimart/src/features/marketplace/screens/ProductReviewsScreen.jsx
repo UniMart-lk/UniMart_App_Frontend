@@ -1,3 +1,4 @@
+import Skeleton, { Retry } from '../../../components/Skeleton';
 import React, { useState } from 'react';
 import {
   StyleSheet,
@@ -64,7 +65,7 @@ export default function ProductReviewsScreen({ loadProviderReviews }) {
   }, [fetchReviews]));
   const editable = useEditableReviews(product?.provider?.reviews ?? product?.reviews);
 
-  if (isLoadingProduct || !product) {
+  if (!product) {
     return (
       <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
         <View style={styles.header}>
@@ -73,9 +74,7 @@ export default function ProductReviewsScreen({ loadProviderReviews }) {
           </TouchableOpacity>
           <Text style={styles.headerTitle}>Reviews</Text>
         </View>
-        <Text style={styles.emptyText}>
-          {isLoadingProduct ? 'Loading reviews...' : productError || 'Product not found.'}
-        </Text>
+        {isLoadingProduct ? <Skeleton kind="review" /> : <Retry message={productError} onPress={fetchReviews} />}
       </SafeAreaView>
     );
   }

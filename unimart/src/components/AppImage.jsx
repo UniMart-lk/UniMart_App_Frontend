@@ -1,3 +1,4 @@
+import { useReducedMotion } from './Skeleton';
 import React, { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
@@ -15,6 +16,7 @@ export default function AppImage({
   source, thumbnail, alternatives = [], rental = false, avatar = false, fullSize = false,
   style, resizeMode, contentFit = resizeMode || 'cover', onError, ...props
 }) {
+  const reduceMotion = useReducedMotion();
   const original = uriOf(source?.uri ?? source);
   const preview = uriOf(thumbnail) || photoPreview(original, rental);
   const urls = [...new Set([
@@ -43,7 +45,7 @@ export default function AppImage({
       placeholder={fullSize && preview && preview !== uri ? { uri: preview } : undefined}
       placeholderContentFit={contentFit}
       priority={props.priority ?? (fullSize ? 'high' : 'normal')}
-      transition={props.transition ?? 0}
+      transition={reduceMotion ? 0 : (props.transition ?? 200)}
       recyclingKey={uri}
       onError={event => {
         setFailure({ key, index: index + 1 });
