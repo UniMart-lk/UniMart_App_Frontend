@@ -1,9 +1,9 @@
+import Skeleton from '../../../components/Skeleton';
 import MyRentalRequestsScreen from './MyRentalRequestsScreen';
 import { useChat } from '../../chat/ChatContext';
 import Image from '../../../components/AppImage';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   Modal,
   Pressable,
@@ -211,10 +211,7 @@ export default function ProviderBookingRequestsScreen() {
   let body;
   if (status === 'loading') {
     body = (
-      <View style={styles.centered}>
-        <ActivityIndicator size="large" color={BLUE} />
-        <Text style={styles.stateText}>Loading booking requests...</Text>
-      </View>
+      <Skeleton kind="booking" />
     );
   } else if (status === 'error') {
     let title = "Couldn't load booking requests";

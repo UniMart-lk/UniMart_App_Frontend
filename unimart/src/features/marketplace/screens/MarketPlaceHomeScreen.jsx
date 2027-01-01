@@ -1,3 +1,5 @@
+import { getFeedCache, readFeed, saveFeed } from '../../../services/feedCache';
+import Skeleton, { Reveal } from '../../../components/Skeleton';
 import {
   View,
   Text,
@@ -11,8 +13,7 @@ import {
   RefreshControl,
   ScrollView,
   FlatList,
-  ActivityIndicator,
-} from 'react-native';
+  } from 'react-native';
 import React, { useState, useCallback, useRef } from 'react'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
@@ -38,11 +39,11 @@ export default function MarketplaceHomeScreen() {
   const [sortOption, setSortOption] = useState('Newest');
   const [isDropdownVisible, setIsDropdownVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [productsList, setProductsList] = useState([]);
+  const [productsList, setProductsList] = useState(() => readFeed('market') ?? []);
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [productsError, setProductsError] = useState('');
   const [favoriteProducts, setFavoriteProducts] = useState([]);
-  const [loadingFavorites, setLoadingFavorites] = useState(false);
+  const [loadingFavorites, setLoadingFavorites] = useState(true);
   const [favoritesError, setFavoritesError] = useState('');
 
   const [refreshing, setRefreshing] = useState(false);
@@ -79,7 +80,10 @@ export default function MarketplaceHomeScreen() {
         setLoadingProducts(true);
       }
       setProductsError('');
+      const session = getFeedCache();
       const data = await marketplaceService.getProducts();
+      if (session !== getFeedCache()) return;
+      saveFeed(session, 'market', data);
       setProductsList(data);
     } catch (err) {
       console.warn('Error fetching live marketplace products:', err.message);
@@ -300,63 +304,56 @@ export default function MarketplaceHomeScreen() {
 
       {/* 3. PRODUCT GRID */}
       <View style={styles.productGridContainer}>
-        <FlatList
-          data={displayProducts}
-          renderItem={({ item }) => (
-            <ProductCard
-              item={item}
-              isFavorite={favoriteProductIds.has(String(item.id))}
-              onToggleFavorite={() => toggleProductFavorite(item)}
-            />
-          )}
-          keyExtractor={(item) => item.id}
-          numColumns={2}
-          columnWrapperStyle={styles.row}
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={showLoader ? styles.loadingContainer : { paddingBottom: 120 }}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() =>
-                activeCategory === 'Favourites'
-                  ? fetchFavoriteProducts(true)
-                  : fetchLiveProducts(true)
-              }
-              colors={['#2563EB']}
-              tintColor="#2563EB"
-            />
-          }
-          ListEmptyComponent={
-            <View style={showLoader ? styles.loadingState : styles.emptyState}>
-              {showLoader ? (
-                <>
-                  <ActivityIndicator size="large" color="#2563EB" />
-                  <Text style={styles.loadingText} accessibilityLiveRegion="polite">
-                    {activeCategory === 'Favourites' ? 'Loading favourites...' : 'Loading products...'}
-                  </Text>
-                </>
-              ) : (
-                <>
-                  <Ionicons
-                    name={activeCategory === 'Favourites' ? 'heart-outline' : 'search'}
-                    size={40}
-                    color="#CBD5E1"
-                  />
-                  <Text style={styles.emptyText}>
-                    {activeCategory === 'Favourites'
-                      ? favoritesError || 'No favourite products yet.'
-                      : productsError || 'No products found.'}
-                  </Text>
-                  {activeCategory !== 'Favourites' && productsError ? (
-                    <TouchableOpacity onPress={() => fetchLiveProducts()}>
-                      <Text style={styles.emptyText}>Tap to try again</Text>
-                    </TouchableOpacity>
-                  ) : null}
-                </>
+        {showLoader ? <Skeleton kind="grid" /> : (
+          <Reveal style={{ flex: 1 }}>
+            <FlatList
+              data={displayProducts}
+              renderItem={({ item }) => (
+                <ProductCard
+                  item={item}
+                  isFavorite={favoriteProductIds.has(String(item.id))}
+                  onToggleFavorite={() => toggleProductFavorite(item)}
+                />
               )}
-            </View>
-          }
-        />
+              keyExtractor={(item) => item.id}
+              numColumns={2}
+              columnWrapperStyle={styles.row}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ paddingBottom: 120 }}
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={() =>
+                    activeCategory === 'Favourites'
+                      ? fetchFavoriteProducts(true)
+                      : fetchLiveProducts(true)
+                  }
+                  colors={['#2563EB']}
+                  tintColor="#2563EB"
+                />
+              }
+              ListEmptyComponent={
+                <View style={styles.emptyState}>
+                      <Ionicons
+                        name={activeCategory === 'Favourites' ? 'heart-outline' : 'search'}
+                        size={40}
+                        color="#CBD5E1"
+                      />
+                      <Text style={styles.emptyText}>
+                        {activeCategory === 'Favourites'
+                          ? favoritesError || 'No favourite products yet.'
+                          : productsError || 'No products found.'}
+                      </Text>
+                      {activeCategory !== 'Favourites' && productsError ? (
+                        <TouchableOpacity onPress={() => fetchLiveProducts()}>
+                          <Text style={styles.emptyText}>Tap to try again</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                </View>
+              }
+            />
+          </Reveal>
+        )}
 
         {/* 4. FLOATING ACTION BUTTONS */}
         {isProvider && (

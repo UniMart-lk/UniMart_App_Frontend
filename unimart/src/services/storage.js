@@ -1,3 +1,4 @@
+import { resetFeedCache } from './feedCache';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { avatarUri, photoPreview, warmPhotos } from './photoCache';
@@ -25,6 +26,7 @@ export const getCachedUser = () => sessionUser;
 function rememberUser(user) {
   const photo = avatarUri(user);
   if (photo && photo !== avatarUri(sessionUser)) warmPhotos([photoPreview(photo)]);
+  if (!user || (sessionUser && sessionUser.id !== user.id)) resetFeedCache();
   sessionUser = user;
   userVersion++;
 }

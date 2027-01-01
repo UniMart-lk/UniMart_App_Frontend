@@ -1,5 +1,6 @@
+import Skeleton from '../../../components/Skeleton';
 import React, { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { getRentalErrorMessage, getRentalReviews } from '../services/rentalService';
@@ -32,7 +33,7 @@ export default function RentalReviewsSection({ rentalId, provider, onChanged }) 
     retry();
     onChanged?.();
   };
-  if (!current) return <ActivityIndicator color="#2563EB" />;
+  if (!current) return <Skeleton kind="review" count={1} />;
   if (current.error) return (
     <TouchableOpacity accessibilityRole="button" onPress={retry}>
       <Text>{current.error} Tap to retry.</Text>

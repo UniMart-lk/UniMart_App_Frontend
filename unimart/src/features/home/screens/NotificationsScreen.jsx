@@ -1,6 +1,6 @@
+import Skeleton from '../../../components/Skeleton';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   FlatList,
   StyleSheet,
@@ -109,10 +109,8 @@ export default function NotificationsScreen() {
         <View style={styles.headerSpacer} />
       </View>
 
-      {loading ? (
-        <View style={styles.centerContent}>
-          <ActivityIndicator size="large" color="#2563EB" />
-        </View>
+      {loading && !notifications.length ? (
+        <Skeleton kind="notifications" />
       ) : error ? (
         <View style={styles.centerContent}>
           <Text style={styles.emptyTitle}>Could not load notifications</Text>

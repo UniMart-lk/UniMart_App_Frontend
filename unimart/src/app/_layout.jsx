@@ -13,8 +13,8 @@ const publicRoutes = new Set([
 function activeTabFor(route) {
   const name = route.name;
   if (name === 'home' || name === 'notifications') return 'home';
-  if (name === 'chat' || name.startsWith('chat/') || name === 'rentalChat') return 'messages';
-  if (['profile', 'purchasedItems', 'editProfile', 'edit-profile', 'privacy-settings', 'providerDashboard', 'providerReviews'].includes(name)) {
+  if (name === 'supportChat' || name === 'chat' || name.startsWith('chat/') || name === 'rentalChat') return 'messages';
+  if (['profile', 'helpSupport', 'contactSupport', 'purchasedItems', 'editProfile', 'edit-profile', 'privacy-settings', 'providerDashboard', 'providerReviews'].includes(name)) {
     return 'profile';
   }
   if (name === 'providerProfile') return route.params?.source === 'rentals' ? 'rentals' : 'marketplace';

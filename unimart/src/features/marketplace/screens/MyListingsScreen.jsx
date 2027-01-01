@@ -1,3 +1,4 @@
+import Skeleton from '../../../components/Skeleton';
 import { useChat } from '../../chat/ChatContext';
 import Image from '../../../components/AppImage';
 import React, { useState, useCallback } from 'react';
@@ -67,7 +68,6 @@ export default function MyListingsScreen() {
       setMyProducts(data);
     } catch (e) {
       console.error('Failed to load my listings:', e.message);
-      setMyProducts([]);
       setListingsError(e.message || 'Could not load your listings.');
     } finally {
       setLoading(false);
@@ -528,9 +528,9 @@ export default function MyListingsScreen() {
             />
           }
           ListEmptyComponent={
-            <View style={styles.emptyContainer}>
+            <View style={loading ? undefined : styles.emptyContainer}>
               {loading ? (
-                <ActivityIndicator size="large" color="#2563EB" />
+                <Skeleton kind="list" />
               ) : (
                 <>
                   <View style={styles.emptyIconCircle}>

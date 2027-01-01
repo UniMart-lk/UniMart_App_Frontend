@@ -1,7 +1,7 @@
+import Skeleton from '../../../components/Skeleton';
 import Image from '../../../components/AppImage';
 import React, { useCallback, useState } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   RefreshControl,
   StyleSheet,
@@ -78,8 +78,7 @@ export default function MyRentalsScreen() {
       </View>
 
       {loading && rentals.length === 0 ? (
-        <ActivityIndicator size="large" color="#2563EB" style={styles.loader} />
-      ) : error && rentals.length === 0 ? (
+        <Skeleton kind="list" />) : error && rentals.length === 0 ? (
         <View style={styles.emptyState}>
           <Text style={styles.emptyText}>{error}</Text>
           <TouchableOpacity style={styles.retryButton} onPress={() => loadRentals()}>

@@ -1,3 +1,4 @@
+import Skeleton from '../../../components/Skeleton';
 import { respondToBookingRequest } from '../services/rentalService';
 import Image from '../../../components/AppImage';
 import React, { useState, useMemo, useCallback, useRef } from 'react';
@@ -759,10 +760,7 @@ export default function ProviderBookingsScreen() {
       {/* Main List */}
       <View style={styles.mainContainer}>
         {loading && bookings.length === 0 ? (
-          <View style={styles.centeredLoader}>
-            <ActivityIndicator size="large" color={COLORS.primary} />
-            <Text style={styles.loaderText}>Loading incoming booking requests...</Text>
-          </View>
+          <Skeleton kind="booking" />
         ) : (
           <FlatList
             data={filteredBookings}

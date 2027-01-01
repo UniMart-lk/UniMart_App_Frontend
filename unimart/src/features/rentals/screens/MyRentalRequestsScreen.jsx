@@ -1,7 +1,8 @@
+import Skeleton from '../../../components/Skeleton';
 import { useChat } from '../../chat/ChatContext';
 import Image from '../../../components/AppImage';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -134,10 +135,7 @@ export default function MyRentalRequestsScreen({ embedded = false }) {
   let body;
   if (status === 'loading') {
     body = (
-      <View style={styles.centered}>
-        <ActivityIndicator size="large" color="#2563EB" />
-        <Text style={styles.stateText}>Loading your requests...</Text>
-      </View>
+      <Skeleton kind="booking" />
     );
   } else if (status === 'error') {
     body = (

@@ -137,7 +137,8 @@ export function normalizeConversation(raw, currentUserId = null) {
   const itemId =
     rawItem?.id ?? raw.rentalListingId ?? raw.productId ?? raw.listingId ?? null;
   const listingType =
-    rawItem?.listingType ||
+    raw.itemType?.toLowerCase() ||
+    rawItem?.listingType?.toLowerCase() ||
     (raw.rentalListingId || raw.rentalListing || String(rawItem?.category?.name || rawItem?.category || '').toLowerCase().includes('rental')
       ? 'rental'
       : 'marketplace');
@@ -219,6 +220,7 @@ export function normalizeConversation(raw, currentUserId = null) {
       '',
     onlineStatus: raw.onlineStatus || (partner.isOnline ? 'Online' : 'Offline'),
     item,
+    listingType: raw.itemType || item ? listingType : null,
     unreadCount: Number(raw.unreadCount ?? 0),
     updatedAt:
       raw.updatedAt ||

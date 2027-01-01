@@ -1,6 +1,6 @@
+import Skeleton from '../../../components/Skeleton';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   ScrollView,
   StyleSheet,
   Text,
@@ -74,8 +74,7 @@ export default function ProviderReviewsScreen() {
       </View>
 
       {loading && !dashboard ? (
-        <ActivityIndicator size="large" color="#2563EB" style={styles.loader} />
-      ) : error && !dashboard ? (
+        <Skeleton kind="review" />) : error && !dashboard ? (
         <View style={styles.errorState}>
           <Text style={styles.errorText}>{error}</Text>
           <TouchableOpacity style={styles.retryButton} onPress={loadReviews}>
