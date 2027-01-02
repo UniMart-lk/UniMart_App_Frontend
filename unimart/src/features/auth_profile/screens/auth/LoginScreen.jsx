@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import authService from '@/services/authService';
+import GoogleSignInButton from '../../components/GoogleSignInButton';
 
 export default function LoginScreen({ navigation } = {}) {
   const insets = useSafeAreaInsets();
@@ -288,6 +289,28 @@ export default function LoginScreen({ navigation } = {}) {
                 <Text style={styles.signInButtonText}>Sign in</Text>
               )}
             </TouchableOpacity>
+
+            <GoogleSignInButton
+              label="Continue with Google"
+              loading={loading}
+              onSuccess={async (idToken) => {
+                setErrorMessage('');
+                setLoading(true);
+                try {
+                  const { isNewUser } = await authService.googleLogin({ idToken });
+                  if (isNewUser) {
+                    router.replace('/edit-profile');
+                  } else {
+                    router.replace('/home');
+                  }
+                } catch (err) {
+                  setErrorMessage(err?.message || 'Google sign-in failed. Please try again.');
+                } finally {
+                  setLoading(false);
+                }
+              }}
+              onError={(msg) => setErrorMessage(msg)}
+            />
 
             {/* New to UniMart? Create account */}
             <View style={styles.signupPrompt}>
