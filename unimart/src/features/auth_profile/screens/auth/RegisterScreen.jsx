@@ -18,6 +18,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import authService from '@/services/authService';
 import { parseUniversityEmail } from '../profile/StudentDetailsScreen';
+import GoogleSignInButton from '../../components/GoogleSignInButton';
 
 export default function RegisterScreen({ navigation } = {}) {
   const insets = useSafeAreaInsets();
@@ -802,6 +803,34 @@ export default function RegisterScreen({ navigation } = {}) {
                     <Text style={styles.primaryButtonText}>Create account →</Text>
                   )}
                 </TouchableOpacity>
+
+                <GoogleSignInButton
+                  label="Sign up with Google"
+                  loading={loading}
+                  onSuccess={async (idToken) => {
+                    setErrorMessage('');
+                    setLoading(true);
+                    try {
+                      const isProvider = userType === 'provider';
+                      const isStudentProv = providerType.toLowerCase().includes('student');
+                      await authService.googleLogin({
+                        idToken,
+                        role: isProvider ? 'PROVIDER' : 'USER',
+                        providerType: isProvider
+                          ? isStudentProv
+                            ? 'STUDENT_PROVIDER'
+                            : 'EXTERNAL_PROVIDER'
+                          : null,
+                      });
+                      router.replace('/edit-profile');
+                    } catch (err) {
+                      setErrorMessage(err?.message || 'Google sign-up failed. Please try again.');
+                    } finally {
+                      setLoading(false);
+                    }
+                  }}
+                  onError={(msg) => setErrorMessage(msg)}
+                />
 
                 {/* Bottom Informational Card (Buyer only) */}
                 {userType === 'buyer' && (
