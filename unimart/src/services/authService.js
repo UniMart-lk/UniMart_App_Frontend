@@ -76,6 +76,42 @@ const authService = {
   },
 
   /**
+   * Sign in or register using a Google ID token
+   * @param {{ idToken: string, role?: string, providerType?: string }} payload
+   */
+  async googleLogin({ idToken, role = 'USER', providerType = null }) {
+    const response = await apiRequest('/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({ idToken, role, providerType }),
+    });
+
+    const token = response?.data?.token;
+    const user = response?.data?.user;
+    const isNewUser = Boolean(response?.data?.isNewUser);
+
+    if (!token) {
+      throw new Error('No authentication token received from server.');
+    }
+
+    await saveToken(token);
+    if (user) {
+      await saveUser(user);
+      const resolvedBadge =
+        user.role === 'PROVIDER'
+          ? user.providerProfile?.providerType || 'STUDENT_PROVIDER'
+          : user.userProfile?.userType === 'EXTERNAL'
+            ? 'EXTERNAL_PROVIDER'
+            : 'STUDENT';
+      await setProfileCompleted(Boolean(user.userProfile?.isCompleted), resolvedBadge);
+    }
+
+    await setHasAccount(true);
+    await setOnboardingCompleted();
+
+    return { token, user, isNewUser };
+  },
+
+  /**
    * Send a 6-digit registration verification OTP to email
    * @param {string} email
    */
